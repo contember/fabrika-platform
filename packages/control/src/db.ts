@@ -84,6 +84,7 @@ export {
 	type MailMessageListFilter,
 	MailMessageRepository,
 	type MailMessageRow,
+	type MailMessageSeen,
 	type MailMessageState,
 } from './db/mail-messages'
 export { type MailRuleAction, type MailRuleInput, MailRuleRepository, type MailRuleRow } from './db/mail-rules'

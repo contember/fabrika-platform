@@ -176,7 +176,7 @@ export async function createApprovalRequestUseCase(
 		}
 		fail(
 			403,
-			env !== ALL_ENVIRONMENTS || readsReach(c, kind, appId)
+			refusing.env === env || readsReach(c, kind, appId)
 				? refusedToNonPerson(refusing.env, refusing.category)
 				: `an environment of \`${appId}\` refuses this to an agent or a key: only a person makes the change, in the console`,
 		)

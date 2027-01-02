@@ -843,6 +843,26 @@ export class ControlRegistryRepository {
 		return results
 	}
 
+	/**
+	 * What judges a change that reaches every environment of the installation: the protection of each, and of each absent
+	 * one of an existing application that would start protected from the row a deleted one left (ADR-0083 §1).
+	 */
+	async listJudgingEnvironments(): Promise<
+		Pick<AppEnvRow, 'app_id' | 'env' | 'protected' | 'approval_categories' | 'approval_policy' | 'approval_settings'>[]
+	> {
+		const { results } = await this.d1
+			.prepare(`SELECT app_id, env, protected, approval_categories, approval_policy, approval_settings FROM app_envs
+				UNION ALL
+				SELECT kept.app_id, kept.env, kept.protected, kept.approval_categories, kept.approval_policy, kept.approval_settings
+				FROM app_env_protection AS kept
+				WHERE kept.protected = 1
+					AND EXISTS (SELECT 1 FROM apps WHERE apps.id = kept.app_id)
+					AND NOT EXISTS (SELECT 1 FROM app_envs WHERE app_envs.app_id = kept.app_id AND app_envs.env = kept.env)
+				ORDER BY app_id, env`)
+			.all<Pick<AppEnvRow, 'app_id' | 'env' | 'protected' | 'approval_categories' | 'approval_policy' | 'approval_settings'>>()
+		return results
+	}
+
 	/** Every app environment owned by one statically composed provider. */
 	async listAppEnvsByProvider(provider: string): Promise<AppEnvRow[]> {
 		const { results } = await this.d1

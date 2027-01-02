@@ -12,7 +12,7 @@ import type { z } from 'zod'
 import type { NamespaceProxyChanged } from '../../api/namespaces'
 import type { DeployQueue } from '../../api/runs'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
-import type { AppEnvRow, ApprovalRequestRow, ControlRepositories } from '../../db'
+import type { ApprovalRequestRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
 import type { IamSchemaPort } from '../../iam-schema'
 import type { Lease } from '../../lease'
@@ -21,6 +21,7 @@ import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
 import type { ConsoleAdmission } from '../human'
 import type { IamApprover, IamGrantsReader, IamRequestedKeys, Standing } from './iam'
+import type { JudgedEnvironment } from './rules'
 
 /** What a kind reads through in maintenance too: following an execution, or discarding what a request held. */
 export interface RequestKindContext {
@@ -258,7 +259,7 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * The environments the change reaches beside the one it is asked for, other applications' included: their modes and
 	 * settings judge the request too, and the strictest decides.
 	 */
-	readonly alsoReaches?: (registry: ControlRepositories['registry'], input: Input) => Promise<readonly AppEnvRow[]>
+	readonly alsoReaches?: (registry: ControlRepositories['registry'], input: Input) => Promise<readonly JudgedEnvironment[]>
 	/** Set when a decision of the kind takes a passkey whatever the environment's settings, protected or not: what it does is not undone. */
 	readonly alwaysPasskey?: true
 	/** Set when the result tells more than was asked: one who may only ask reads the state alone. */
@@ -292,7 +293,7 @@ export interface RequestAction {
 	/** The secret or variable it writes or deletes (`RequestKindDefinition.target`), or null. */
 	target(): ApprovalRequestTarget | null
 	/** The environments it reaches beside the one it is asked for (`RequestKindDefinition.alsoReaches`). */
-	alsoReaches(registry: ControlRepositories['registry']): Promise<readonly AppEnvRow[]>
+	alsoReaches(registry: ControlRepositories['registry']): Promise<readonly JudgedEnvironment[]>
 	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
 	execute(c: RequestExecutionContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome>
 	/** `beforeJson` is the stored before-state, which held when the execution started. */

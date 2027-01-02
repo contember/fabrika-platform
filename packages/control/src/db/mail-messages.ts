@@ -76,6 +76,13 @@ export interface MailMessageListFilter {
  * removed before its row lets go of it, so a row never names a missing object, except one whose purge was interrupted,
  * which reads as purged. An object whose row never committed is collected by `collectUploads`.
  */
+/** A message as a person saw it when they decided to send it again. */
+export interface MailMessageSeen {
+	readonly state: MailMessageState
+	readonly attempts: number
+	readonly updatedAt: number
+}
+
 export class MailMessageRepository {
 	constructor(
 		private readonly d1: SqlDatabase,
@@ -206,15 +213,23 @@ export class MailMessageRepository {
 
 	/**
 	 * A person sends a final message again: one of `states` → `queued`, its attempts spent anew. Only while its content is
-	 * kept, because the dispatcher sends from it. `false`: it is in no such state, or its content is gone.
+	 * kept, because the dispatcher sends from it, and with `seen` only while it is as it was seen. `false`: it is in no
+	 * such state, or its content is gone.
 	 */
-	async requeue(id: string, states: readonly ('failed' | 'unknown')[], decidedBy: string, now: number): Promise<boolean> {
+	async requeue(
+		id: string,
+		states: readonly ('failed' | 'unknown')[],
+		decidedBy: string,
+		now: number,
+		seen?: MailMessageSeen,
+	): Promise<boolean> {
 		const result = await this.d1
 			.prepare(
 				`UPDATE mail_messages SET state = 'queued', attempts = 0, next_attempt_at = NULL, decided_by = ?, updated_at = ?
-				WHERE id = ? AND ${CONTENT_KEPT} AND state IN (${states.map(() => '?').join(', ')})`,
+				WHERE id = ? AND ${CONTENT_KEPT} AND state IN (${states.map(() => '?').join(', ')})
+				${seen === undefined ? '' : 'AND state = ? AND attempts = ? AND updated_at = ?'}`,
 			)
-			.bind(decidedBy, now, id, ...states)
+			.bind(decidedBy, now, id, ...states, ...(seen === undefined ? [] : [seen.state, seen.attempts, seen.updatedAt]))
 			.run()
 		return result.meta.changes > 0
 	}

@@ -28,17 +28,22 @@ const ORIGIN = 'https://console.example.test'
 const NOTES = { appId: 'notes', env: 'prod' }
 
 interface Who {
-	readonly credential: 'console' | 'oauth' | 'key'
+	/** `personal` is a person's own bearer key. */
+	readonly credential: 'console' | 'oauth' | 'key' | 'personal'
 	readonly id: string
 	readonly actions: readonly string[]
 	/** Holds its actions at `notes` alone. */
 	readonly scoped?: true
 }
-const ADA: Who = { credential: 'console', id: 'p-ada', actions: [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.MAIL_MANAGE] }
+const ADA: Who = {
+	credential: 'console',
+	id: 'p-ada',
+	actions: [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.MAIL_MANAGE, CONTROL_ACTIONS.MAIL_READ],
+}
 const AGENT: Who = { credential: 'oauth', id: 'p-ada', actions: [CONTROL_ACTIONS.ACCESS_REQUEST], scoped: true }
 const WIDE: Who = { credential: 'oauth', id: 'p-ada', actions: [CONTROL_ACTIONS.ACCESS_REQUEST] }
 
-async function world(options: { readonly relay?: boolean; readonly idempotent?: boolean } = {}) {
+async function world(options: { readonly relay?: boolean; readonly transport?: boolean; readonly idempotent?: boolean } = {}) {
 	const { repositories: db } = createHarness()
 	const d1 = harnessDatabase(db)
 	const audits: DomainEvent[] = []
@@ -81,7 +86,7 @@ async function world(options: { readonly relay?: boolean; readonly idempotent?: 
 							return Promise.resolve()
 						},
 					},
-					sender: new MemoryEmailSender({ capabilities: { idempotent: options.idempotent ?? true } }),
+					sender: options.transport === false ? null : new MemoryEmailSender({ capabilities: { idempotent: options.idempotent ?? true } }),
 				},
 			}),
 			consoleOrigin: ORIGIN,
@@ -101,8 +106,11 @@ async function world(options: { readonly relay?: boolean; readonly idempotent?: 
 			return decideApprovalRequestUseCase(context(who), { id, decision: 'approve', inputDigest })
 		},
 		sweep: () => sweepApprovalRequests({ repositories: db, lock: locks, provider: fakeControlProvider }),
-		protect: (appId: string, policy: ApprovalPolicy) =>
-			fixtureProtect(db.registry, locks, { appId, env: 'prod' }, true, Date.now, storedPolicy(policy)),
+		protect: (appId: string, policy: ApprovalPolicy, env = 'prod') =>
+			fixtureProtect(db.registry, locks, { appId, env }, true, Date.now, storedPolicy(policy)),
+		connectTransport: () => {
+			options = { ...options, transport: true }
+		},
 		rule: (scope: string, domain: string, action: MailRuleAction) => db.mailRules.upsert({ id: uuidv7(), scope, domain, action }, 1),
 		decides: async (scope: string, domain: string) => (await db.mailRules.resolve(scope, domain))?.action ?? null,
 		message: async (sender: string, state: MailMessageState) => {
@@ -170,6 +178,7 @@ describe('a mail rule as an approval request', () => {
 		) {
 			expect(removal).toContain(said)
 		}
+		expect(await w.page((await w.ask('mail.rules.set', { ...NOTES, domain: '*', action: 'hold' })).id)).toContain('Wider rules it decides before')
 		expect(removal).not.toContain('billing')
 		await w.d1.prepare(`DELETE FROM mail_rules WHERE scope = 'notes@prod' AND domain = '*'`).run()
 		expect([await w.decides('notes@prod', 'example.com'), await w.decides('notes@prod', 'third.example')]).toEqual(['drop', 'hold'])
@@ -181,6 +190,23 @@ describe('a mail rule as an approval request', () => {
 			expect(page).toContain(said)
 		}
 		expect(await w.page(everywhere.id, WIDE)).not.toContain('billing')
+
+		// A message goes by the exact domain first, which the list of rules does not.
+		await w.rule('notes@prod', 'example.com', 'hold')
+		const all = await w.page((await w.ask('mail.rules.set', { ...NOTES, everyApplication: true, domain: '*', action: 'pass' }, WIDE)).id)
+		expect(all).toContain('hold: mail of notes@prod to addresses at example.com')
+		expect(all.indexOf('hold: mail of notes@prod to addresses at example.com')).toBeLessThan(all.indexOf('pass: mail of notes@prod to any address'))
+	})
+
+	test('without a mail transport the page says every message waits, and a transport that came since closes the request', async () => {
+		const w = await world({ transport: false })
+		const { id } = await w.ask('mail.rules.set', { ...NOTES, domain: '*', action: 'drop' })
+		expect(await w.page(id)).toContain('every message waits for a person, for this installation has no mail transport')
+		const messageId = await w.message('notes@prod', 'held')
+		const refused = await status(w.ask('mail.messages.release', { ...NOTES, messageId }))
+		expect([refused.status, refused.message]).toEqual([409, 'this installation has no mail transport, so nothing would send the message'])
+		w.connectTransport()
+		expect((await w.decide(id)).state).toBe('stale')
 	})
 
 	test('a rule of every application takes a global right to ask, and every application judges it', async () => {
@@ -194,6 +220,24 @@ describe('a mail rule as an approval request', () => {
 		const refused = await status(w.ask('mail.rules.remove', { ...NOTES, everyApplication: true, domain: '*' }, WIDE))
 		expect([refused.status, refused.message.includes('billing')]).toEqual([403, false])
 		expect((await status(w.ask('mail.rules.set', { ...NOTES, domain: '*', action: 'pass' }))).status).toBe(200)
+	})
+
+	test('an environment that was deleted protected still judges it, and no name of one is told', async () => {
+		const w = await world()
+		await w.db.registry.upsertAppEnv(providerEnvironment('notes', 'hidden', { domain: 'hidden.example.com' }))
+		await w.protect('notes', { ...STRICT_POLICY, registry: 'refuse' }, 'hidden')
+		const input = { ...NOTES, everyApplication: true, domain: '*', action: 'hold' }
+		for (const deleted of [false, true]) {
+			if (deleted) await w.db.registry.deleteAppEnv('notes', 'hidden')
+			const refused = await status(w.ask('mail.rules.set', input, WIDE))
+			expect([refused.status, refused.message.includes('hidden')]).toEqual([403, false])
+		}
+	})
+
+	test('one who manages mail may ask for a rule of every application', async () => {
+		const w = await world()
+		const manager: Who = { ...WIDE, actions: [CONTROL_ACTIONS.MAIL_MANAGE] }
+		expect((await status(w.ask('mail.rules.set', { ...NOTES, everyApplication: true, domain: '*', action: 'hold' }, manager))).status).toBe(200)
 	})
 
 	test('a rule changed since the page was shown closes the request, and one changed at the last moment is not written over', async () => {
@@ -270,7 +314,7 @@ describe('one message as an approval request', () => {
 	test('a message whose outcome is unknown goes again only where the provider recognises the repeat', async () => {
 		const once = await world()
 		const { id } = await once.ask('mail.messages.requeue', { ...NOTES, messageId: await once.message('notes@prod', 'unknown') })
-		expect(await once.page(id)).toContain('may have been delivered already')
+		expect(await once.page(id)).toContain('the recipient may have it already')
 		const twice = await world({ idempotent: false })
 		expect((await status(twice.ask('mail.messages.requeue', { ...NOTES, messageId: await twice.message('notes@prod', 'unknown') }))).status).toBe(409)
 		const none = await world({ relay: false })
@@ -284,6 +328,19 @@ describe('one message as an approval request', () => {
 		await w.db.mailMessages.drop(dropped, 'user:eva', 2)
 		expect((await w.decide(late.id)).state).toBe('stale')
 		expect(await w.stateOf(dropped)).toBe('dropped')
+
+		// Sent again by somebody else between the last check and the write, and failed anew.
+		const again = await w.message('notes@prod', 'failed')
+		const second = await w.ask('mail.messages.requeue', { ...NOTES, messageId: again })
+		const requests = w.db.approvalRequests
+		const start = requests.startExecution.bind(requests)
+		requests.startExecution = async (...of) => {
+			await w.d1.prepare(`UPDATE mail_messages SET state = 'unknown', attempts = 1, updated_at = 9 WHERE id = ?`).bind(again).run()
+			return start(...of)
+		}
+		expect((await w.decide(second.id)).state).toBe('failed')
+		expect(await w.stateOf(again)).toBe('unknown')
+		requests.startExecution = start
 
 		const release = w.db.mailMessages.release.bind(w.db.mailMessages)
 		for (const written of [false, true]) {
@@ -326,11 +383,19 @@ test('no agent, key or person without the global right to manage mail approves a
 				{ ...AGENT, actions: ADA.actions },
 				{ credential: 'oauth', id: 'p-bob', actions: ADA.actions },
 				{ credential: 'key', id: 'svc', actions: ADA.actions },
+				{ credential: 'personal', id: 'p-bob', actions: ADA.actions },
 				{ ...ADA, id: 'p-bob', scoped: true },
 				{ ...ADA, id: 'p-bob', actions: [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.APP_MANAGE] },
 			] as const
 		) {
 			expect((await status(w.decide(id, who))).status).toBe(403)
+		}
+		const managing: Who = { ...ADA, id: 'p-bob', actions: [CONTROL_ACTIONS.MAIL_MANAGE, CONTROL_ACTIONS.MAIL_READ] }
+		expect((await status(w.decide(id, managing))).status).toBe(404)
+		if (kind.startsWith('mail.messages.')) {
+			const unreading: Who = { ...ADA, id: 'p-bob', actions: [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.MAIL_MANAGE] }
+			expect(await w.page(id, unreading)).not.toContain('example.com')
+			expect((await status(w.decide(id, unreading))).status).toBe(403)
 		}
 		expect((await w.read(id)).state).toBe('pending')
 		expect((await status(w.ask(kind, input, { ...AGENT, actions: [] }))).status).toBe(404)

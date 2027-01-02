@@ -9,10 +9,11 @@ import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { runActor } from '../../../api/runs'
-import type { AppEnvRow, ControlRepositories, MailMessageRow, MailRuleAction, MailRuleRow } from '../../../db'
+import type { ControlRegistryRepository, MailMessageRow, MailRuleAction, MailRuleRow } from '../../../db'
 import { hasMailContent } from '../../../db'
 import { type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from '../../../mail-relay/queue'
 import { type RequestActionContext, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
+import type { JudgedEnvironment } from '../rules'
 import { agentText, appIdField, envField, observed, outcomeOf, ownText, timeText } from './shared'
 
 const EVERY = '*'
@@ -26,6 +27,8 @@ const mailKind = {
 	carriedOutBy: CARRIED_OUT_BY,
 	coordinates: ({ appId, env }: { readonly appId: string; readonly env: string }) => ({ appId, env }),
 } as const
+
+const hasTransport = (c: RequestActionContext) => (c.mailRelay?.sender ?? null) !== null
 
 // ── Rules ─────────────────────────────────────────────────────────────────────
 
@@ -42,14 +45,16 @@ const actionField = z.enum(['pass', 'hold', 'drop'])
 const ruleField = z.object({ scope: z.string(), domain: z.string(), action: actionField })
 type Rule = z.infer<typeof ruleField>
 
-const ruleBefore = z.object({
+const rulesAroundField = z.object({
 	/** The rule of exactly this scope and domain. */
 	current: z.object({ id: z.string(), action: actionField }).nullable(),
 	/** The wider rules, in the order they decide where no such rule is; a message none of them covers passes. */
 	wider: z.array(ruleField),
-	/** The narrower rules, which decide before this one. */
+	/** The narrower rules, which decide before this one, in the order they do. */
 	narrower: z.array(ruleField),
 })
+/** Without a transport the gate holds every message and reads no rule. */
+const ruleBefore = rulesAroundField.extend({ transport: z.boolean() })
 type RuleBefore = z.infer<typeof ruleBefore>
 
 const scopeOf = (input: RuleTarget) => (input.everyApplication === true ? EVERY : `${input.appId}@${input.env}`)
@@ -58,35 +63,37 @@ const ruleOf = ({ scope, domain, action }: MailRuleRow): Rule => ({ scope, domai
 /** The order the gate reads rules in (`MailRuleRepository.resolve`): the exact scope first, then the exact domain. */
 const breadth = (rule: { readonly scope: string; readonly domain: string }) => (rule.scope === EVERY ? 2 : 0) + (rule.domain === EVERY ? 1 : 0)
 
-async function rulesAround(c: RequestKindContext, input: RuleTarget): Promise<RuleBefore> {
+async function rulesAround(c: RequestKindContext, input: RuleTarget): Promise<z.infer<typeof rulesAroundField>> {
 	const own = { scope: scopeOf(input), domain: input.domain }
 	const rules = await c.repositories.mailRules.list()
 	const overlapping = rules.filter((rule) =>
 		(rule.scope === own.scope || rule.scope === EVERY || own.scope === EVERY)
 		&& (rule.domain === own.domain || rule.domain === EVERY || own.domain === EVERY)
-	)
+	).sort((a, b) => breadth(a) - breadth(b))
 	const current = overlapping.find((rule) => rule.scope === own.scope && rule.domain === own.domain)
 	return {
 		current: current === undefined ? null : { id: current.id, action: current.action },
-		wider: overlapping.filter((rule) => breadth(rule) > breadth(own)).sort((a, b) => breadth(a) - breadth(b)).map(ruleOf),
+		wider: overlapping.filter((rule) => breadth(rule) > breadth(own)).map(ruleOf),
 		narrower: overlapping.filter((rule) => breadth(rule) < breadth(own)).map(ruleOf),
 	}
 }
 
-async function reachOfRule(registry: ControlRepositories['registry'], input: RuleTarget): Promise<AppEnvRow[]> {
-	if (input.everyApplication === undefined) return []
-	const apps = await registry.listApps()
-	return (await Promise.all(apps.map((app) => registry.listAppEnvs(app.id)))).flat()
-}
+const rulesBeforeOf = async (c: RequestActionContext, input: RuleTarget): Promise<RuleBefore> => ({
+	...(await rulesAround(c, input)),
+	transport: hasTransport(c),
+})
+
+const reachOfRule = async (registry: ControlRegistryRepository, input: RuleTarget): Promise<readonly JudgedEnvironment[]> =>
+	input.everyApplication === true ? registry.listJudgingEnvironments() : []
 
 function admitRule(input: RuleTarget, requester: AuthContext): void {
-	if (input.everyApplication === true && !requester.can(CONTROL_ACTIONS.ACCESS_REQUEST)) {
+	if (input.everyApplication === true && !requester.can(CONTROL_ACTIONS.ACCESS_REQUEST) && !requester.can(CONTROL_ACTIONS.MAIL_MANAGE)) {
 		fail(403, `a rule of every application is asked for with a global \`${CONTROL_ACTIONS.ACCESS_REQUEST}\``)
 	}
 }
 
 const WHAT: Readonly<Record<MailRuleAction, string>> = {
-	pass: 'it is sent without waiting for a person, where this installation has a mail transport',
+	pass: 'it is sent without waiting for a person',
 	hold: 'it waits until a person releases or drops it',
 	drop: 'it is never sent, and the application is not told; its record stays',
 }
@@ -104,20 +111,25 @@ function describeRule(input: RuleTarget, next: MailRuleAction | null, before: Ru
 	const without = before.wider.length === 0
 		? 'no rule decides it, so it passes'
 		: `the first of these that covers a message decides it: ${before.wider.map(ruleText).join('; ')}. Any other passes`
+	const asGated = (text: string) =>
+		ownText(before.transport ? text : `every message waits for a person, for this installation has no mail transport. Once it has one: ${text}`)
 	return {
 		summary,
 		facts: [
-			...(next === null ? [] : [{ label: 'A message it decides', value: ownText(WHAT[next]) }]),
-			{ label: 'Now', value: ownText(before.current === null ? without : `this rule says ${before.current.action}`) },
-			...(next === null ? [{ label: 'Then', value: ownText(without) }] : []),
+			...(next === null ? [] : [{ label: 'A message it decides', value: asGated(WHAT[next]) }]),
+			{ label: 'Now', value: asGated(before.current === null ? without : `this rule says ${before.current.action}`) },
+			...(next === null ? [{ label: 'Then', value: asGated(without) }] : []),
 			...(before.narrower.length === 0
 				? []
-				: [{ label: 'Narrower rules that decide first', value: ownText(before.narrower.map(ruleText).join('; ')) }]),
+				: [{ label: 'Narrower rules that decide first, in this order', value: ownText(before.narrower.map(ruleText).join('; ')) }]),
+			...(next === null || before.current === null || before.wider.length === 0
+				? []
+				: [{ label: 'Wider rules it decides before', value: ownText(before.wider.map(ruleText).join('; ')) }]),
 			{
 				label: 'From when',
 				value: ownText(
-					'for messages handed over after the approval. One held, sent or dropped already stays so. Mail of the installation itself, as a sign-in link, '
-						+ 'always passes, and no rule covers an application that sends with a credential of its own, as one on a framework before 0.7 does',
+					'for messages handed over after the approval. One held, sent or dropped already stays so. No rule covers mail of the installation itself, '
+						+ 'as a sign-in link, nor an application that sends with a credential of its own, as one on a framework before 0.7 does',
 				),
 			},
 		],
@@ -133,7 +145,7 @@ export const setMailRuleKind = requestKind<z.infer<typeof setInput>, RuleBefore>
 	before: ruleBefore,
 	alsoReaches: reachOfRule,
 	admit: async (_c, input, requester) => admitRule(input, requester),
-	captureBefore: rulesAround,
+	captureBefore: rulesBeforeOf,
 	admitBefore: async (input, { current }) => {
 		if (current?.action === input.action) fail(409, 'the rule says so already; nothing to approve')
 	},
@@ -159,7 +171,7 @@ export const removeMailRuleKind = requestKind<RuleTarget, RuleBefore>({
 	before: ruleBefore,
 	alsoReaches: reachOfRule,
 	admit: async (_c, input, requester) => admitRule(input, requester),
-	captureBefore: rulesAround,
+	captureBefore: rulesBeforeOf,
 	admitBefore: async (input, { current }) => {
 		if (current === null) fail(409, `there is no rule of ${scopeName(scopeOf(input))} for ${domainName(input.domain)}`)
 	},
@@ -192,6 +204,8 @@ const messageBefore = z.union([
 		errorCode: z.string().nullable(),
 		/** Whether its text is kept, without which nothing can be sent. */
 		kept: z.boolean(),
+		/** Whether anything would send it: a message queued without a transport would wait for one, however long. */
+		transport: z.boolean(),
 		/** Whether a person may send it again over this installation's transport. */
 		requeueable: z.boolean(),
 	}),
@@ -225,9 +239,20 @@ async function messageBeforeOf(c: RequestActionContext, input: MessageInput): Pr
 		attempts: row.attempts,
 		errorCode: row.error_code,
 		kept: hasMailContent(row),
+		transport: hasTransport(c),
 		requeueable: mayRequeueMail(row, relayOf(c).sender),
 	}
 }
+
+function admitSending(before: MessageBefore): void {
+	if (!('gone' in before) && !before.transport) fail(409, 'this installation has no mail transport, so nothing would send the message')
+}
+
+/** The approver reads on the page what `mail.read` guards: the domain, the time and the state. */
+const messageKind = {
+	...mailKind,
+	carriedOutBy: [...CARRIED_OUT_BY, { action: CONTROL_ACTIONS.MAIL_READ, at: 'app' }],
+} as const
 
 function describeMessage(
 	input: MessageInput,
@@ -255,10 +280,8 @@ function describeMessage(
 	}
 }
 
-const sentAgain = (row: MailMessageRow): { [key: string]: string } => ({ messageId: row.id, state: row.state })
-
 export const releaseMailKind = requestKind<MessageInput, MessageBefore>({
-	...mailKind,
+	...messageKind,
 	kind: 'mail.messages.release',
 	input: messageInput,
 	before: messageBefore,
@@ -266,6 +289,7 @@ export const releaseMailKind = requestKind<MessageInput, MessageBefore>({
 	captureBefore: messageBeforeOf,
 	admitBefore: async (_input, before) => {
 		if ('gone' in before || before.state !== 'held') fail(409, 'the message is not held; nothing to approve')
+		admitSending(before)
 	},
 	execute: (c, input) =>
 		outcomeOf(async () => {
@@ -277,7 +301,7 @@ export const releaseMailKind = requestKind<MessageInput, MessageBefore>({
 		const row = await messageOf(c, input)
 		if (row === null || row.state === 'held') return { state: 'failed', error: 'the message was not released; ask again if it is still needed' }
 		if (row.state === 'dropped') return { state: 'failed', error: 'a person dropped the message meanwhile' }
-		return { state: 'executed', result: sentAgain(row) }
+		return { state: 'executed', result: { messageId: row.id } }
 	},
 	describe: (input, before) =>
 		describeMessage(input, before, {
@@ -287,13 +311,14 @@ export const releaseMailKind = requestKind<MessageInput, MessageBefore>({
 })
 
 export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
-	...mailKind,
+	...messageKind,
 	kind: 'mail.messages.requeue',
 	input: messageInput,
 	before: messageBefore,
 	admit: admitMessage,
 	captureBefore: messageBeforeOf,
 	admitBefore: async (_input, before) => {
+		admitSending(before)
 		if ('gone' in before || !before.requeueable) {
 			fail(
 				409,
@@ -301,11 +326,13 @@ export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
 			)
 		}
 	},
-	execute: (c, input) =>
+	execute: (c, input, _execution, before) =>
 		outcomeOf(async () => {
 			const { queue, sender } = relayOf(c)
 			const deps = { messages: c.repositories.mailMessages, queue, sender }
-			if (!(await requeueMailMessage(deps, input.messageId, runActor(c.auth), nowSeconds()))) fail(409, 'the message cannot be sent again any more')
+			if ('gone' in before || !(await requeueMailMessage(deps, input.messageId, runActor(c.auth), nowSeconds(), before))) {
+				fail(409, 'the message cannot be sent again any more, or was sent again meanwhile')
+			}
 			return { messageId: input.messageId, state: 'queued' }
 		}),
 	follow: async (c, input, _execution, before): Promise<RequestOutcome> => {
@@ -314,13 +341,16 @@ export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
 		if (row === null || 'gone' in before || (row.state === before.state && row.attempts === before.attempts && row.updated_at === before.updatedAt)) {
 			return { state: 'failed', error: 'the message was not sent again; ask again if it is still needed' }
 		}
-		return { state: 'executed', result: sentAgain(row) }
+		return { state: 'executed', result: { messageId: row.id } }
 	},
 	describe: (input, before) =>
 		describeMessage(input, before, {
 			title: 'Send again a message',
-			effect: before !== null && !('gone' in before) && before.state === 'unknown'
-				? 'it goes to the mail provider again. It may have been delivered already; the provider then recognises the repeat and delivers it once'
-				: 'it goes to its recipient, who did not get it before. A message that was sent cannot be taken back',
+			effect: `${
+				before !== null && !('gone' in before) && before.state === 'unknown'
+					? 'its last attempt ended without an answer, so the recipient may have it already'
+					: 'its last attempt failed; the recipient may still have it from an earlier one that ended without an answer'
+			}. It goes to the mail provider again, which recognises a repeat only for a limited time, commonly a day: after that it can arrive twice. `
+				+ 'A message that was sent cannot be taken back',
 		}),
 })

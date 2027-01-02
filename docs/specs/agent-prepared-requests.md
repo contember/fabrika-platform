@@ -278,12 +278,14 @@ An unconfirmed earlier update is finished by a person first.
 ### The mail gate
 
 A rule is asked for one environment and one recipient domain, or any. The rule of every application reaches them all, so
-asking for it takes a global `access.request`, and the strictest settings of every environment decide. The page lists the
-narrower rules, which decide first, and the wider ones, which decide where this one is not. The write holds only over the
-action the person saw, since no lease guards a rule.
+asking for it takes a global `access.request`, and the strictest settings of every environment decide, a deleted protected
+one's included. The page lists the narrower rules, which decide first, and the wider ones, which decide where this one is
+not, and says so where the installation has no mail transport and every message waits for a person. The write holds only
+over the action the person saw, since no lease guards a rule.
 
-Releasing a held message and sending a failed one again name one message the environment itself sent; another's answers as
-an absent one. The page shows its domain, time and state and never the recipient, the subject or the text, which
+Releasing a held message and sending again a failed one, or one whose outcome is unknown over a transport that recognises
+a repeat, name one message the environment itself sent; another's answers as an absent one. Without a transport both are
+refused, since nothing would send it. The approver holds `mail.read` at the application too. The page shows its domain, time and state and never the recipient, the subject or the text, which
 `mail.content.read` guards. Dropping a message and the mail of an installation service stay a person's direct act.
 
 ### Execution and its outcome

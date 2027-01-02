@@ -335,7 +335,8 @@ started; creating takes minutes.
 \`access request-mail-rule\` asks for a rule of what happens to an environment's mail to one recipient domain, or to any
 (\`*\`): \`pass\`, \`hold\`, \`drop\`, or \`remove\` of the rule. \`--scope=*\` asks for the rule of every application
 of the installation and takes a global \`access.request\`. \`access request-mail\` asks that one held message of the environment
-be sent, or one that failed be sent again. A person with \`access.approve\` and a global \`mail.manage\` approves.
+be sent, or one that failed, or whose outcome is unknown where the transport recognises a repeat, be sent again. A person
+with \`access.approve\` and a global \`mail.manage\` approves, and about a message one who holds \`mail.read\` at the app too.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
@@ -2065,7 +2066,7 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 
 const requestMailRule = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	const action = oneOf(flags, 'action', ['pass', 'hold', 'drop', 'remove'])
-	const scope = optional(flags, 'scope')
+	const scope = flags.values.has('scope') ? required(flags, 'scope') : undefined
 	if (scope !== undefined && scope !== '*') throw new Error('--scope takes only `*`, every application; without it the rule is of --app and --env')
 	const target = {
 		appId: required(flags, 'app'),

@@ -410,8 +410,9 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
 - **The mail gate** (`mail.rules.set`, `mail.rules.remove`, `mail.messages.release`, `mail.messages.requeue`; `fabrika control
   access request-mail-rule` and `request-mail`, [`kinds/mail.ts`](../../packages/control/src/approval/requests/kinds/mail.ts))
   is asked with `access.request` at one application and decided by a person who holds `access.approve` there and a global
-  `mail.manage`. A rule of every application takes a global `access.request` and is judged by every environment of the
-  installation. A message of another sender, an installation service included, is 404. Neither the page nor the requester is
+  `mail.manage`, and for a message `mail.read` at the application. A rule of every application takes a global
+  `access.request` and is judged by every environment of the installation, a deleted one that left its protection on
+  included. Without a mail transport a request about a message is 409. A message of another sender, an installation service included, is 404. Neither the page nor the requester is
   given a recipient, a subject or a text. A rule changed meanwhile is not written over.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
