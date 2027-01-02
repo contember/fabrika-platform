@@ -108,6 +108,36 @@ export async function readExactly(body: ReadableStream<Uint8Array>, size: number
 	return length === size ? bytes : null
 }
 
+/**
+ * `body` as exactly `length` bytes. The answer it becomes announced that many, and a server ends a body that stops short
+ * as if it were whole, so one that holds fewer or more fails instead, and the client's download with it.
+ */
+export function exactly(body: ReadableStream<Uint8Array>, length: number): ReadableStream<Uint8Array> {
+	// A Worker's own stream checks the same, and gives the answer its Content-Length.
+	const fixed: unknown = Reflect.get(globalThis, 'FixedLengthStream')
+	const counted: unknown = typeof fixed === 'function' ? Reflect.construct(fixed, [length]) : null
+	if (counted instanceof TransformStream) {
+		return body.pipeThrough(counted)
+	}
+	const reader = body.getReader()
+	let left = length
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const next = await reader.read()
+			left -= next.done ? 0 : next.value.byteLength
+			if (left < 0 || (next.done && left > 0)) {
+				await reader.cancel().catch(() => undefined)
+				controller.error(new Error('the stored object ended at another byte than its answer announced'))
+			} else if (next.done) {
+				controller.close()
+			} else {
+				controller.enqueue(next.value)
+			}
+		},
+		cancel: (reason) => reader.cancel(reason),
+	})
+}
+
 export function isNamed(error: unknown, name: string): boolean {
 	return error instanceof Error && error.name === name
 }

@@ -2,7 +2,7 @@
 // file is the reach of the column that holds it ("`deals.write` writes `deal_attachments.file` (attachments)"); a file
 // output names its kind; a scan removed and a larger kind widen.
 
-import type { ContractArtifact } from '@fabrika/auth-core'
+import type { ContractArtifact, FileKindArtifact } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -68,6 +68,53 @@ describe('files as values in the approval', () => {
 		expect(linesOf(shown, artifact)).toEqual(['narrows: File kind `catalog` serves its files as downloads'])
 		expect(linesOf({ ...artifact, fileKinds: {} }, shown)).toContain(
 			'neutral: New file kind `catalog`: `image/png`, at most 262144 bytes, shown inline',
+		)
+	})
+
+	test('a kind that opens to any bytes widens, and says what it takes; one that verifies its types again narrows', () => {
+		const opened: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['application/octet-stream'], maxBytes: 262144, opaque: true } },
+		}
+		expect(linesOf(artifact, opened)).toEqual([
+			'widens: File kind `catalog` admits files of any type, unverified and only downloaded, instead of `image/png`',
+		])
+		expect(linesOf(opened, artifact)).toEqual(['narrows: File kind `catalog` admits only `image/png` instead of files of any type'])
+		expect(linesOf({ ...artifact, fileKinds: {} }, opened)).toContain(
+			'neutral: New file kind `catalog`: files of any type, unverified and only downloaded, at most 262144 bytes',
+		)
+	})
+
+	test('a scan of files of any type says what it does not vouch for', () => {
+		const unproven = 'which does not vouch for what an archive or a disk image among them holds'
+		const kindOf = (kind: Partial<FileKindArtifact>): ContractArtifact => ({
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['application/octet-stream'], maxBytes: 262144, opaque: true, ...kind } },
+		})
+		const scanned = kindOf({ scan: true })
+		const verified: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['image/png'], maxBytes: 262144, scan: true } },
+		}
+		expect(linesOf({ ...artifact, fileKinds: {} }, scanned)).toContain(
+			`neutral: New file kind \`catalog\`: files of any type, unverified and only downloaded, at most 262144 bytes, served only after a clean scan, ${unproven}`,
+		)
+		expect(linesOf(kindOf({}), scanned)).toEqual([`narrows: File kind \`catalog\` serves a file only after a clean scan, ${unproven}`])
+		expect(linesOf(verified, scanned)).toEqual([
+			`widens: File kind \`catalog\` admits files of any type, unverified and only downloaded, instead of \`image/png\`; each is served only after a clean scan, ${unproven}`,
+		])
+		expect(linesOf(artifact, verified)).toEqual(['narrows: File kind `catalog` serves a file only after a clean scan'])
+	})
+
+	test('byte ranges add no reach: each is authorized like the whole file', () => {
+		const ranged: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['image/png'], maxBytes: 262144, ranges: true } },
+		}
+		expect(linesOf(artifact, ranged)).toEqual(['neutral: File kind `catalog` answers byte ranges of its files, each authorized like the whole file'])
+		expect(linesOf(ranged, artifact)).toEqual(['neutral: File kind `catalog` answers its files only whole'])
+		expect(linesOf({ ...artifact, fileKinds: {} }, ranged)).toContain(
+			'neutral: New file kind `catalog`: `image/png`, at most 262144 bytes, readable in byte ranges',
 		)
 	})
 

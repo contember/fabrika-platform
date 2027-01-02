@@ -6,14 +6,19 @@
 import { describe, expect, test } from 'bun:test'
 import { gzipSync } from 'node:zlib'
 import { ARCHIVE_LIMITS, checkArchive } from '../files/archive'
-import { CLEAN_PDF, damagedZip, EICAR, encryptedZip, LZMA_EICAR_ZIP, zipOf } from './fixtures/scan-samples'
+import { bytesAreOfType, SNIFF_BYTES } from '../files/sniff'
+import { CLEAN_PDF, damagedZip, EICAR, encryptedZip, LZMA_EICAR_ZIP, wordDocument, zipOf } from './fixtures/scan-samples'
 
 const zipped = (bytes: Uint8Array): string | null => {
-	const checked = checkArchive(bytes, true)
+	const checked = checkArchive(bytes, 'zip')
 	return checked.ok ? null : checked.refusal
 }
 const plain = (bytes: Uint8Array): string | null => {
-	const checked = checkArchive(bytes, false)
+	const checked = checkArchive(bytes, 'other')
+	return checked.ok ? null : checked.refusal
+}
+const opaque = (bytes: Uint8Array): string | null => {
+	const checked = checkArchive(bytes, 'opaque')
 	return checked.ok ? null : checked.refusal
 }
 const text = (value: string): Uint8Array => new TextEncoder().encode(value)
@@ -89,5 +94,53 @@ describe('checkArchive', () => {
 		expect(zipped(bomb)).toBe('too_large_unpacked')
 		const many = zipOf(Array.from({ length: ARCHIVE_LIMITS.maxEntries + 1 }, (_, index) => ({ name: `f${index}`, bytes: '' })))
 		expect(zipped(many)).toBe('too_many_entries')
+	})
+
+	test('a legacy Word document with its theme is refused, which is why no kind that scans may admit its type', () => {
+		const document = wordDocument()
+		expect(bytesAreOfType('application/msword', document.subarray(0, SNIFF_BYTES))).toBe(true)
+		expect([plain(document), opaque(document)]).toEqual(['embedded_archive', 'embedded_archive'])
+	})
+
+	test('an opaque file is held to the rules of what it begins as', () => {
+		expect(opaque(text('MZ and the rest'))).toBeNull()
+		expect(opaque(zipOf([{ name: 'a.txt', bytes: 'hello' }]))).toBeNull()
+		expect(opaque(encryptedZip())).toBe('encrypted')
+		expect(opaque(gzipSync(EICAR))).toBe('unsupported_archive')
+		expect(opaque(new Uint8Array(0))).toBeNull()
+	})
+
+	test('an opaque file is refused as a container ClamAV may not open, by a signature at its place alone', () => {
+		const at = (offset: number, magic: string | readonly number[], length: number): Uint8Array => {
+			const bytes = new Uint8Array(length)
+			bytes.set(typeof magic === 'string' ? text(magic) : magic, offset < 0 ? length + offset : offset)
+			return bytes
+		}
+		const containers: Readonly<Record<string, Uint8Array>> = {
+			lz4: at(0, [0x04, 0x22, 0x4d, 0x18], 64),
+			'legacy lz4': at(0, [0x02, 0x21, 0x4c, 0x18], 64),
+			lzop: at(0, [0x89, 0x4c, 0x5a, 0x4f, 0x00, 0x0d, 0x0a, 0x1a, 0x0a], 64),
+			compress: at(0, [0x1f, 0x9d], 64),
+			lha: at(2, '-lh5-', 64),
+			ar: at(0, '!<arch>\n', 64),
+			xar: at(0, 'xar!\0', 64),
+			'ISO 9660': at(32769, 'CD001', 40000),
+			UDF: at(32769, 'BEA01', 40000),
+			'Apple disk image': at(-512, 'koly', 4096),
+			'fixed VHD': at(-512, 'conectix', 4096),
+			'dynamic VHD': at(0, 'conectix', 4096),
+			VHDX: at(0, 'vhdxfile', 4096),
+			VMDK: at(0, 'KDMV', 4096),
+			QCOW: at(0, [0x51, 0x46, 0x49, 0xfb], 4096),
+			WIM: at(0, 'MSWIM\0\0\0', 4096),
+			SquashFS: at(0, 'hsqs', 4096),
+		}
+		for (const [name, bytes] of Object.entries(containers)) {
+			expect([name, opaque(bytes)]).toEqual([name, 'unsupported_archive'])
+			expect([name, opaque(zipOf([{ name: 'inner', bytes }]))]).toEqual([name, 'unsupported_archive'])
+			// A file of a verified type is what its signature says, so it is not looked at for these.
+			expect([name, plain(bytes)]).toEqual([name, null])
+			expect([name, opaque(joined(new Uint8Array(1), bytes, new Uint8Array(1)))]).toEqual([name, null])
+		}
 	})
 })

@@ -55,6 +55,36 @@ const OTHER_ARCHIVES: readonly (readonly number[])[] = [
 	[0x5d, 0x00, 0x00], // lzma
 ]
 
+const ascii = (text: string): readonly number[] => [...text].map((char) => char.charCodeAt(0))
+
+/**
+ * Containers only an opaque file can be, each by its signature at a fixed offset (a negative one counts from the end).
+ * ClamAV may answer OK for one it did not open. Not every container is here: some have no signature, or one too short to
+ * tell from other bytes, so a clean verdict of an opaque file does not vouch for what a container holds.
+ */
+const OPAQUE_CONTAINERS: readonly { readonly offset: number; readonly magic: readonly number[] }[] = [
+	{ offset: 0, magic: [0x04, 0x22, 0x4d, 0x18] }, // lz4
+	{ offset: 0, magic: [0x02, 0x21, 0x4c, 0x18] }, // lz4, its legacy frame
+	{ offset: 0, magic: [0x89, 0x4c, 0x5a, 0x4f, 0x00, 0x0d, 0x0a, 0x1a, 0x0a] }, // lzop
+	{ offset: 0, magic: [0x1f, 0x9d] }, // compress (.Z)
+	{ offset: 2, magic: ascii('-lh') }, // lha
+	{ offset: 0, magic: ascii('!<arch>\n') }, // ar, a Debian package too
+	{ offset: 0, magic: ascii('xar!\0') }, // xar, a macOS installer package
+	{ offset: 0, magic: ascii('MSWIM\0\0\0') }, // a Windows image
+	{ offset: 0, magic: ascii('hsqs') }, // SquashFS
+	{ offset: 32769, magic: ascii('CD001') }, // an ISO 9660 disk image
+	{ offset: 32769, magic: ascii('BEA01') }, // a UDF disk image
+	{ offset: -512, magic: ascii('koly') }, // an Apple disk image
+	{ offset: -512, magic: ascii('conectix') }, // a virtual disk (VHD) of a fixed size
+	{ offset: 0, magic: ascii('conectix') }, // a VHD that grows
+	{ offset: 0, magic: ascii('vhdxfile') }, // VHDX
+	{ offset: 0, magic: ascii('KDMV') }, // VMDK
+	{ offset: 0, magic: [0x51, 0x46, 0x49, 0xfb] }, // QCOW
+]
+
+/** What a file says it is: a ZIP-based type (ZIP and Office Open XML), nothing (an opaque kind's), or any other type. */
+export type DeclaredContent = 'zip' | 'opaque' | 'other'
+
 class Refused extends Error {
 	readonly refusal: ArchiveRefusal
 
@@ -79,6 +109,10 @@ function isTar(bytes: Uint8Array): boolean {
 
 function isOtherArchive(bytes: Uint8Array): boolean {
 	return isTar(bytes) || OTHER_ARCHIVES.some((magic) => startsWith(bytes, magic))
+}
+
+function isOpaqueContainer(bytes: Uint8Array): boolean {
+	return OPAQUE_CONTAINERS.some(({ offset, magic }) => startsWith(bytes, magic, offset < 0 ? bytes.length + offset : offset))
 }
 
 /** A ZIP's local header, central header and end record: ClamAV opens a ZIP it finds by any of them, wherever it sits. */
@@ -136,6 +170,8 @@ interface Entry {
 }
 
 interface Budget {
+	/** Whether the file is an opaque one, whose entries are then held to what it is. */
+	readonly opaque: boolean
 	entries: number
 	unpacked: number
 }
@@ -262,7 +298,7 @@ function checkContent(content: Uint8Array, depth: number, budget: Budget): void 
 	if (isZip(content)) {
 		if (depth + 1 > ARCHIVE_LIMITS.maxDepth) throw new Refused('nested_too_deep')
 		checkZip(content, depth + 1, budget)
-	} else if (isOtherArchive(content)) {
+	} else if (isOtherArchive(content) || (budget.opaque && isOpaqueContainer(content))) {
 		throw new Refused('unsupported_archive')
 	} else if (containsZipSignature(content)) {
 		throw new Refused('embedded_archive')
@@ -270,16 +306,18 @@ function checkContent(content: Uint8Array, depth: number, budget: Budget): void 
 }
 
 /**
- * Whether the scanner can vouch for these bytes. A file of a ZIP-based type (`zipBased`: ZIP and Office Open XML) must
- * be a ZIP from its first byte whose every entry, nested ZIPs included, ClamAV reads in full. Any other file passes
- * only when it holds no archive: no other archive format, and no ZIP signature at any offset.
+ * Whether the scanner can vouch for these bytes. A file of a ZIP-based type must be a ZIP from its first byte whose every
+ * entry, nested ZIPs included, ClamAV reads in full. Any other file passes only when it holds no archive: no other
+ * archive format, and no ZIP signature at any offset. An opaque file declares nothing, so one that begins as a ZIP is
+ * held to a ZIP's rules, and any other is also refused as a container only it can be.
  */
-export function checkArchive(bytes: Uint8Array, zipBased: boolean): ArchiveCheck {
+export function checkArchive(bytes: Uint8Array, declared: DeclaredContent): ArchiveCheck {
 	try {
-		if (zipBased) {
+		const opaque = declared === 'opaque'
+		if (declared === 'zip' || (opaque && isZip(bytes))) {
 			if (!isZip(bytes)) throw new Refused('embedded_archive')
-			checkZip(bytes, 0, { entries: 0, unpacked: 0 })
-		} else if (isOtherArchive(bytes)) {
+			checkZip(bytes, 0, { opaque, entries: 0, unpacked: 0 })
+		} else if (isOtherArchive(bytes) || (opaque && isOpaqueContainer(bytes))) {
 			throw new Refused('unsupported_archive')
 		} else if (containsZipSignature(bytes)) {
 			throw new Refused('embedded_archive')

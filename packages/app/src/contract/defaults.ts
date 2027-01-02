@@ -279,8 +279,28 @@ export function challengeIssueBucket(own: number | null, floor: number): number 
  */
 export const FILE_LIMITS = {
 	maxScannedBytes: 100 * 1024 * 1024,
-	/** Sniffable types a `scan: true` kind refuses: archives other than ZIP, whose contents the framework does not check. */
-	unscannedTypes: ['application/gzip'] as readonly string[],
+	/**
+	 * Sniffable types a `scan: true` kind refuses, each with the reason: the scan rejects a file that is no ZIP and holds a
+	 * ZIP signature (`files/archive.ts`), and deletes it, so a type whose good files hold one would lose them.
+	 */
+	unscannedTypes: new Map([
+		[
+			'application/gzip',
+			'an archive the framework does not open, so no scan can vouch for its contents (allowed: application/zip, which the framework checks entry by entry)',
+		],
+		...['application/msword', 'application/vnd.ms-excel'].map((type) =>
+			[
+				type,
+				'a document Office saves often with a ZIP inside, which the scan rejects, so it would delete good files (allowed: the Office Open XML types, or a kind without scan)',
+			] as const
+		),
+		...['video/mp4', 'video/quicktime', 'video/webm', 'audio/mp4', 'audio/x-m4a', 'audio/mpeg', 'audio/wav', 'audio/x-wav'].map((type) =>
+			[
+				type,
+				'a recording, whose bytes hold a ZIP signature by chance once in about 1,400 MB, which the scan rejects, so it would delete about 3.5 % of good files of 48 MiB (allowed: a kind without scan)',
+			] as const
+		),
+	]) as ReadonlyMap<string, string>,
 } as const
 
 /**

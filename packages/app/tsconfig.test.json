@@ -33,6 +33,8 @@
 		{ "path": "../jwks/tsconfig.lib.json" },
 		{ "path": "../platform-node/tsconfig.lib.json" },
 		{ "path": "../platform/tsconfig.lib.json" },
+		{ "path": "../provider-cloudflare/tsconfig.lib.json" },
+		{ "path": "../proxy/tsconfig.lib.json" },
 		{ "path": "../proxy-core/tsconfig.lib.json" },
 		{ "path": "../proxy-core/tsconfig.test.json" }
 	]

@@ -1031,7 +1031,7 @@ export class ContractRuntime {
 	): Promise<Response | FileDownload> {
 		const output = served.row.output
 		if (output !== null && isFileShape(output)) {
-			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, read)
+			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request, read)
 		}
 		const file = output !== null && isAttachmentShape(output) ? output : null
 		if (file !== null) {
@@ -2070,7 +2070,7 @@ export class ContractRuntime {
 				await this.#recordKicks(invocation, kicks)
 				const output = served.row.output
 				const answer = output !== null && isFileShape(output)
-					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, (run) => invocation.read(run))
+					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request, (run) => invocation.read(run))
 					: outputResponse(served.row, approvedOutput(served.row, served.output), result, request, carried)
 				outcome = 'committing'
 				await commitAnswer(invocation, handlerTime, answer)

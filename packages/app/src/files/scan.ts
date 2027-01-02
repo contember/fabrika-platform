@@ -6,6 +6,7 @@
 // and rejected after `SCAN_LIMITS.maxAttempts`. A scanner that is missing, was killed, or cannot use its signatures
 // never brings a rejection. The scanner comes from the runtime adapter (`clamscan.ts` on Bun).
 
+import { OPAQUE_FILE_TYPE } from '@fabrika/auth-core'
 import type { QuarantinedStoredFile } from '@fabrika/db/framework'
 import type { FileObjectStore } from '@fabrika/platform'
 import { createHash } from 'node:crypto'
@@ -202,7 +203,7 @@ class ScanPass {
 			if (!signal.aborted) this.#states.set(file.id, { kind: 'mismatch' })
 			throw new Error('the object differs from its upload')
 		}
-		const archive = checkArchive(bytes, ZIP_TYPES.includes(file.contentType))
+		const archive = checkArchive(bytes, ZIP_TYPES.includes(file.contentType) ? 'zip' : file.contentType === OPAQUE_FILE_TYPE ? 'opaque' : 'other')
 		if (!archive.ok) {
 			this.#states.set(file.id, { kind: 'unsafe', refusal: archive.refusal })
 			throw new Error('the scanner cannot read this archive in full')

@@ -14,10 +14,13 @@ import {
 	type FileObjectStore,
 	ObjectExistsError,
 	type ObjectMetadata,
+	type ObjectRange,
+	ObjectRangeError,
 	ObjectTooLargeError,
 	type ObjectWriteOptions,
 	type StoredObject,
 } from '@fabrika/platform'
+import { rangedObjectSize, rangeHeader } from './object-range'
 import {
 	type ContainerCredentialOptions,
 	type CredentialProvider,
@@ -155,11 +158,20 @@ export class S3BlobStore implements BlobStore, FileObjectStore {
 		return this.#get(key, { 'If-Match': version }, signal)
 	}
 
+	async readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		return await this.#get(key, { Range: rangeHeader(range), ...(version === null ? {} : { 'If-Match': version }) }, signal, range)
+	}
+
 	/**
 	 * One GET through a short-lived presigned URL, so the ETag, the size and the body come from the same answer and a
 	 * conditional header can be sent, which `Bun.S3File` does not offer. Errors never carry the URL: it is signed.
 	 */
-	async #get(key: string, headers: Readonly<Record<string, string>>, signal: AbortSignal | undefined): Promise<StoredObject | null> {
+	async #get(
+		key: string,
+		headers: Readonly<Record<string, string>>,
+		signal: AbortSignal | undefined,
+		range?: ObjectRange,
+	): Promise<StoredObject | null> {
 		const url = (await this.#client()).file(key).presign({ method: 'GET', expiresIn: PRESIGNED_READ_SECONDS })
 		let response: Response
 		try {
@@ -171,8 +183,14 @@ export class S3BlobStore implements BlobStore, FileObjectStore {
 			await response.body?.cancel()
 			return null
 		}
+		// 416 is a range past the object, 200 a store that ignored the range: neither answers the bytes asked for.
+		const ranged = range === undefined || response.status !== 206 ? null : rangedObjectSize(range, response.headers.get('Content-Range'))
+		if (range !== undefined && ranged === null && (response.ok || response.status === 416)) {
+			await response.body?.cancel()
+			throw new ObjectRangeError()
+		}
 		const version = response.headers.get('ETag')
-		const size = Number(response.headers.get('Content-Length'))
+		const size = ranged ?? Number(response.headers.get('Content-Length'))
 		if (!response.ok || response.body === null || version === null || !Number.isSafeInteger(size)) {
 			await response.body?.cancel()
 			throw new Error(`the object store answered a read with ${response.status}`)

@@ -34,6 +34,7 @@ import {
 	mayRequireLiveSession,
 	type MessageKind,
 	type NumberShape,
+	OPAQUE_FILE_TYPE,
 	type OutputShape,
 	parseEgressEntry,
 	PLATFORM_PATH_PREFIX,
@@ -634,9 +635,19 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		})),
 		fileKinds: z.record(
 			fileKindName,
-			z.strictObject({ types: names, maxBytes: z.int().positive(), scan: z.literal(true).optional(), inline: z.literal(true).optional() }).refine(
+			z.strictObject({
+				types: names,
+				maxBytes: z.int().positive(),
+				scan: z.literal(true).optional(),
+				inline: z.literal(true).optional(),
+				opaque: z.literal(true).optional(),
+				ranges: z.literal(true).optional(),
+			}).refine(
 				(kind) => kind.inline === undefined || kind.types.every((type) => inlineFileTypes('inline-file').includes(type)),
 				'an inline kind admits only inert images and XML documents',
+			).refine(
+				(kind) => kind.opaque === undefined || (kind.types.length === 1 && kind.types[0] === OPAQUE_FILE_TYPE),
+				`an opaque kind has the one type ${OPAQUE_FILE_TYPE}`,
 			),
 		).optional(),
 		jobs: record(z.strictObject({

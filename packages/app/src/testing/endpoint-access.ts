@@ -15,6 +15,7 @@ import {
 	endpointMembers,
 	type EndpointMethod,
 	type EndpointRequirement,
+	OPAQUE_FILE_TYPE,
 	parseAgentGrantScope,
 	type ProcedureChallenge,
 	type SchemaShape,
@@ -804,7 +805,7 @@ export function endpointAccessKit<DB, P>(
 		}
 		const path = fileURLToPath(fixture)
 		const bytes = await fixtureBytes(endpoint, field, path)
-		const type = types.find((candidate) => bytesAreOfType(candidate, bytes.subarray(0, SNIFF_BYTES)))
+		const type = types.find((candidate) => candidate === OPAQUE_FILE_TYPE || bytesAreOfType(candidate, bytes.subarray(0, SNIFF_BYTES)))
 		if (type === undefined) {
 			throw new Error(`${endpoint}: the file of ${field}, ${path}, is none of the types of files.${kind} (${types.join(', ')})`)
 		}
