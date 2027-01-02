@@ -349,6 +349,31 @@ describe('password administration delivery and audit', () => {
 		expect(JSON.stringify(audit)).not.toContain('test-derived-value')
 	})
 
+	test('a link an approval request asks for is mailed or refused, never answered, and its record names the request', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'asked@example.com' })
+		const approvalRequest = { id: 'request-1', requester: { id: 'agent', label: 'agent' } }
+		const manual = directContext(h, passwordServices(h, null), adminId)
+		expect(await failureOf(() => adminUseCases.issuePasswordEnrollment(manual, { principalId: user, approvalRequest }))).toEqual({
+			status: 409,
+			message: 'no email sender is configured, so the link cannot be mailed',
+		})
+		expect(storedActionApps(h, user)).toEqual([])
+		expect(await h.repositories.passwords.getAccount(user)).toBeNull()
+		const sender: EmailSender = {
+			capabilities: { idempotent: true, confirmation: 'sync', maxBatch: 1 },
+			send: () => Promise.resolve({ status: 'accepted', provider: 'test', messageId: 'message-1' }),
+		}
+		const sent = await adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h, sender), adminId), {
+			principalId: user,
+			approvalRequest,
+		})
+		expect(sent).toEqual({ delivery: 'email', email: 'asked@example.com', expiresAt: expect.any(Number) })
+		const audit = h.sqlite.query<{ metadata: string }, []>("SELECT metadata FROM audit_events WHERE action = 'iam.password.enrollment.issue'").get()
+		expect(JSON.parse(audit?.metadata ?? 'null')).toEqual({ delivery: 'email', approvalRequest })
+	})
+
 	test('returns an honest failure, leaves the action reissuable, and logs no sender error details', async () => {
 		const h = createHarness()
 		const { id: adminId } = await admin(h)

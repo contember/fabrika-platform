@@ -1,12 +1,13 @@
 // The people of one application environment as ONE request (ADR-0083 §8): who is invited, whose account changes, and who
-// gains, changes or loses a role there, in that order, as the approver's own changes in IAM. It always waits. People are
+// gains, changes or loses a role there and is mailed a link to sign in, in that order, as the approver's own changes in IAM. It always waits. People are
 // named by their address: IAM's ids, and whether IAM knows an address, are never told to the requester. A role that is
 // given takes an approver who holds what it gives, and an account's change one who administers the installation.
 
 import { appEnvironmentId, canonicalJson, normalizeEmailIdentity, permits } from '@fabrika/auth-core'
 import { type AccessMapRoleDto, type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
+import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import { z } from 'zod'
-import { fail } from '../../../api/domain'
+import { ControlApiError, fail } from '../../../api/domain'
 import { accessMap, givingOf, roleGives } from '../../access-map'
 import { grantsWait } from '../../categories'
 import { approvedAccess, approvedSnapshot } from '../../snapshot'
@@ -22,7 +23,9 @@ import {
 	iamAppRoleSchema,
 	type IamApprover,
 	type IamPerson,
+	mailsSchema,
 	type OpenInvitation,
+	signsInSchema,
 	type Standing,
 } from '../iam'
 import { type RequestExecution, type RequestExecutionContext, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
@@ -76,10 +79,13 @@ const peopleInput = z.object({
 	change: entries(heldRole.extend({ to: roleAfter })),
 	/** One role, or without one everything the person holds at the environment. */
 	remove: entries(heldRole.partial({ role: true })),
+	/** A link by mail, to set a first password with or to sign in with once. Nobody but the person gets it. */
+	mail: entries(z.object({ email, link: z.enum(['password', 'sign-in']) })),
 })
 type PeopleInput = z.infer<typeof peopleInput>
 type Removal = NonNullable<PeopleInput['remove']>[number]
 type Change = NonNullable<PeopleInput['change']>[number]
+type Mail = NonNullable<PeopleInput['mail']>[number]
 
 const boundPerson = z.object({
 	id: z.string(),
@@ -101,7 +107,17 @@ const peopleBefore = z.object({
 		reach: accountReachSchema.optional(),
 		/** What an account counts again with here lets the person give others, as IAM holds it; absent when nothing does. */
 		gives: z.array(heldGives).optional(),
+		/** Bound where the request mails them a link. */
+		mailed: z.object({
+			signsIn: signsInSchema,
+			/** Named an administrator of the installation by its configuration. */
+			bootstrap: z.boolean(),
+			/** Where else they hold a role, null for every service: who does not administer it all mails them nothing. */
+			elsewhere: z.array(z.string().nullable()),
+		}).optional(),
 	})),
+	/** Bound where the request mails a link. */
+	mails: mailsSchema.optional(),
 	/** The roles the request gives, as the environment's approved contract declares them. */
 	roles: z.array(roleSchema),
 	/** The same roles as IAM holds them, which is what a grant gives: a deploy that failed leaves the two apart. */
@@ -111,7 +127,7 @@ const peopleBefore = z.object({
 })
 type PeopleBefore = z.infer<typeof peopleBefore>
 
-const STEP_NAMES = ['invite', 'accounts', 'give', 'change', 'remove'] as const
+const STEP_NAMES = ['invite', 'accounts', 'give', 'change', 'remove', 'mail'] as const
 type StepName = (typeof STEP_NAMES)[number]
 
 const peopleResult = z.object({
@@ -140,6 +156,8 @@ function namesOf(input: PeopleInput, step: StepName): string[] {
 			return (input.change ?? []).map(grantName)
 		case 'remove':
 			return (input.remove ?? []).map(removalName)
+		case 'mail':
+			return (input.mail ?? []).map(({ email, link }) => `${email} ${link}`)
 	}
 }
 
@@ -164,6 +182,15 @@ function assertDistinct(input: PeopleInput): void {
 	const others = [...(input.give ?? []), ...(input.change ?? []), ...(input.remove ?? []).filter((entry) => entry.role !== undefined)]
 	const both = repeatedIn(cleared) ?? cleared.find((mailbox) => others.some((entry) => byMailbox(entry).email === mailbox))
 	if (both !== undefined) fail(400, `everything ${both} holds is taken away, so no other entry may name a role of theirs`)
+	const mails = (input.mail ?? []).map(byMailbox)
+	const twice = repeatedIn(mails.map(({ email }) => email))
+	if (twice !== undefined) fail(400, `${twice} is mailed twice; one request mails a person one link`)
+	for (const { email, to } of (input.accounts ?? []).map(byMailbox)) {
+		const mail = mails.find((entry) => entry.email === email)
+		if (mail === undefined || to === 'enabled') continue
+		if (to === 'disabled') fail(400, `${email} is disabled by this request, so no link can be mailed to them`)
+		if (mail.link === 'sign-in') fail(400, `making ${email} a person of the organization ends their sign-in by e-mail, so no such link can be mailed`)
+	}
 }
 
 /** The calls to IAM the entries take, a removal by how many roles `taken` says it takes away. */
@@ -238,7 +265,8 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 	const everywhere = mailboxes([...(input.invite ?? []), ...(input.accounts ?? [])])
 	const here = mailboxes(gives(input))
 	const asked = [...mailboxesOf(input)]
-	const accountsNow = (await reader.accounts(asked.map(([, email]) => email), appOf(input))).people
+	const { people: accountsNow, mails } = await reader.accounts(asked.map(([, email]) => email), appOf(input))
+	const mailed = mailboxes(input.mail)
 	const named = new Set(gives(input).map(({ role }) => role))
 	const counting = mailboxes((input.accounts ?? []).filter(({ to }) => to !== 'disabled'))
 	const inIam = named.size + counting.size === 0 ? null : await reader.accessAt(appOf(input))
@@ -257,6 +285,14 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 			...(returning.length === 0 ? {} : { gives: returning }),
 			person: person === null ? null : bind(person, accounts.has(mailbox)),
 			...(everywhere.has(mailbox) ? { reach } : here.has(mailbox) ? { reach: reachAt(reach, appOf(input)) } : {}),
+			...(person === null || !mailed.has(mailbox) ? {} : {
+				mailed: {
+					signsIn: person.signsIn,
+					bootstrap: reach.bootstrap,
+					elsewhere: [...new Set(person.everywhere.filter(counts).map(({ app }) => app))].filter((app) => app !== appOf(input))
+						.sort((a, b) => (a ?? '').localeCompare(b ?? '')),
+				},
+			}),
 		}
 	})
 	const declared = await declaredAccess(c, input)
@@ -264,6 +300,7 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 		.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 	return {
 		people,
+		...(input.mail === undefined ? {} : { mails }),
 		roles: declared.roles.filter(({ role }) => named.has(role)),
 		iamRoles,
 		differs: iamRoles.filter((role) => {
@@ -286,6 +323,12 @@ const reachOf = (before: PeopleBefore, email: string): AccountReach | undefined 
 const inviteOf = (input: PeopleInput, email: string) => {
 	const mailbox = normalizeEmailIdentity(email)
 	return (input.invite ?? []).find((invited) => normalizeEmailIdentity(invited.email) === mailbox)
+}
+
+/** Those of a list's entries that name the same mailbox as `email`. */
+function ofMailbox(email: string): <T extends { readonly email: string }>(entries: readonly T[] | undefined) => T[] {
+	const mailbox = normalizeEmailIdentity(email)
+	return (entries = []) => entries.filter((entry) => normalizeEmailIdentity(entry.email) === mailbox)
 }
 
 /** The person a role is given to as they are once the steps before are done: one the request invites, or whose account it changes. */
@@ -384,7 +427,46 @@ function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): s
 				}),
 			]
 		}
+		case 'mail':
+			return (input.mail ?? []).flatMap((mail) => mailProblem(input, before, mail) ?? [])
 	}
+}
+
+/** Why IAM would not mail the person the link once the steps before are done, or null. */
+function mailProblem(input: PeopleInput, before: PeopleBefore, { email, link }: Mail): string | null {
+	const mine = ofMailbox(email)
+	const person = personOf(before, email)
+	const invited = inviteOf(input, email)
+	if (person === null && invited === undefined) return `IAM knows no person with the address ${email}`
+	if (person?.disabled === true && mine(input.accounts).every(({ to }) => to !== 'enabled')) {
+		return `${email} is disabled, so no link is mailed to them`
+	}
+	const taken = new Set(mine(input.remove).flatMap((removal) => removedBy(before, removal)).map(({ id }) => id))
+	if (mine(gives(input)).length === 0 && !(person?.grants ?? []).some((held) => counts(held) && !taken.has(held.id))) {
+		return `${email} would hold no role at ${appOf(input)}, so a link there would open nothing`
+	}
+	if (before.mails?.landing !== true) return `IAM knows no address of ${appOf(input)} for a link to lead to; deploy it first`
+	const signsIn = knownOf(before, email)?.mailed?.signsIn
+	if (link === 'password') {
+		if (!before.mails.passwordLinks) return 'this installation mails no links to set a password'
+		return signsIn?.password === 'enabled' ? `${email} has a password already; one they forgot they reset themselves where they sign in` : null
+	}
+	const may = person === null ? invited?.emailSignIn === true : signsIn?.email === 'enabled'
+	return may ? null : `${email} may not sign in by a link in an e-mail`
+}
+
+/** Why the approver may not mail the people links: IAM lets only one who could have given all a person holds act on them. */
+function mailRefusal(administration: IamAdministrationScope | null, input: PeopleInput, before: PeopleBefore): string | null {
+	if (administration?.kind === 'installation') return null
+	const beyond = (input.mail ?? []).find(({ email }) => {
+		const mailed = knownOf(before, email)?.mailed
+		// A service of the installation itself is named without an environment, and no administrator of people reaches it.
+		return mailed !== undefined
+			&& (mailed.bootstrap || mailed.elsewhere.some((app) => app === null || !app.includes('@') || !administers(administration, app)))
+	})
+	return beyond === undefined
+		? null
+		: `${beyond.email} holds access outside the applications you administer, so only an administrator of the installation in IAM mails them a link; another person decides it`
 }
 
 /** The grants a removal takes away; none where the person holds nothing of it. */
@@ -581,8 +663,34 @@ async function carryOut(
 					fail(409, `another person gave them a role meanwhile that this was to take away${partlyTaken(removed.length, removed.length)}`)
 				}
 			}, finished)
+		case 'mail':
+			return writeEach(named(input.mail ?? []), async ({ entry: { email, link } }) => {
+				const person = (await reader.accounts([email], app)).people[0]?.person ?? null
+				const was = personOf(before, email)
+				const way = link === 'password' ? 'password' : 'email'
+				const same = was === null
+					// Nobody set a password for a person this request invited, unless somebody else did since.
+					? recipientNow(input, before, { email }, input.give ?? [], person) !== null && (link !== 'password' || person?.signsIn.password === 'disabled')
+					: person?.id === was.id && !person.disabled && person.signsIn[way] === knownOf(before, email)?.mailed?.signsIn[way]
+				if (person === null || !same) fail(409, 'the person, or how they may sign in, changed in IAM since it was approved')
+				execution.lease.assertHeld()
+				const mail = { principalId: person.id, app, email, approvalRequest }
+				try {
+					await inIam(c, 'to mail the link', (iam) => (link === 'password' ? iam.sendPasswordLink(mail) : iam.sendSignInLink(mail)))
+				} catch (cause) {
+					// A refusal is told as one. Of anything else nobody can find out later, so it is an outcome here too.
+					if (cause instanceof ControlApiError) throw cause
+					fail(409, unconfirmed(link))
+				}
+			}, finished)
 	}
 }
+
+/** A mail leaves nothing to read back, and a second link does no harm: the newer one ends the older. */
+const unconfirmed = (link: Mail['link'] | undefined): string =>
+	`IAM did not confirm that the link was mailed, so it may have arrived or not${
+		link === 'password' ? ', and signing in with a password may be on for them already' : ''
+	}; ask again if it did not`
 
 /** Whether a removal leaves something of what it names: a grant somebody made since the page was shown. */
 const stillHolds = ({ role, scope }: Removal, grants: readonly HeldGrant[]): boolean =>
@@ -602,7 +710,7 @@ const isExactly = (asked: FirstGrant, held: HeldGrant): boolean =>
 function recipientNow(
 	input: PeopleInput,
 	before: PeopleBefore,
-	grant: FirstGrant,
+	grant: Pick<FirstGrant, 'email'>,
 	made: readonly FirstGrant[],
 	person: IamPerson | null,
 ): Bound['person'] {
@@ -632,9 +740,7 @@ function asShown(
 	made: readonly FirstGrant[],
 	{ email, person: now, reach: reachNow }: { readonly email: string; readonly person: IamPerson | null; readonly reach: AccountReach },
 ): boolean {
-	const mailbox = normalizeEmailIdentity(email)
-	const mine = <T extends { readonly email: string }>(entries: readonly T[] = []): T[] =>
-		entries.filter((entry) => normalizeEmailIdentity(entry.email) === mailbox)
+	const mine = ofMailbox(email)
 	const was = personOf(before, email)
 	const shown = reachOf(before, email)
 	if (shown === undefined) return false
@@ -722,6 +828,8 @@ async function observe(
 				const now = await grantsNow(entry.email)
 				return !now.some(({ id }) => gone.has(id)) && !stillHolds(entry, now)
 			}
+			case 'mail':
+				return false
 		}
 	}
 	// What was recorded is done, whatever changed since. Only the one entry after it, over all steps, may have been written
@@ -738,7 +846,7 @@ async function observe(
 	const reached = recorded + (await done(recorded) ? 1 : 0)
 	if (reached === names.length) return { done: true }
 	const removal = step === 'remove' && reached === recorded ? input.remove?.[recorded] : undefined
-	let partly = ''
+	let partly = step === 'mail' ? `. Of the one after those finished: ${unconfirmed(input.mail?.[recorded]?.link)}` : ''
 	if (removal !== undefined) {
 		const removed = removedBy(before, removal)
 		const left = new Set((await grantsNow(removal.email)).map(({ id }) => id))
@@ -753,6 +861,7 @@ const STEP_FAILED: Readonly<Record<StepName, string>> = {
 	give: 'giving a role failed',
 	change: 'changing a role failed',
 	remove: 'taking a role away failed',
+	mail: 'mailing a link failed',
 }
 
 const stepFailure = (step: StepName, error: string): string =>
@@ -762,6 +871,8 @@ const people = (emails: readonly { readonly email: string }[]): string => {
 	const count = new Set(emails.map(({ email }) => normalizeEmailIdentity(email))).size
 	return count === 1 ? '1 person' : `${count} people`
 }
+
+const LINK_TEXT: Readonly<Record<Mail['link'], string>> = { password: 'set a password', 'sign-in': 'sign in' }
 
 function stepSummary(input: PeopleInput, step: StepName): string {
 	const who = people(input[step] ?? [])
@@ -777,6 +888,8 @@ function stepSummary(input: PeopleInput, step: StepName): string {
 			return `Change the role of ${who} at ${where}`
 		case 'remove':
 			return `Take access at ${where} away from ${who}`
+		case 'mail':
+			return `Mail ${who} a link to ${[...new Set((input.mail ?? []).map(({ link }) => LINK_TEXT[link]))].join(' or ')}`
 	}
 }
 
@@ -975,6 +1088,31 @@ function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepNa
 					...inIamNow(removal.email),
 				]
 			})
+		case 'mail':
+			return [
+				...(input.mail ?? []).flatMap(({ email, link }) => {
+					const known = before === null ? null : personOf(before, email)
+					// Whom the request invites starts without a password.
+					const password = before !== null && known === null ? 'disabled' : knownOf(before, email)?.mailed?.signsIn.password
+					return [
+						{ label: 'Mailed', value: agentText(`${email}: a link to ${LINK_TEXT[link]}`) },
+						...inIamNow(email),
+						...(link === 'password' && (password === 'disabled' || password === 'pending')
+							? [{
+								label: 'Signing in with a password',
+								value: ownText(password === 'disabled' ? 'off for them now; the link turns it on' : 'on for them already, with no password set yet'),
+							}]
+							: []),
+					]
+				}),
+				{
+					label: 'The link',
+					value: ownText(
+						'goes only to the address IAM holds for the person and works once; neither you nor whoever asked sees it. '
+							+ 'With it they sign in as themselves, with all they hold, at other applications too. An earlier link of the same kind stops working',
+					),
+				},
+			]
 	}
 }
 
@@ -991,20 +1129,21 @@ export const peopleKind = requestKind<PeopleInput, PeopleBefore>({
 	refuseApprover: async (approver, input, stored) => {
 		const before = stored()
 		const gained = [...(input.give ?? []), ...(input.change ?? []).filter((change) => !onlyShortens(before, change)).map(given)]
-		return beyondOwnRights(
+		const refusal = await beyondOwnRights(
 			{ administration: () => approver.iamAdministration(), standingAt: (app) => approver.iamStandingAt(app) },
 			input,
 			before,
 			gained,
 			input.accounts !== undefined,
 		)
+		return refusal !== null || input.mail === undefined ? refusal : mailRefusal(await approver.iamAdministration(), input, before)
 	},
 	admit: async (c, input) => {
 		if (c.iamGrants === undefined) fail(503, 'this Control cannot reach IAM, so a request cannot change people; nothing was asked')
 		if ((input.remove ?? []).some(({ role, scope }) => role === undefined && scope !== undefined)) {
 			fail(400, 'a place without a role takes nothing away: name the role, or leave both out to take away everything')
 		}
-		if (stepsOf(input).length === 0) fail(400, 'name at least one person to invite, or whose account or role changes')
+		if (stepsOf(input).length === 0) fail(400, 'name at least one person to invite, to mail, or whose account or role changes')
 		assertDistinct(input)
 		if (callsOf(input, () => 1) > MAX_IAM_CALLS) {
 			fail(

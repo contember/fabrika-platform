@@ -4,6 +4,7 @@
 // person's console token, so IAM checks them as it checks the console.
 
 import { type InferRpcClient, RpcError } from '@fabrika/app'
+import { normalizeEmailIdentity } from '@fabrika/auth-core'
 import {
 	type CreateGrantRequest,
 	type CreatePolicyInput,
@@ -17,6 +18,7 @@ import {
 	type PromotePrincipalInput,
 	type ProvisionRequestedApiKeyRequest,
 	type RequestedApiKey,
+	type SendLinkInput,
 	type UpdateGrantInput,
 	type UpdatePolicyInput,
 	type UpdatePrincipalInput,
@@ -45,6 +47,13 @@ export interface CurrentGrant extends HeldGrant {
 	readonly grantedBy: string | null
 }
 
+/** How a person may sign in now, each way as IAM names its state (`PrincipalDetail.authentication`). */
+export const signsInSchema = z.object({
+	password: z.enum(['unavailable', 'disabled', 'pending', 'enabled']),
+	email: z.enum(['unavailable', 'external_only', 'disabled', 'enabled']),
+})
+export type SignsIn = z.infer<typeof signsInSchema>
+
 export interface IamPerson {
 	readonly id: string
 	readonly label: string
@@ -53,6 +62,7 @@ export interface IamPerson {
 	readonly external: boolean
 	/** They may sign in by an e-mailed link or code (ADR-0102). */
 	readonly emailSignIn: boolean
+	readonly signsIn: SignsIn
 	readonly grants: readonly CurrentGrant[]
 	/** Their grants at every application: what enabling them gives back. */
 	readonly everywhere: readonly GrantAnywhere[]
@@ -134,6 +144,8 @@ export interface IamAppAccess extends Giving {
 	readonly roles: ReadonlyMap<string, IamAppRole>
 	/** The action that manages the members of a dimension's values, by dimension. */
 	readonly placeManage: ReadonlyMap<string, string>
+	/** The dimensions with an endpoint that gives their roles. An invitation sent while there was one is accepted without it too. */
+	readonly givenIn: ReadonlySet<string>
 	/** What the built-in `admin` gives a person there; null without a contract, where a stored wildcard counts too. */
 	readonly adminActions: readonly string[] | null
 	readonly links: ReadonlyMap<string, z.infer<typeof linkMountSchema>>
@@ -146,6 +158,7 @@ function appAccessOf(
 		roles: new Map(Object.entries(roles).map(([key, role]) => [key, { key, ...role }])),
 		manage: members?.manage ?? null,
 		placeManage: new Map(scopes.flatMap(({ type, members }) => (members === undefined ? [] : [[type, members.manage]]))),
+		givenIn: new Set(Object.values(delegations).flatMap(({ dimension, purpose }) => (purpose === 'members' ? [dimension] : []))),
 		adminActions: adminActions ?? null,
 		links: new Map(Object.entries(links)),
 		relationOnly: relationActions.map(({ action }) => action),
@@ -173,7 +186,10 @@ const principalSchema = z.object({
 	label: z.string(),
 	status: z.string(),
 	affiliation: z.string(),
-	authentication: z.object({ email: z.object({ permitted: z.boolean() }) }),
+	authentication: z.object({
+		email: z.object({ permitted: z.boolean(), state: signsInSchema.shape.email }),
+		password: z.object({ state: signsInSchema.shape.password }),
+	}),
 	grants: z.array(
 		heldGrantSchema.extend({
 			app: z.string().nullable(),
@@ -190,9 +206,13 @@ const permissionsSchema = z.array(z.object({ action: z.string(), scope: z.object
 
 const standingSchema = principalSchema.extend({ access: z.array(z.object({ app: z.string(), permissions: permissionsSchema })) })
 
+/** Whether IAM mails links to set a password, and whether it knows an address of the application for a link to lead to. */
+export const mailsSchema = z.object({ passwordLinks: z.boolean(), landing: z.boolean() })
+
 const accountsSchema = z.object({
 	items: z.array(z.object({ person: standingSchema.extend({ id: z.string() }).nullable(), reach: accountReachSchema })),
 	principal: standingSchema.extend({ permissions: permissionsSchema }).nullable(),
+	mails: mailsSchema.optional(),
 })
 
 /** An open grant request, as `follow` matches it against an execution. */
@@ -220,6 +240,8 @@ export interface IamAccounts {
 	readonly people: readonly IamAccount[]
 	/** Null where none was asked about, or IAM knows no such person. */
 	readonly approver: (Standing & { readonly administration: IamAdministrationScope | null }) | null
+	/** What IAM answers of links by mail to the application. */
+	readonly mails: z.infer<typeof mailsSchema>
 }
 
 /** IAM's grants and open grant requests, read with Control's provisioning key. */
@@ -228,7 +250,7 @@ export interface IamGrantsReader {
 	 * The principal's label, account and grants at `app` (an `<app>@<env>` id), cross-app ones left out; null when IAM
 	 * knows no such principal.
 	 */
-	principalAt(principalId: string, app: string): Promise<Omit<IamPerson, 'id' | 'emailSignIn' | 'everywhere'> | null>
+	principalAt(principalId: string, app: string): Promise<Omit<IamPerson, 'id' | 'emailSignIn' | 'signsIn' | 'everywhere'> | null>
 	/**
 	 * The person whose mailbox is `email`, in any spelling IAM takes for the same one, with their grants at `app`; null
 	 * when IAM knows none. A service or an address that only contains it is never the answer.
@@ -276,6 +298,7 @@ function personAt(principal: z.infer<typeof principalSchema> & { readonly id: st
 			...(grant.roleVia === undefined ? {} : { roleVia: grant.roleVia }),
 		})),
 		emailSignIn: principal.authentication.email.permitted,
+		signsIn: { password: principal.authentication.password.state, email: principal.authentication.email.state },
 	}
 }
 
@@ -294,13 +317,14 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		}
 	}
 	const accounts: IamGrantsReader['accounts'] = async (emails, app, approverId) => {
-		const { items, principal } = accountsSchema.parse(
-			await client.principals.accounts({ emails: [...emails], ...(approverId === undefined ? {} : { principalId: approverId }) }),
+		const { items, principal, mails } = accountsSchema.parse(
+			await client.principals.accounts({ emails: [...emails], mailsFor: app, ...(approverId === undefined ? {} : { principalId: approverId }) }),
 		)
 		if (items.length !== emails.length) throw new Error('IAM answered other mailboxes than it was asked about')
 		return {
 			people: items.map(({ person, reach }) => ({ person: person === null ? null : personAt(person, app), reach })),
 			approver: principal === null ? null : { ...standingOf(principal, app), administration: iamAdministrationScope(principal.permissions) },
+			mails: mails ?? { passwordLinks: false, landing: false },
 		}
 	}
 	return {
@@ -396,6 +420,10 @@ export interface IamApprover {
 	invite(input: InviteRequest): Promise<void>
 	setDisabled(input: UpdatePrincipalInput): Promise<void>
 	promote(input: PromotePrincipalInput): Promise<void>
+	/** Mail the person a link to set a password with; throws where IAM did not mail it. The link itself is never answered. */
+	sendPasswordLink(input: SendLinkInput): Promise<void>
+	/** Mail the person a link that signs them in. */
+	sendSignInLink(input: SendLinkInput): Promise<void>
 	createPolicy(input: CreatePolicyInput): Promise<void>
 	updatePolicy(input: UpdatePolicyInput): Promise<void>
 	/**
@@ -405,6 +433,10 @@ export interface IamApprover {
 	 */
 	provisionRequestedKey(input: ProvisionRequestedApiKeyRequest, signal?: AbortSignal): Promise<RequestedApiKey>
 }
+
+/** IAM's answer that the link went out, to the address it was asked for. */
+const mailedSchema = ({ email }: SendLinkInput) =>
+	z.object({ email: z.string().refine((mailed) => email === undefined || mailed === normalizeEmailIdentity(email)), expiresAt: z.number() })
 
 /** The approver's IAM, over the console's IAM gateway transport; null without a console token on `request`. */
 export function consoleIamApprover(gateway: HttpService, request: Request): IamApprover | null {
@@ -460,6 +492,12 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 		},
 		async promote(input) {
 			await client.principals.promote(input)
+		},
+		async sendPasswordLink(input) {
+			mailedSchema(input).extend({ delivery: z.literal('email') }).parse(await client.passwords.issueEnrollment(input))
+		},
+		async sendSignInLink(input) {
+			mailedSchema(input).parse(await client.emailSignIn.send(input))
 		},
 		async createPolicy(input) {
 			await client.policies.create(input)

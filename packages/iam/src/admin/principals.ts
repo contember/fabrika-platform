@@ -17,6 +17,7 @@ import {
 	type PromotePrincipalInput,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
+import { registeredLanding } from '../app-presentation'
 import { openMailSignIns } from '../auth'
 import { issuedKeysReach } from '../credentials-gate'
 import { prefetchedRepositories, type PrincipalRow, principalStatus } from '../db'
@@ -319,7 +320,17 @@ export async function accountsUseCase(c: AdminContext, input: AccountsInput): Pr
 		const id = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
 		items.push({ person: await principalOrNull(c, id), reach: await accountReach(c, normalizeEmailIdentity(email), id) })
 	}
-	return { items, principal: input.principalId === undefined ? null : await principalOrNull(c, input.principalId) }
+	const { authentication } = c.services.config
+	return {
+		items,
+		principal: input.principalId === undefined ? null : await principalOrNull(c, input.principalId),
+		...(input.mailsFor === undefined ? {} : {
+			mails: {
+				passwordLinks: authentication.password.enabled && c.services.email !== null,
+				landing: await registeredLanding(c.services, input.mailsFor) !== null,
+			},
+		}),
+	}
 }
 
 async function accountReach(c: AdminContext, mailbox: string, issuer: string): Promise<AccountReachDto> {

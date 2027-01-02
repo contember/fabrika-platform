@@ -278,7 +278,7 @@ this process, so the key cannot be fetched later; the command waits for the deci
 prints it once on stdout. A request that issues no key (refused, expired, failed) fails with why.
 
 \`access request-people\` asks a person to change who holds what in one application environment, in ONE request: people
-are invited, their accounts changed, and roles given, changed and removed, in that order. It needs \`access.request\` at the
+are invited, their accounts changed, roles given, changed and removed, and links mailed, in that order. It needs \`access.request\` at the
 app and always waits for a person, whatever the environment's modes. \`--file\` is a JSON object with any of these lists,
 people named by their address:
   "invite":   [{"email": "a@example.com", "affiliation": "internal|external", "emailSignIn": true}]
@@ -286,10 +286,13 @@ people named by their address:
   "give":     [{"email": "a@example.com", "role": "editor", "scope": {"type": "workspace", "value": "ws-1"}, "expiresAt": 1900000000}]
   "change":   [{"email": "a@example.com", "role": "editor", "to": {"role": "viewer"}}]
   "remove":   [{"email": "a@example.com", "role": "editor"}]
+  "mail":     [{"email": "a@example.com", "link": "password|sign-in"}]
 Without \`scope\` a role is application-wide, and without \`expiresAt\` (Unix seconds) it has no end: what a \`change\` leaves
 out of \`to\` is gone. A \`remove\` without \`role\` takes everything the person holds in the environment. An account's change
 reaches every application, so only an installation administrator approves one. An invited person signs in by an e-mailed link only
-with \`emailSignIn\`. One request carries at most 8 entries, or 5 removals; send more as several. The person who approves
+with \`emailSignIn\`. A \`mail\` sends the person, and nobody else, a link to set their first password or to sign in with; they
+must hold a role in the environment once the other steps are done, and a mail that was not confirmed fails the request and
+is never sent again by itself. One request carries at most 8 entries, or 5 removals; send more as several. The person who approves
 carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link;
 \`--wait\` follows it instead and prints what \`requests get --wait\` does.
 
@@ -1993,7 +1996,7 @@ const requestPeople = async (flags: Flags, env: Readonly<Record<string, string |
 	const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
 	const { path, value } = await fileArgument(flags)
 	const parsed = z.record(jsonValueSchema).safeParse(value)
-	if (!parsed.success) throw new Error(`${path} must be a JSON object of changes: invite, accounts, give, change, remove`)
+	if (!parsed.success) throw new Error(`${path} must be a JSON object of changes: invite, accounts, give, change, remove, mail`)
 	const changes = parsed.data
 	if ('appId' in changes || 'env' in changes) {
 		throw new Error(`${path} names the changes only: give the application and environment as --app and --env`)

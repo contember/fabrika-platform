@@ -51,7 +51,7 @@ applies at once. Nobody can prepare them for a confirmation.
 | Action                                                                                           | Today                                              | Proposed                                                  |
 | ------------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------- |
 | A grant to another person, edit or removal of a grant, `appPeople.*`                             | console session, or `iam.admin`                    | a request; for a grant without an expiry the page says so |
-| Invite, enable or promote a person, enrolment mails                                              | `iam.admin`; partly a user administrator's session | a request, later                                          |
+| Invite, enable or promote a person, links by mail                                                | `iam.admin`; partly a user administrator's session | a request, later                                          |
 | Named policies, return origins, external applications, terminal profiles, brand, password policy | `iam.admin`                                        | a request, later                                          |
 | `namespaces.create`, `adopt`, `update`                                                           | global `namespace.manage`, in no preset            | a request, later                                          |
 | Mail rules, release and requeue                                                                  | global `mail.manage`, in no preset                 | a request, later                                          |
@@ -169,8 +169,8 @@ asked, in the same sentence as a commit that cannot be read.
 
 ### People and roles
 
-A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, and roles given,
-changed and removed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
+A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, roles given, changed
+and removed, and links mailed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
 
 - One request carries at most 8 entries, or 5 removals of one role. On Cloudflare one request runs at most 32 Workers, and
   every call from Control to IAM is one: an entry takes a read and a write, a removal one more read. A setup sets at most
@@ -198,6 +198,22 @@ changed and removed, in that order, each entry one person by their address. It a
   though its holder may lack an action IAM asks for too. An account that counts again says the same of its roles here. Of an account's roles at other applications and of an open invitation it says only what they may do.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
+
+The last list, `mail`, sends a person a link to set a first password or to sign in with, so one confirmation invites
+them, gives them a role and lets them in:
+
+- The link goes to the address IAM holds and is told to nobody: not to the requester, the approver, the result or a
+  record. Without a mailer IAM makes none for a request, where the console would show it to the administrator.
+- The person must hold a role at the environment once the steps before are done, and IAM must know the application's
+  address, which its first deploy registers.
+- A link to set a password is for one who has none, and the page says when it turns signing in with a password on for
+  them. A link to sign in with is for one who may already sign in so: asking gives nobody that permission but a person
+  the same request invites. A reset is not asked for, since a person asks for their own where they sign in.
+- An approver who does not administer the installation mails only a person who holds nothing beyond the applications
+  they administer, as IAM has it.
+- A mail leaves nothing to read back. One that IAM does not confirm, or that an interruption cut off, is reported as
+  one that may have arrived or not, and is never sent again by itself. After a link to set a password, that way of signing in may stay on for the person. A second request does no harm: the newer link ends
+  the older one.
 
 Each finished entry is recorded before the next one starts. An interrupted execution is settled by that record and one
 look at the entry after it, so a later change of another person's is never read as its failure, and the requester never
@@ -302,8 +318,8 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 2. The `setup` request: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
 4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting. Started right after
-   3, without waiting for its trial. Named policies follow in one of their own, and the sign-in and enrolment mails after
-   them.
+   3, without waiting for its trial. Named policies follow in one of their own, and the links by mail after them, as a
+   step of `people`.
 5. Deleting a protected environment or its application, and the MCP audience.
 6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 

@@ -18,6 +18,7 @@ const access: IamAppAccess = {
 	]),
 	manage: 'people.manage',
 	placeManage: new Map([['workspace', 'notes.admin']]),
+	givenIn: new Set(['workspace']),
 	adminActions: null,
 	links: new Map(),
 	relationOnly: ['notes.own'],
@@ -41,6 +42,22 @@ const given = (before: readonly CountedGrant[], after: readonly CountedGrant[]) 
 	)
 
 describe('what an action gained lets its holder give', () => {
+	test('an invitation is told apart: beside a role given in a place, alone without an endpoint, and never for a place to be created', () => {
+		const staff = everywhere(['notes.admin'], 'staff')
+		const gained = [staff, everywhere(['notes.read', 'notes.write', 'workspaces.create'])]
+		const told = (givenIn: ReadonlySet<string>) =>
+			newlyGivable({ ...access, givenIn }, [staff], gained).map(({ role, where, invitation }) => [role, where, invitation])
+		const creator = ['owner', 'to themselves in a workspace they create', undefined]
+		expect(told(new Set(['workspace']))).toEqual(expect.arrayContaining([creator, ['editor', 'in any workspace', 'too']]))
+		expect(told(new Set())).toEqual(expect.arrayContaining([creator, ['editor', 'in any workspace', 'only']]))
+		expect(told(new Set())).toHaveLength(2)
+		// Nor does whoever gets a role give one that nothing gives.
+		const further = (givenIn: ReadonlySet<string>) =>
+			newlyGivable({ ...access, givenIn }, [staff], gained).find(({ where }) => where.startsWith('to themselves'))?.further
+		expect(further(new Set(['workspace']))).toEqual(['editor', 'owner'])
+		expect(further(new Set())).toEqual([])
+	})
+
 	test('a membership role counts once an assigning role, the place and every action come together, those of a relation too', () => {
 		const staff = everywhere(['notes.admin'], 'staff')
 		expect(given([staff], [staff, everywhere(['notes.read'])])).toEqual([])

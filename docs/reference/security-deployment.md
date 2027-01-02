@@ -353,8 +353,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   nothing is granted until a second IAM administrator approves it on the Approvals page. An `unknown` execution is
   settled by the sweep from IAM's grants and open grant requests, read with the provisioning key.
 - **The people of an environment** (`people`, `fabrika control access request-people`,
-  [`kinds/people.ts`](../../packages/control/src/approval/requests/kinds/people.ts)) invites people, changes their accounts, and gives, changes
-  and removes roles at one application environment, in one request that always waits. The requester holds `access.request`
+  [`kinds/people.ts`](../../packages/control/src/approval/requests/kinds/people.ts)) invites people, changes their accounts, gives, changes
+  and removes roles and mails people a link to set a first password or to sign in with, at one application environment, in one request that always waits. The requester holds `access.request`
   at the application, and reads back only what it sent, the state and which entries were done. People are named by their
   address. The page lists for each person who they are in IAM, what they hold there now and what it becomes, and what each
   role may do and which roles its holder may give others; only a person who may approve sees what IAM holds. An IAM administrator of the application decides it. One who
@@ -365,10 +365,12 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   says where keys and share links that a person who gains access issued for others gain with them, and which open invitations
   of theirs can be accepted again. Before each write that gives something the person is read again, and anything the page did
   not show stops the request. Each change is made with the approver's console token, and IAM's record
-  (`iam.grant.create`, `iam.grant.update`, `iam.grant.revoke`, `iam.principal.invite`, `.enable`, `.disable`, `.promote`) names the request and its requester. The first failure
+  (`iam.grant.create`, `iam.grant.update`, `iam.grant.revoke`, `iam.principal.invite`, `.enable`, `.disable`, `.promote`,
+  `iam.password.enrollment.issue`, `iam.email_sign_in.send`) names the request and its requester. The first failure
   stops the rest, and what was done stays. One request carries at most 8 entries, or 5 removals: on Cloudflare a request runs at
   most 32 Workers, and each call to IAM is one (`MAX_IAM_CALLS`). Each finished entry is recorded, so an interrupted execution is settled by that
-  record and by reading IAM of the next entry, and nothing is written again. An agent never reads what IAM holds, even one that could carry the change out.
+  record and by reading IAM of the next entry, and nothing is written again. A mail cannot be read back: one that was not confirmed is reported so
+  and not sent again. The link is in the mail alone. An agent never reads what IAM holds, even one that could carry the change out.
 - **A named policy** (`policy`, `fabrika control access request-policy`,
   [`kinds/policies.ts`](../../packages/control/src/approval/requests/kinds/policies.ts)) creates one of IAM's own policies at an
   application environment or replaces it, in a request that always waits and only an installation administrator sees and

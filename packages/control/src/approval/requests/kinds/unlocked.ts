@@ -20,6 +20,8 @@ export const givenRole = z.object({
 	role: z.string(),
 	/** Where it may be given, in words. */
 	where: z.string(),
+	/** Whether an open invitation to it they sent can then be accepted; `only` where no endpoint gives the role otherwise. */
+	invitation: z.enum(['too', 'only']).optional(),
 	/** Until when they may give it, and what they give lasts no longer; null for no end. */
 	until: z.number().nullable(),
 	/** They may give it now, and lose that sooner. */
@@ -40,8 +42,15 @@ interface Given {
 	readonly role: string
 	readonly where: string
 	readonly until: number | null
+	readonly invitation?: 'too' | 'only'
 	/** The key of the same role given in every place; null for a role that is not given in one named place. */
 	readonly everywhere: string | null
+}
+
+/** Whether anything in the application gives `role`: an application-wide one IAM gives, a membership one an endpoint alone. */
+export function isGiven(access: IamAppAccess, role: string): boolean {
+	const member = access.roles.get(role)?.member
+	return member === undefined || access.givenIn.has(member.scope)
 }
 
 /** Every role that whoever holds `grants` may give, each place under a key of its own. */
@@ -90,11 +99,15 @@ function givable(access: IamAppAccess, grants: readonly CountedGrant[]): Map<str
 	for (const type of new Set(members.map(({ scope }) => scope))) {
 		const manage = access.placeManage.get(type)
 		for (const { key, where, grants: there } of placesOf(type)) {
+			// Nobody was invited to a place that is not there yet.
+			const created = key.startsWith('created ')
+			if (created && !access.givenIn.has(type)) continue
+			const invitation = created ? {} : { invitation: access.givenIn.has(type) ? 'too' as const : 'only' as const }
 			for (const { role, assignableBy = [] } of members.filter(({ scope }) => scope === type)) {
 				if (manage === undefined) continue
 				const assigning = latest(there.filter(({ roleKey }) => roleKey !== null && assignableBy.includes(roleKey)).map(({ until }) => until))
 				const until = earliest([assigning, all(there, [manage, ...needed(role)])])
-				add(`role ${role} ${key}`, until, { role, where, everywhere: key === 'any' ? null : `role ${role} any` })
+				add(`role ${role} ${key}`, until, { role, where, ...invitation, everywhere: key === 'any' ? null : `role ${role} any` })
 			}
 		}
 	}
@@ -110,7 +123,7 @@ export function newlyGivable(access: IamAppAccess, before: readonly CountedGrant
 	const had = givable(access, before)
 	const has = givable(access, after)
 	const endIn = (of: ReadonlyMap<string, Given>, key: string | null): End => (key === null ? undefined : of.get(key)?.until)
-	return [...has].flatMap(([key, { role, where, until, everywhere }]) => {
+	return [...has].flatMap(([key, { role, where, until, everywhere, invitation }]) => {
 		const was = latest([endIn(had, key), endIn(had, everywhere)])
 		if (ends(until) <= ends(was) || (everywhere !== null && ends(until) <= ends(endIn(has, everywhere)))) return []
 		const { permissions = [], via } = access.roles.get(role) ?? {}
@@ -120,10 +133,11 @@ export function newlyGivable(access: IamAppAccess, before: readonly CountedGrant
 			given: {
 				role,
 				where,
+				...(invitation === undefined ? {} : { invitation }),
 				until,
 				...(was === undefined ? {} : { longer: true as const }),
 				may: [...permissions, ...through].sort(),
-				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role),
+				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role).filter((next) => isGiven(access, next)),
 			},
 		}]
 	}).sort((a, b) => (a.key < b.key ? -1 : 1)).map(({ given }) => given)

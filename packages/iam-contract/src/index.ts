@@ -773,6 +773,13 @@ export interface IssuePasswordActionInput extends PrincipalIdInput {
 	app?: string
 }
 
+/** A mail an approval request carries out: one that cannot be mailed is refused, and no link is answered. */
+export interface SendLinkInput extends IssuePasswordActionInput {
+	/** The address the caller read of the person: one who has another by now is mailed nothing (409). */
+	email?: string
+	approvalRequest?: GrantApprovalRequestRef
+}
+
 /** The messages of the two 409s an `IssuePasswordActionInput` with `app` may answer, as the console tells them apart. */
 export const PASSWORD_ACTION_APP_REFUSALS = {
 	noGrant: 'principal holds no grant at the application',
@@ -804,6 +811,8 @@ export interface AccountsInput {
 	emails: string[]
 	/** A principal read along with them: the person for whom the others are asked. */
 	principalId?: string
+	/** An application (`<app>@<env>`) whose links by mail are asked about too. */
+	mailsFor?: string
 }
 
 /** The accounts of several mailboxes, in the order asked, in one call: a caller on Workers may make only so many. */
@@ -815,6 +824,8 @@ export interface AccountsDto {
 	}[]
 	/** Null for none asked, or one IAM does not know. */
 	principal: PrincipalDetail | null
+	/** Answered for `mailsFor`: whether IAM mails a link to set a password, and whether a link has a place at the application to land. */
+	mails?: { passwordLinks: boolean; landing: boolean }
 }
 
 /** What an account of a mailbox brings beside its grants, whether IAM knows the mailbox yet or not. */
@@ -1198,7 +1209,7 @@ export interface IamAdminRpcContract {
 		revokeAll: RpcProcedure<PrincipalIdInput, RevokedSessionsResponse>
 	}
 	passwords: {
-		issueEnrollment: RpcProcedure<IssuePasswordActionInput, PasswordActionDelivery>
+		issueEnrollment: RpcProcedure<SendLinkInput, PasswordActionDelivery>
 		issueReset: RpcProcedure<IssuePasswordActionInput, PasswordActionDelivery>
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 	}
@@ -1213,7 +1224,7 @@ export interface IamAdminRpcContract {
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 		enableExternals: RpcProcedure<EnableExternalsRequest, EnabledExternalsResponse>
 		/** `app` as for a password link: the application whose words the mail takes and which the sign-in opens. */
-		send: RpcProcedure<IssuePasswordActionInput, SignInLinkDelivery>
+		send: RpcProcedure<SendLinkInput, SignInLinkDelivery>
 	}
 	/**
 	 * At an application whose grants wait for approval (ADR-0083), each change runs its checks and answers `pending`

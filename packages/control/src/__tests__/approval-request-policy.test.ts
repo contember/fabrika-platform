@@ -6,11 +6,13 @@ import { type ContractArtifact, permits, type RoleArtifact } from '@fabrika/auth
 import { CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
 import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { consoleRpc, PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
-import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import { APP, CREATE_ENDPOINT, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import { acceptInvitation } from '../../../iam/src/membership'
+import { generateToken, hashToken } from '../../../iam/src/secret'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy } from '../approval/categories'
 import {
@@ -206,10 +208,12 @@ for (const backend of iamAndControl) {
 
 			expect(await w.auditorBy(w.cy)).toBe(403)
 			const request = await w.ask(wider)
-			expect(await w.factsOf(request.id)).toEqual(expect.arrayContaining([
+			const facts = (await w.factsOf(request.id)).join('\n')
+			expect(facts).toContain(
 				'cy@example.test may newly give others, with what else they hold: auditor application-wide (may notes.publish, notes.read)',
-				'Open invitations: one that they sent to a role they may newly give can be accepted',
-			]))
+			)
+			// Nobody is invited to a role of the whole application.
+			expect(facts).not.toContain('Open invitations')
 			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
 			expect(await w.auditorBy(w.cy)).toBe(200)
 		})
@@ -268,6 +272,30 @@ for (const backend of iamAndControl) {
 			expect((await w.factsOf(other.id)).join('\n')).not.toContain('Share link')
 		})
 
+		test('a share link is named for the action that issues one, too', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.write'] } })
+			const request = await w.ask({ ...OPS, permissions: ['notes.write', 'notes.share'] })
+			expect((await w.factsOf(request.id)).join('\n')).toContain('Share link shared')
+		})
+
+		test('a holder whose role ended while the request waited is no longer what the page showed', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			const end = Math.floor(Date.now() / 1000) + 600
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'administrator' })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops', expiresAt: end })
+			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.publish'] })
+			expect((await w.factsOf(request.id)).join('\n')).toContain('may newly give')
+			setSystemTime(new Date((end + 1) * 1000))
+			try {
+				expect((await w.decide(request.id, w.ada)).state).toBe('stale')
+			} finally {
+				setSystemTime()
+			}
+			expect((await w.policies())[0]?.permissions).toEqual(['notes.read'])
+		})
+
 		test('what a holder could give only until sooner is named', async () => {
 			const w = await world()
 			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
@@ -275,6 +303,68 @@ for (const backend of iamAndControl) {
 			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, permissions: ['notes.publish'], expiresAt: Math.floor(Date.now() / 1000) + 3600 })
 			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.publish'] })
 			expect((await w.factsOf(request.id)).join('\n')).toContain('auditor application-wide, longer than now, without an end')
+		})
+
+		test('an open invitation that the change makes acceptable is named, also where nothing gives its role any more', async () => {
+			for (const endpoint of [true, false]) {
+				const w = await world()
+				const { delegations, roles, ...rest } = PEOPLE_SCHEMA
+				const editor = { name: 'Editor', permissions: ['notes.write'], member: { scope: 'workspace', assignableBy: ['support'] } }
+				const schema = { ...rest, roles: { ...roles, editor } }
+				expect((await w.fixture.putSchema({ ...schema, ...(delegations === undefined ? {} : { delegations }) })).status).toBe(200)
+				await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+				for (const roleKey of ['ops', 'support']) await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey })
+				const token = generateToken()
+				await w.iam.membership.openInvitation({
+					tokenHash: await hashToken(token),
+					app: APP,
+					scope: { type: 'workspace', value: 'ws-1' },
+					roleKey: 'editor',
+					email: 'ivy@example.test',
+					invitedBy: w.cy.id,
+					expiresAt: Math.floor(Date.now() / 1000) + 3600,
+				})
+				if (!endpoint) expect((await w.fixture.putSchema(schema)).status).toBe(200)
+				const ivy = await w.iam.principals.getPrincipalById((await w.fixture.person('ivy')).id)
+				if (ivy === null) throw new Error('nobody')
+				const accept = async () => (await acceptInvitation(w.fixture.services, ivy, token, 'accept')).ok
+				expect(await accept()).toBe(false)
+
+				const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.write'] })
+				const facts = (await w.factsOf(request.id)).join('\n')
+				expect(facts).toContain('Open invitations: one that cy@example.test sent can be accepted: editor in any workspace (may notes.write)')
+				expect(facts.includes('cy@example.test may newly give others')).toBe(endpoint)
+				await w.iam.principals.disablePrincipal(w.cy.id)
+				const disabled = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.write'] })
+				expect((await w.factsOf(disabled.id)).join('\n')).toContain('one that cy@example.test (once enabled again) sent can be accepted')
+				await w.iam.principals.enablePrincipal(w.cy.id)
+				expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+				expect(await accept()).toBe(true)
+				await closing?.()
+				closing = null
+			}
+		})
+
+		test('creating a place names no role there that nothing gives, and says what an old invitation still does', async () => {
+			const w = await world()
+			const { delegations = {}, ...rest } = PEOPLE_SCHEMA
+			const create = delegations[CREATE_ENDPOINT]
+			if (create === undefined) throw new Error('no endpoint creates a workspace')
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops' })
+			for (const [given, schema] of [[true, PEOPLE_SCHEMA], [false, { ...rest, delegations: { [CREATE_ENDPOINT]: create } }]] as const) {
+				expect((await w.fixture.putSchema(schema)).status).toBe(200)
+				const facts = await w.factsOf((await w.ask({ ...OPS, permissions: ['notes.read', 'workspaces.create'] })).id)
+				const gives = facts.filter((fact) => fact.includes('give others'))
+				expect(gives).toHaveLength(2)
+				for (const fact of gives) expect([fact.includes('owner'), fact.includes('manager')]).toEqual([true, given])
+				expect(facts.filter((fact) => fact.startsWith('Roles in a workspace'))).toEqual(
+					given ? [] : [
+						'Roles in a workspace: no endpoint gives them now, but an invitation sent while one did can still be accepted; '
+						+ 'whoever accepts one may make the invitations they sent themselves count again',
+					],
+				)
+			}
 		})
 
 		test('a holder in one place newly gives nothing application-wide', async () => {

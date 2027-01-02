@@ -72,6 +72,7 @@ const approvalRequestSchema = z.object({
 	id: nonEmpty.max(200),
 	requester: z.object({ id: nonEmpty.max(200), label: z.string().max(500), clientId: nonEmpty.max(2048).optional() }),
 })
+const sendLinkInput = issuePasswordActionInput.extend({ email: nonEmpty.optional(), approvalRequest: approvalRequestSchema.optional() })
 const grantSchema = z.object({ principalId: nonEmpty, ...authorization, approvalRequest: approvalRequestSchema.optional() })
 const redirectUris = z.array(z.string())
 const metadataUrl = z.string().nullable().optional()
@@ -116,7 +117,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.promotePrincipal(context(ctx), input)),
 		accounts: t.procedure
-			.input(z.object({ emails: z.array(nonEmpty).max(MAX_ACCOUNTS), principalId: nonEmpty.optional() }))
+			.input(z.object({ emails: z.array(nonEmpty).max(MAX_ACCOUNTS), principalId: nonEmpty.optional(), mailsFor: nonEmpty.optional() }))
 			.require(ADMIN_ACTION)
 			.query(({ ctx, input }) => adminUseCases.accounts(context(ctx), input)),
 		// Permanent, so an installation administrator's alone, as promotion is.
@@ -140,7 +141,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 	}),
 	passwords: t.router({
 		issueEnrollment: t.procedure
-			.input(issuePasswordActionInput)
+			.input(sendLinkInput)
 			.mutation(({ ctx, input }) => adminUseCases.issuePasswordEnrollment(context(ctx), input)),
 		issueReset: t.procedure
 			.input(issuePasswordActionInput)
@@ -162,7 +163,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.enableExternalsEmailSignIn(context(ctx), input)),
 		send: t.procedure
-			.input(issuePasswordActionInput)
+			.input(sendLinkInput)
 			.mutation(({ ctx, input }) => adminUseCases.sendSignInLink(context(ctx), input)),
 	}),
 	grants: t.router({
