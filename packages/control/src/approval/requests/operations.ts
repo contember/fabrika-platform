@@ -47,10 +47,10 @@ export function operationsReader(service: HttpService, syncKey: string): Operati
 			} catch {
 				return fail(503, 'Operations did not answer, so Control cannot tell what is set there now; try again in a moment')
 			}
-			if (response.status === 404) {
+			const parsed = operationsSettingsReadResponseSchema.safeParse(body)
+			if (response.status === 404 || (response.ok && !parsed.success)) {
 				fail(409, 'the Operations service of this installation is older than this Control and takes no requests yet; upgrade the installation first')
 			}
-			const parsed = operationsSettingsReadResponseSchema.safeParse(body)
 			if (!parsed.success) {
 				fail(503, `Operations gave no answer this Control can read (HTTP ${response.status}), so it cannot tell what is set there now`)
 			}

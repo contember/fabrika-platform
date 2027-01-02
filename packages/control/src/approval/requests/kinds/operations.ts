@@ -7,15 +7,18 @@ import { type ApprovalRequestDescription, type ApprovalRequestText, CONTROL_ACTI
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import {
 	applicationAlertKindSchema,
+	canonicalWebhookTarget,
 	channelStateSchema,
 	DEFAULT_FAILURE_THRESHOLD,
 	DEFAULT_HEALTH_TIMEOUT_MS,
 	DEFAULT_RECOVERY_THRESHOLD,
 	healthCheckSettingsSchema,
+	healthCheckStateSchema,
 	isValidWebhookTarget,
 	MAX_HEALTH_TIMEOUT_MS,
 	type OperationsApplicationAlertKind,
 	type OperationsHealthCheckSettings,
+	type OperationsHealthCheckState,
 	type OperationsSettings,
 	type OperationsSettingsChange,
 	resolveHealthCheckUrl,
@@ -327,7 +330,10 @@ export const setChannelKind = requestKind<ChannelInput, ChannelBefore, ChannelAs
 			if (asked.channelId === undefined && (target === undefined || asked.alert === undefined)) fail(400, NEW_CHANNEL)
 			if (target === undefined) return { input: asked }
 			const sealed = await sealValue(c, requestId, target)
-			return { input: { ...asked, target: { host: new URL(target).host, digest: sha256Hex(target), sealed } }, fingerprint: sealed.fingerprint }
+			return {
+				input: { ...asked, target: { host: new URL(target).host, digest: sha256Hex(canonicalWebhookTarget(target)), sealed } },
+				fingerprint: sealed.fingerprint,
+			}
 		},
 	},
 	captureBefore: channelBeforeOf,
@@ -355,7 +361,15 @@ export const setChannelKind = requestKind<ChannelInput, ChannelBefore, ChannelAs
 		const digest = input.target?.digest ?? before.current?.targetDigest
 		const { alert, enabled } = nextChannel(input, before.current)
 		const id = input.channelId ?? execution.operationId
-		return followed(c, input, channelResult(input, execution), (settings) => {
+		// Somebody else may have set the same address meanwhile, which drops nothing of what waited for the old one.
+		const unconfirmed = before.current !== null && newAddress(input, before.current)
+		const result = {
+			...channelResult(input, execution),
+			...(unconfirmed
+				? { waitingMessages: 'whether those for the old address were dropped could not be confirmed, so they may still be sent' }
+				: {}),
+		}
+		return followed(c, input, result, (settings) => {
 			const now = channelOf(settings, id)
 			return now !== null && now.alert === alert && now.enabled === enabled && now.targetDigest === digest
 		})
@@ -397,8 +411,10 @@ function waitingMessages(input: ChannelInput, current: Channel | null, next: Ret
 	}
 	if (next.enabled === current.enabled) return null
 	return next.enabled
-		? 'those that waited while the webhook was off are sent then, however old'
-		: 'they are kept, and sent if the webhook is turned on again; one that is on its way at that moment may still arrive'
+		? `those that waited to tell of ${ALERTS[next.alert].of} are sent then, however old; any queued for another alert are not`
+		: `those that wait to tell of ${
+			ALERTS[next.alert].of
+		} are kept, and sent if the webhook is turned on again; one that is being sent at that moment still goes out`
 }
 
 function replacedAddress({ host }: Channel, sameAddress: readonly OperationsApplicationAlertKind[]): ApprovalRequestText {
@@ -547,7 +563,7 @@ type CheckInput = z.infer<typeof checkInput>
 const checkBefore = z.object({
 	sourceId: z.string(),
 	publicOrigin: z.string().nullable(),
-	current: healthCheckSettingsSchema.nullable(),
+	current: healthCheckStateSchema.nullable(),
 	/** Who is told of a failure, then of a recovery. */
 	alerts: z.array(alertState),
 	/** The paths of the environment's other checks that are on. */
@@ -555,7 +571,7 @@ const checkBefore = z.object({
 })
 type CheckBefore = z.infer<typeof checkBefore>
 
-function checkOf(settings: OperationsSettings, id: string): OperationsHealthCheckSettings | null {
+function checkOf(settings: OperationsSettings, id: string): OperationsHealthCheckState | null {
 	const found = settings.checks.find((check) => check.id === id)
 	if (found === undefined) return null
 	const { id: _, ...check } = found
@@ -619,7 +635,10 @@ export const setHealthCheckKind = requestKind<CheckInput, CheckBefore>({
 	follow: (c, input, execution, before) => {
 		const id = input.checkId ?? execution.operationId
 		const next = nextCheck(input, before.current)
-		return followed(c, input, named({ ...input, checkId: id }), (settings) => sameCheck(next, checkOf(settings, id)))
+		return followed(c, input, named({ ...input, checkId: id }), (settings) => {
+			const now = checkOf(settings, id)
+			return sameCheck(next, now) && (before.current === null || before.current.createdAt === now?.createdAt)
+		})
 	},
 	describe: (input, before) => describeCheck(input, before),
 })
@@ -657,7 +676,7 @@ function describeCheck(input: CheckInput, before: CheckBefore | null): ApprovalR
 	if (before === null) return { summary, facts: id }
 	const next = nextCheck(input, before.current)
 	const url = before.publicOrigin === null ? next.path : resolveHealthCheckUrl(before.publicOrigin, next.path).href
-	const unwatched = before.current?.enabled === true && (!next.enabled || next.path !== before.current.path)
+	const unwatched = before.current?.enabled === true && (!next.enabled || calledAddress(next.path) !== calledAddress(before.current.path))
 		? [notWatched(before.current.path, [...(next.enabled ? [next.path] : []), ...before.others])]
 		: []
 	return {
@@ -694,7 +713,7 @@ function describeCheck(input: CheckInput, before: CheckBefore | null): ApprovalR
 const checkRemoval = z.object({ ...where, checkId: idField })
 type CheckRemoval = z.infer<typeof checkRemoval>
 
-const checkRemovalBefore = checkBefore.extend({ current: healthCheckSettingsSchema })
+const checkRemovalBefore = checkBefore.extend({ current: healthCheckStateSchema })
 type CheckRemovalBefore = z.infer<typeof checkRemovalBefore>
 
 export const removeHealthCheckKind = requestKind<CheckRemoval, CheckRemovalBefore>({

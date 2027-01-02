@@ -64,7 +64,7 @@ function consoleToken(who: Who): Promise<string> {
 }
 
 /** How Operations answers: as it is, as a release before requests, not at all, or with the answer to a change lost. */
-type Answers = 'now' | 'older' | 'changes-older' | 'down' | 'dropped' | 'lost'
+type Answers = 'now' | 'older' | 'undated' | 'changes-older' | 'down' | 'dropped' | 'lost'
 
 async function world() {
 	const { repositories: db } = createHarness()
@@ -126,6 +126,7 @@ async function world() {
 				return Response.json({ error: { type, message: 'Not found' } }, { status: 404 })
 			}
 			const response = await handler(request)
+			if (answers === 'undated') return new Response((await response.text()).replaceAll('"createdAt"', '"created"'), response)
 			if (change && answers === 'lost') throw new Error('the connection dropped')
 			return response
 		},
@@ -394,6 +395,45 @@ describe('a change of alerts or health checks as an approval request', () => {
 		expect(ended.error).toContain('Operations no longer knows notes@prod, so whether the change was made cannot be read')
 	})
 
+	test('a health check created again under the same id is not removed or changed by an earlier approval', async () => {
+		for (const [kind, input] of [['operations.healthChecks.remove', {}], ['operations.healthChecks.set', { path: '/ready' }]] as const) {
+			const w = await world()
+			await w.check('h-1')
+			const again = async () => {
+				await w.health.deleteCheck('source-notes', 'h-1')
+				await Bun.sleep(2)
+				await w.check('h-1')
+			}
+			const early = await w.ask(kind, { ...NOTES, checkId: 'h-1', ...input })
+			await Bun.sleep(2)
+			await again()
+			expect([kind, (await w.decide(early.id)).state]).toEqual([kind, 'stale'])
+			const late = await w.ask(kind, { ...NOTES, checkId: 'h-1', ...input })
+			w.beforeExecution(again)
+			expect([kind, (await w.decide(late.id)).state]).toEqual([kind, 'failed'])
+			expect(await w.checks()).toMatchObject([{ path: '/health' }])
+		}
+	})
+
+	test('an interrupted change of an address does not claim that waiting messages were dropped', async () => {
+		const w = await world()
+		await w.channel('c-1')
+		await w.alerts.enqueueNotification({ dedupKey: 'd', sourceId: 'source-notes', channelId: 'c-1', kind: 'new_issue', payload: {} })
+		const { id } = await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target: TARGET })
+		w.answer('dropped')
+		await w.decide(id)
+		// Somebody sets the same address in the console, which drops nothing.
+		await w.channel('c-1', { target: TARGET })
+		w.answer('now')
+		await w.sweep()
+		const ended = await w.read(id, AGENT)
+		expect([ended.state, ended.result]).toEqual(['executed', {
+			channelId: 'c-1',
+			waitingMessages: 'whether those for the old address were dropped could not be confirmed, so they may still be sent',
+		}])
+		expect(await w.alerts.claimNotifications({ limit: 9, leaseMs: 1 })).toMatchObject([{ target: TARGET }])
+	})
+
 	test('asking takes the right to ask at the application, and approving takes operations.manage there', async () => {
 		const w = await world()
 		for (const { prepare } of EVERY) await prepare(w)
@@ -499,6 +539,9 @@ describe('a change of alerts or health checks as an approval request', () => {
 			409,
 			'the Operations service of this installation is older than this Control and takes no requests yet; upgrade the installation first',
 		])
+		await w.check('h-1')
+		w.answer('undated')
+		expect(await status(w.ask('operations.healthChecks.remove', { ...NOTES, checkId: 'h-1' }))).toEqual(older)
 		w.answer('down')
 		expect((await status(w.ask('operations.channels.set', input))).status).toBe(503)
 		w.answer('now')
@@ -627,7 +670,11 @@ describe('the page of an alert request', () => {
 		await w.channel('c-1', { target: TARGET })
 		const same = await w.page((await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', alert: 'spike', target: TARGET })).id)
 		expect(same).not.toContain('is told nothing more')
-		await w.channel('c-2', { target: TARGET, scope: 'regression' })
+		const spelled = TARGET.replace('hooks.example.com', 'HOOKS.example.com:443')
+		const respelled = await w.page((await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', alert: 'spike', target: spelled })).id)
+		expect(respelled).not.toContain('is told nothing more')
+		expect((await status(w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target: spelled }))).status).toBe(409)
+		await w.channel('c-2', { target: spelled, scope: 'regression' })
 		await w.channel('c-3', { target: TARGET, scope: 'spike' })
 		await w.channel('c-4', { target: TARGET, scope: 'recovery', enabled: false })
 		for (const alert of ['regression', 'recovery']) await w.alerts.setRule('source-notes', alert, true)
@@ -641,8 +688,9 @@ describe('the page of an alert request', () => {
 
 	test('says what becomes of messages that wait, and it is what Operations does', async () => {
 		const dropped = 'they are dropped; one that is on its way at that moment may still reach old.example.com'
-		const released = 'those that waited while the webhook was off are sent then, however old'
-		const kept = 'they are kept, and sent if the webhook is turned on again'
+		const released = 'those that waited to tell of a new error are sent then, however old; any queued for another alert are not'
+		const kept =
+			'those that wait to tell of a new error are kept, and sent if the webhook is turned on again; one that is being sent at that moment still goes out'
 		for (
 			const [now, input, said, sent] of [
 				[true, { target: TARGET }, dropped, 0],
@@ -741,6 +789,8 @@ describe('a health check as an approval request', () => {
 			expect(page).toContain('this health check no longer calls /health; another one that is on still does')
 		}
 		await w.check('h-2', { enabled: false })
+		const same = await w.page((await w.ask('operations.healthChecks.set', { ...NOTES, checkId: 'h-1', path: '/./health' })).id)
+		for (const untrue of ['no longer calls', 'nothing calls', 'another one']) expect(same).not.toContain(untrue)
 		expect(await w.page((await w.ask('operations.healthChecks.remove', { ...NOTES, checkId: 'h-1' })).id)).toContain('nothing calls /health')
 	})
 
