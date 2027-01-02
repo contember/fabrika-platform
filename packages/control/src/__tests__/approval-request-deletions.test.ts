@@ -444,8 +444,9 @@ for (const backend of backends) {
 				}
 			})
 
-			test.skipIf(backend.name === 'sqlite')('an execution lease taken over while the deletion waits leaves all of the application', async () => {
-				for (const holder of ['mine', 'other']) {
+			for (const holder of ['mine', 'other']) {
+				const does = holder === 'mine' ? 'kept while the deletion waits lets it go' : 'taken over while the deletion waits leaves all of the application'
+				test.skipIf(backend.name === 'sqlite')(`an execution lease ${does}`, async () => {
 					const w = await world(['prod'])
 					const app = await w.db.registry.getApp('notes')
 					const row = await w.db.registry.getAppEnv('notes', 'prod')
@@ -471,14 +472,13 @@ for (const backend of backends) {
 					expect(released === null).toBe(holder === 'other')
 					expect(await envs(w)).toEqual(holder === 'other' ? ['prod'] : [])
 					expect(await claims(w)).toEqual(holder === 'other' ? ['service:notes-prod'] : [])
-					await closing?.()
-					closing = null
-				}
-			})
+				})
+			}
 
-			test('an application goes with none, one or several environments', async () => {
-				for (const removes of [true, false]) {
-					for (const has of [[], ['prod'], ['dev', 'prod', 'stage']]) {
+			// A database each: one test of them all outlasts a test's time on a slow Postgres.
+			for (const removes of [true, false]) {
+				for (const has of [[], ['prod'], ['dev', 'prod', 'stage']]) {
+					test(`an application goes with ${has.length} environments, ${removes ? 'asking the provider' : 'of a provider that removes nothing'}`, async () => {
 						const w = await world(has, removes)
 						if (has.includes('prod')) await protect(w, 'prod')
 						const { id } = await ask(w, APP, { appId: 'notes' })
@@ -487,11 +487,9 @@ for (const backend of backends) {
 						expect(await claims(w)).toEqual([])
 						expect(await w.leases()).toEqual([])
 						expect((await stored(w, id)).state).toBe('executed')
-						await closing?.()
-						closing = null
-					}
+					})
 				}
-			})
+			}
 
 			test('a change since the page was drawn closes the request, and nothing is deleted', async () => {
 				const changes: readonly [string, (w: World) => Promise<unknown>][] = [
