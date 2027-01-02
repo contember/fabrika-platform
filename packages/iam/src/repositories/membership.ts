@@ -1,6 +1,7 @@
 import type { PrincipalAffiliation, Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import type { StoredPasswordHash } from '../password-crypto'
+import type { RoleRow } from './app-schema'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import { eligibleGrantBinds, eligibleGrantSql, grantRemovalStatement, type GrantRow } from './grants'
 import type { PrincipalRow } from './principals'
@@ -929,6 +930,21 @@ export class MembershipRepository {
 			.bind(...eligibleGrantBinds({ principalId, app: invitation.app, roleKey: invitation.role_key }))
 			.first()
 		return eligible === null
+	}
+
+	/** Open, unexpired invitations one person sent, or one mailbox was sent, with what each role gives now; at most `limit`. */
+	async listOpenInvitationsOf(
+		whose: { readonly invitedBy: string } | { readonly email: string },
+		limit: number,
+	): Promise<(InvitationRow & Pick<RoleRow, 'via'> & { permissions: string | null })[]> {
+		const [column, value] = 'email' in whose ? ['email', whose.email] : ['invited_by', whose.invitedBy]
+		const { results } = await this.db
+			.prepare(`SELECT i.*, r.permissions, r.via FROM membership_invitations i LEFT JOIN roles r ON r.app = i.app AND r.role_key = i.role_key
+				WHERE i.${column} = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?
+				ORDER BY i.id LIMIT ?`)
+			.bind(value, unixNow(), limit)
+			.all<InvitationRow & Pick<RoleRow, 'via'> & { permissions: string | null }>()
+		return results
 	}
 
 	/** Open, unexpired invitations to `scope`. */

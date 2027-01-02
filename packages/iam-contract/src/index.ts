@@ -139,6 +139,8 @@ export interface PrincipalDetail extends PrincipalListItem {
 export interface PrincipalGrantDto extends GrantDto {
 	roleName: string | null
 	rolePermissions: string[]
+	/** What the role gives through a relation, by the relation; absent for a role that gives nothing so. */
+	roleVia?: Record<string, string[]>
 	grantedByLabel: string | null
 	canManage: boolean
 }
@@ -803,6 +805,27 @@ export interface AccountReachDto {
 	issuedLinksAt: string[]
 	/** Whom an invitation here may let sign in by e-mail; empty where the method is off. */
 	emailSignInFor: PrincipalAffiliation[]
+	/** The open invitations to a role they sent: each is accepted only while its sender could give the role. */
+	invitationsSent: OpenInvitationDto[]
+	/** The open invitations addressed to the mailbox, which an enabled account may accept. */
+	invitationsReceived: OpenInvitationDto[]
+	/** Set when there are more than `MAX_REACH_INVITATIONS` of either, so the lists are not all of them. */
+	moreInvitations: boolean
+}
+
+/** The most open invitations `principals.accountReach` answers in each direction. */
+export const MAX_REACH_INVITATIONS = 100
+
+/** An invitation nobody accepted yet, and what its role gives now; null where the application no longer declares it. */
+export interface OpenInvitationDto {
+	id: string
+	app: string
+	roleKey: string
+	scopeType: string
+	scopeValue: string
+	email: string
+	permissions: string[] | null
+	via?: Record<string, string[]>
 }
 
 export interface AppInput {

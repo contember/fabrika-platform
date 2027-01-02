@@ -221,7 +221,11 @@ export async function deleteGrantUseCase(c: AdminContext, input: DeleteGrantInpu
 export async function listGrantsAtAppUseCase(c: AdminContext, input: AppInput): Promise<AppGrantsDto> {
 	requireManagedApp(c, input.app)
 	const rows = await c.services.repositories.grants.listGrantsAtApp(input.app, MAX_APP_GRANT_ROWS + 1)
-	const items = grantSets(rows.slice(0, MAX_APP_GRANT_ROWS)).map(placesOf).flatMap((set) => {
+	const more = rows.length > MAX_APP_GRANT_ROWS
+	// The rows of one grant follow each other, so a cut may fall inside the last one, which is then left out whole.
+	const cut = rows[MAX_APP_GRANT_ROWS]
+	const whole = cut === undefined ? rows : rows.filter((row) => grantIdOf(row) !== grantIdOf(cut))
+	const items = grantSets(whole).map(placesOf).flatMap((set) => {
 		const [first] = set
 		if (first === undefined) return []
 		const principal = {
@@ -240,7 +244,7 @@ export async function listGrantsAtAppUseCase(c: AdminContext, input: AppInput): 
 			...grantEnds(set),
 		}]
 	})
-	return { items, more: rows.length > MAX_APP_GRANT_ROWS }
+	return { items, more }
 }
 
 /** Edit a grant in place within its original application. Both paths use the same role, scope and external-person rules. */

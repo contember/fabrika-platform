@@ -1,7 +1,7 @@
 // Every grant at one application, as an earlier application of the same id left them (`grants.atApp`): one IAM has no
 // schema of too, ended grants included, and only for who administers the application.
 
-import { IAM_APP_ID, IAM_APP_SCHEMA, MAX_APP_GRANT_ROWS, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
+import { IAM_APP_ID, IAM_APP_SCHEMA, MAX_APP_GRANT_ROWS, MAX_REACH_INVITATIONS, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { consoleRpc } from './helpers/app-people'
@@ -77,7 +77,7 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		const key = (tokenHash: string, expiresAt: number | null) =>
 			repositories.credentials.createCredential({ tokenHash, label: 'k', principalId: eve.id, app: APP, issuedBy: dan.id, expiresAt, grants: [] })
 		const reach = async (email: string) => (await consoleRpc(f, admin.id, 'principals.accountReach', { email })).body
-		const nothing = { bootstrap: false, issuedKeysAt: [], issuedLinksAt: [] }
+		const nothing = { bootstrap: false, issuedKeysAt: [], issuedLinksAt: [], invitationsSent: [], invitationsReceived: [], moreInvitations: false }
 		await key('ended', 1)
 		await key('live', null)
 		await repositories.grants.createGrant({ principalId: eve.id, app: APP, roleKey: 'staff', expiresAt: 1 })
@@ -96,11 +96,31 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		})
 		expect(link).not.toBeNull()
 		expect(await reach('J\u030cx@example.test')).toMatchObject({ result: { ...nothing, issuedKeysAt: [APP], issuedLinksAt: [APP] } })
+		const invite = (email: string, token: string, expiresAt: number) =>
+			repositories.membership.openInvitation({
+				tokenHash: token,
+				app: APP,
+				scope: { type: 'workspace', value: 'ws-1' },
+				roleKey: 'editor',
+				email,
+				invitedBy: dan.id,
+				expiresAt,
+			})
+		const later = Math.floor(Date.now() / 1000) + 3600
+		await invite('guest@example.test', 'open', later)
+		await invite('late@example.test', 'ended', 1)
+		const open = { app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValue: 'ws-1', email: 'guest@example.test' }
+		expect(await reach('J\u030cx@example.test')).toMatchObject({
+			result: { invitationsSent: [{ ...open, permissions: expect.arrayContaining(['notes.write']) }], invitationsReceived: [] },
+		})
+		expect(await reach('Guest@example.test')).toMatchObject({ result: { invitationsSent: [], invitationsReceived: [open] } })
+		for (let index = 0; index < MAX_REACH_INVITATIONS; index++) await invite(`guest-${index}@example.test`, `open-${index}`, later)
+		expect(await reach('J\u030cx@example.test')).toMatchObject({ result: { moreInvitations: true } })
 		for (const email of ['\u01f0x@example.test', 'nobody@example.test']) expect(await reach(email)).toMatchObject({ result: nothing })
 		expect((await consoleRpc(f, eve.id, 'principals.accountReach', { email: 'eve@example.test' })).status).toBe(403)
 		// The same for an invitation: the account is stored as the address is read later.
-		expect((await f.adminRpc('principals.invite', { email: 'K\u030cy@example.test', affiliation: 'internal' })).status).toBe(200)
-		const found = await f.adminRpc('principals.list', { type: 'user', email: 'K\u030cy@example.test' })
+		expect((await f.adminRpc('principals.invite', { email: 'J\u030cy@example.test', affiliation: 'internal' })).status).toBe(200)
+		const found = await f.adminRpc('principals.list', { type: 'user', email: 'J\u030cy@example.test' })
 		expect(await found.json()).toMatchObject({ result: { items: [{ status: 'invited' }] } })
 	})
 
@@ -123,7 +143,13 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 			result: { more: false, items: [{ roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-0000', 'ws-0001'] }] },
 		})
 		for (let from = 2; from < MAX_APP_GRANT_ROWS; from += 100) expect((await set(from, 100)).status).toBe(200)
-		expect((await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body).toMatchObject({ result: { more: true } })
+		// The last one is cut at the limit, so it is left out: a part of it would read as the whole.
+		const places = (from: number, size: number) => ({
+			scopeValues: Array.from({ length: size }, (_, index) => `ws-${String(from + index).padStart(4, '0')}`),
+		})
+		expect((await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body).toMatchObject({
+			result: { more: true, items: [places(0, 2), ...[2, 102, 202, 302].map((from) => places(from, 100))] },
+		})
 	})
 }
 

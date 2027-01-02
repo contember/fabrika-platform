@@ -6,7 +6,9 @@ import {
 	IAM_FEATURES,
 	type InviteRequest,
 	type ListPrincipalsInput,
+	MAX_REACH_INVITATIONS,
 	type MeDto,
+	type OpenInvitationDto,
 	type PrincipalDetail,
 	type PrincipalGrantDto,
 	type PrincipalIdInput,
@@ -20,11 +22,12 @@ import { prefetchedRepositories, type PrincipalRow, principalStatus } from '../d
 import { normalizeEmailIdentity } from '../email-identity'
 import { unixNow } from '../repositories/sql'
 import { type AuthorityServices, reachesCrossAppAuthority, resolvePermissionsAt } from '../resolve'
+import { parseStoredVia } from '../stored-permissions'
 import { heldReach } from './api-keys'
 import { grantableRoles } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
-import { approvalRequestOf, grantAuthorLabels, toGrantDtos } from './grant-support'
+import { approvalRequestOf, grantAuthorLabels, rolePermissions, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
 import { managesApp, managesPrincipal, requireActableTarget, requireInvitableMailbox } from './user-admin'
 
@@ -112,6 +115,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 			...grant,
 			roleName: role?.name ?? null,
 			rolePermissions: role?.permissions ?? [],
+			...(role?.via === undefined ? {} : { roleVia: role.via }),
 			grantedByLabel: grant.grantedBy === null ? null : authors.get(grant.grantedBy) ?? grant.grantedBy,
 			canManage: (c.administration.kind === 'installation' || row.type === 'user') && managesApp(c.services, c.administration, grant.app),
 		}
@@ -310,11 +314,28 @@ export async function accountReachUseCase(c: AdminContext, input: AccountReachIn
 	const issuer = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
 	const reach = await issuedKeysReach(c.services, issuer, { kind: 'all' }, 'active')
 	const { enabled, audience } = c.services.config.authentication.email
+	const { membership } = c.services.repositories
+	const sent = await membership.listOpenInvitationsOf({ invitedBy: issuer }, MAX_REACH_INVITATIONS + 1)
+	const received = await membership.listOpenInvitationsOf({ email: mailbox }, MAX_REACH_INVITATIONS + 1)
+	const answered = (rows: typeof sent): OpenInvitationDto[] =>
+		rows.slice(0, MAX_REACH_INVITATIONS).map((row) => ({
+			id: row.id,
+			app: row.app,
+			roleKey: row.role_key,
+			scopeType: row.scope_type,
+			scopeValue: row.scope_value,
+			email: row.email,
+			permissions: row.permissions === null ? null : rolePermissions(row.permissions),
+			...(row.via === null ? {} : { via: parseStoredVia(row.via) }),
+		}))
 	return {
 		bootstrap: c.services.config.bootstrapAdmins.has(mailbox),
 		issuedKeysAt: [...new Set(reach.map(({ app }) => app))].sort((a, b) => (a ?? '').localeCompare(b ?? '')),
 		issuedLinksAt: await c.services.repositories.credentials.listLiveLinkApps(issuer),
 		emailSignInFor: !enabled ? [] : audience === 'external' ? ['external'] : ['internal', 'external'],
+		invitationsSent: answered(sent),
+		invitationsReceived: answered(received),
+		moreInvitations: Math.max(sent.length, received.length) > MAX_REACH_INVITATIONS,
 	}
 }
 
