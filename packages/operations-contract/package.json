@@ -49,6 +49,11 @@
 			"types": "./src/releases.ts",
 			"default": "./src/releases.ts"
 		},
+		"./settings": {
+			"bun": "./src/settings.ts",
+			"types": "./src/settings.ts",
+			"default": "./src/settings.ts"
+		},
 		"./rpc": {
 			"bun": "./src/rpc.ts",
 			"types": "./src/rpc.ts",

@@ -71,6 +71,9 @@ export const operationsRpcRouter: RpcRouterFor<OperationsRpcContext, OperationsR
 	deleteAlertChannel: rpc.procedure.input(schemas.alertChannelDeleteInput).mutation(({ ctx, input }) =>
 		operatorCall(ctx, (operations) => operations.deleteAlertChannel(input.sourceId, input.channelId))
 	),
+	applySettingsChange: rpc.procedure.input(schemas.settingsChangeInput).mutation(({ ctx, input }) =>
+		operatorCall(ctx, (operations) => operations.applySettingsChange(input.sourceId, input.change))
+	),
 })
 
 async function operatorCall<T>(ctx: OperationsRpcContext, run: (operations: OperationsOperatorUseCases) => Promise<T>): Promise<T> {

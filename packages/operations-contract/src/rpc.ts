@@ -23,6 +23,7 @@ import type {
 	OperationsSourceListResponseDto,
 	OperationsSpikeAlertRequestDto,
 } from './operator-api.js'
+import type { OperationsSettingsChange } from './settings.js'
 
 export interface OperationsIssueQuery {
 	sourceId?: string
@@ -91,4 +92,6 @@ export interface OperationsRpcContract {
 		{ id: string }
 	>
 	deleteAlertChannel: RpcProcedureContract<{ sourceId: string; channelId: string }, null>
+	/** One change of an application source's settings, written only over what it expects (409 otherwise). */
+	applySettingsChange: RpcProcedureContract<{ sourceId: string; change: OperationsSettingsChange }, null>
 }

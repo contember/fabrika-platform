@@ -9,6 +9,7 @@ import { operationsRpcRouter } from './operator-rpc.js'
 import type { OperationsDataEnv } from './pipeline.js'
 import { handleOperationsReleaseRequest } from './releases.js'
 import { OPERATIONS_PRIVATE_SERVICE, OPERATIONS_PUBLIC_SERVICE } from './service.js'
+import { handleOperationsSettingsRequest } from './settings-handler.js'
 
 const INGEST_PATH = /^\/api\/[1-9][0-9]{0,18}\/envelope\/$/
 export interface OperationsAppEnv extends OperationsDataEnv {
@@ -45,12 +46,16 @@ const publicService = serveService<'ingest' | 'source-map-upload', OperationsApp
 	'source-map-upload': ({ request, env }) => handleSourceMapUploadRequest(request, { repositories: env.repositories, artifacts: env.payloads }),
 }, { onError })
 
+type PrivateEndpoint = 'health' | 'rpc' | 'catalog-reconcile' | 'release-reconcile' | 'settings-read'
+
 /** Every other host: the private network, which only Control and the platform's liveness probe dial. */
-const privateService = serveService<'health' | 'rpc' | 'catalog-reconcile' | 'release-reconcile', OperationsAppEnv>(OPERATIONS_PRIVATE_SERVICE, {
+const privateService = serveService<PrivateEndpoint, OperationsAppEnv>(OPERATIONS_PRIVATE_SERVICE, {
 	'health': () => Response.json({ status: 'ok' }),
 	'rpc': operatorRpc,
 	'catalog-reconcile': ({ request, env }) => handleOperationsCatalogRequest(request, { repositories: env.repositories, syncKey: env.syncKey }),
 	'release-reconcile': ({ request, env }) => handleOperationsReleaseRequest(request, { repositories: env.repositories, syncKey: env.syncKey }),
+	'settings-read': ({ request, env }) =>
+		handleOperationsSettingsRequest(request, { repositories: env.repositories, health: env.health, syncKey: env.syncKey }),
 }, { onError })
 
 /**

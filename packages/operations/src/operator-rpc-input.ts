@@ -1,3 +1,4 @@
+import { operationsSettingsChangeSchema } from '@fabrika/operations-contract/settings'
 import { z } from 'zod'
 import {
 	alertKindSchema,
@@ -56,6 +57,7 @@ export const mutateIssueInput = issueInput.extend({ mutation: issueMutationSchem
 export const bulkIssueStatusInput = bulkIssueStatusSchema
 export const healthCheckMutationInput = sourceInput.extend({ input: healthCheckSchema })
 export const healthCheckUpdateInput = healthCheckDeleteInput.extend({ input: healthCheckSchema })
+export const settingsChangeInput = sourceInput.extend({ change: operationsSettingsChangeSchema })
 export const spikeAlertInput = sourceInput.extend({ input: spikeAlertSchema })
 export const securityAlertInput = sourceInput.extend({ input: securityAlertSchema })
 export const alertRuleInput = sourceInput.extend({ kind: alertKindSchema, input: alertRuleSchema })

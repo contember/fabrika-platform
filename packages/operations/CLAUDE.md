@@ -31,7 +31,7 @@ The public hostname accepts only Sentry-compatible
 and it is what Operations' proxy decides from on both providers (the Cloudflare
 `operations-proxy` and the Zerops template entry): every other path is a proxy 403
 (`no_endpoint`). The never-published `OPERATIONS_PRIVATE_SERVICE` holds liveness,
-the reconcile paths, and `POST /api/rpc` as a `protocol` row, because Control's
+the reconcile paths, the settings read, and `POST /api/rpc` as a `protocol` row, because Control's
 gateway forwards the console's own `X-Fabrika-Endpoint`, which names no Operations
 row; never make that row `service`. Every row authenticates itself, so Operations
 requires no endpoint header anywhere. Control's same-origin gateway
@@ -54,6 +54,12 @@ Ingest redacts before it parses (`src/redact.ts`, called by `buildParsedEvent`):
 every `Authorization` header (an object key or a `[name, value]` pair) and every `px_` credential pattern
 is replaced in the raw payload, so no title, culprit, fingerprint or stored blob carries one. A share link
 travels as `/s/#<key>`; the fragment rule is what keeps it out of Operations.
+
+An approval request in Control (ADR-0083 §8) changes alert and health settings through two things here. Control reads
+them under its sync key (`settings-handler.ts`, `OPERATIONS_SETTINGS_READ_PATH`): the host and SHA-256 of a webhook,
+never its address, and null for the installation's own source. The change is `applySettingsChange`, called with the
+approver's console token: the use cases' checks and audit, and a write whose own `WHERE` holds what the request expected
+(409 otherwise). The sync key reads only; never let it write. The console's own procedures stay last-write-wins.
 
 Exact occurrence counts come from the append-only SQL occurrence index. Do not
 replace that correctness source with sampled Analytics Engine data. Blob storage

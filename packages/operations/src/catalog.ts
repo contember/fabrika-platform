@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { reconcileSourceIngestCredential } from './credentials.js'
 import type { OperationsRepositories } from './repositories.js'
 import { CatalogRevisionConflictError } from './repositories.js'
+import { jsonError, validBearer } from './sync-key.js'
 
 const MAX_CATALOG_BODY_BYTES = 1024 * 1024
 const MAX_CATALOG_SOURCES = 10_000
@@ -150,27 +151,6 @@ function assertUniqueCoordinates(sources: ReturnType<typeof canonicalOperationsC
 		if (seen.has(key)) throw new CatalogRequestError(400, 'duplicate source coordinate')
 		seen.add(key)
 	}
-}
-
-async function validBearer(header: string | null, expected: string): Promise<boolean> {
-	if (expected.length < 32 || header === null || !header.startsWith('Bearer ')) return false
-	const supplied = header.slice('Bearer '.length)
-	if (supplied.length === 0) return false
-	const [left, right] = await Promise.all([sha256(supplied), sha256(expected)])
-	let difference = left.length ^ right.length
-	const length = Math.max(left.length, right.length)
-	for (let index = 0; index < length; index++) {
-		difference |= (left[index] ?? 0) ^ (right[index] ?? 0)
-	}
-	return difference === 0
-}
-
-async function sha256(value: string): Promise<Uint8Array> {
-	return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
-}
-
-function jsonError(status: number, message: string, headers?: HeadersInit): Response {
-	return Response.json({ error: message }, { status, headers })
 }
 
 class CatalogRequestError extends Error {

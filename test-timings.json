@@ -719,6 +719,7 @@
 		"packages/app/src/__tests__/test-kit-reuse.test.ts": 44,
 		"packages/dashboard/src/__tests__/access-changes.test.ts": 44,
 		"packages/operations/src/__tests__/security-alerts.test.ts": 44,
+		"packages/operations/src/__tests__/settings-change.test.ts": 60,
 		"scripts/__tests__/release.test.ts": 44,
 		"packages/app/src/__tests__/contract-adapters.test.ts": 43,
 		"packages/db/src/__tests__/sqlite-migrate.test.ts": 43,

@@ -1,7 +1,7 @@
+import { isValidWebhookTarget } from '@fabrika/operations-contract/settings'
 import type { OperationsAlertProducer, SpikeProductionResult } from './alerts.js'
 import type { AlertsRepository, ClaimedNotification } from './repositories.js'
 import type { SecurityAlertProductionResult } from './security-alerts.js'
-import { isValidWebhookTarget } from './webhook-target.js'
 
 export interface NotificationSender {
 	send(input: {

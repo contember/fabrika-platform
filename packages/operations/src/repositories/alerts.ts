@@ -28,6 +28,10 @@ export interface AlertRuleRow {
 	enabled: number
 }
 
+/** A channel still is what was read of it. */
+const CHANNEL_HOLDS = 'scope = ? AND type = ? AND target = ? AND enabled = ?'
+const channelValues = (row: NotificationChannelRow) => [row.scope, row.type, row.target, row.enabled]
+
 export interface ClaimedNotification {
 	id: string
 	dedupKey: string
@@ -53,6 +57,20 @@ export abstract class AlertsRepository {
 			.run()
 	}
 
+	/** Write the spike setting only over `expected` (null for none yet); false when it is something else now. */
+	async replaceConfig(
+		sourceId: string,
+		expected: { threshold: number; enabled: boolean } | null,
+		next: { threshold: number; enabled: boolean },
+	): Promise<boolean> {
+		const statement = expected === null
+			? this.db.prepare('INSERT INTO alert_config (source_id, threshold, enabled) VALUES (?, ?, ?) ON CONFLICT (source_id) DO NOTHING')
+				.bind(sourceId, next.threshold, next.enabled ? 1 : 0)
+			: this.db.prepare('UPDATE alert_config SET threshold = ?, enabled = ? WHERE source_id = ? AND threshold = ? AND enabled = ?')
+				.bind(next.threshold, next.enabled ? 1 : 0, sourceId, expected.threshold, expected.enabled ? 1 : 0)
+		return (await statement.run()).meta.changes === 1
+	}
+
 	getConfig(sourceId: string): Promise<AlertConfigRow | null> {
 		return this.db.prepare('SELECT * FROM alert_config WHERE source_id = ?').bind(sourceId).first<AlertConfigRow>()
 	}
@@ -73,6 +91,16 @@ export abstract class AlertsRepository {
 				ON CONFLICT (source_id, type) DO UPDATE SET enabled = excluded.enabled`)
 			.bind(sourceId, type, enabled ? 1 : 0)
 			.run()
+	}
+
+	/** As `replaceConfig`, for one rule. */
+	async replaceRule(sourceId: string, type: string, expected: boolean | null, next: boolean): Promise<boolean> {
+		const statement = expected === null
+			? this.db.prepare('INSERT INTO alert_rules (source_id, type, enabled) VALUES (?, ?, ?) ON CONFLICT (source_id, type) DO NOTHING')
+				.bind(sourceId, type, next ? 1 : 0)
+			: this.db.prepare('UPDATE alert_rules SET enabled = ? WHERE source_id = ? AND type = ? AND enabled = ?')
+				.bind(next ? 1 : 0, sourceId, type, expected ? 1 : 0)
+		return (await statement.run()).meta.changes === 1
 	}
 
 	async listRules(sourceId: string): Promise<AlertRuleRow[]> {
@@ -105,6 +133,43 @@ export abstract class AlertsRepository {
 			.run()
 	}
 
+	/** Create a channel under an id the caller names; false when a channel has it already. */
+	async createChannel(input: {
+		id: string
+		sourceId: string
+		scope: string
+		type: string
+		target: string
+		enabled: boolean
+	}): Promise<boolean> {
+		const result = await this.db
+			.prepare(`INSERT INTO notification_channels (id, source_id, scope, type, target, enabled)
+				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`)
+			.bind(input.id, input.sourceId, input.scope, input.type, input.target, input.enabled ? 1 : 0)
+			.run()
+		return result.meta.changes === 1
+	}
+
+	/** Change a channel only while it is `current`; false when it is something else now. */
+	async replaceChannel(current: NotificationChannelRow, next: { scope: string; target: string; enabled: boolean }): Promise<boolean> {
+		const result = await this.db
+			.prepare(`UPDATE notification_channels SET scope = ?, target = ?, enabled = ?
+				WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS}`)
+			.bind(next.scope, next.target, next.enabled ? 1 : 0, current.id, current.source_id, ...channelValues(current))
+			.run()
+		return result.meta.changes === 1
+	}
+
+	/** The channels of a source the delivery history names, which `deleteChannel` keeps. */
+	async notifiedChannels(sourceId: string): Promise<ReadonlySet<string>> {
+		const { results } = await this.db
+			.prepare(`SELECT id FROM notification_channels WHERE source_id = ?
+				AND EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.channel_id = notification_channels.id)`)
+			.bind(sourceId)
+			.all<{ id: string }>()
+		return new Set(results.map((row) => row.id))
+	}
+
 	async listChannels(sourceId: string): Promise<NotificationChannelRow[]> {
 		const { results } = await this.db.prepare('SELECT * FROM notification_channels WHERE source_id = ? ORDER BY id')
 			.bind(sourceId)
@@ -114,15 +179,21 @@ export abstract class AlertsRepository {
 
 	/**
 	 * Delete a channel no notification names. The outbox keeps every notification as the source's delivery history, and
-	 * each names its channel, so a channel that has one stays (`notified`); disabling it stops new ones.
+	 * each names its channel, so a channel that has one stays (`notified`); disabling it stops new ones. With `current`,
+	 * only while the channel still is that (`changed`).
 	 */
-	async deleteChannel(sourceId: string, id: string): Promise<'deleted' | 'not_found' | 'notified'> {
+	async deleteChannel(
+		sourceId: string,
+		id: string,
+		current?: NotificationChannelRow,
+	): Promise<'deleted' | 'not_found' | 'notified' | 'changed'> {
 		let deleted: boolean
 		try {
 			const result = await this.db
 				.prepare(`DELETE FROM notification_channels WHERE source_id = ? AND id = ?
+					${current === undefined ? '' : `AND ${CHANNEL_HOLDS}`}
 					AND NOT EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.channel_id = notification_channels.id)`)
-				.bind(sourceId, id)
+				.bind(sourceId, id, ...(current === undefined ? [] : channelValues(current)))
 				.run()
 			deleted = result.meta.changes === 1
 		} catch (cause) {
@@ -134,7 +205,8 @@ export abstract class AlertsRepository {
 		const channel = await this.db.prepare('SELECT 1 AS found FROM notification_channels WHERE source_id = ? AND id = ?')
 			.bind(sourceId, id)
 			.first<{ found: number }>()
-		return channel === null ? 'not_found' : 'notified'
+		if (channel === null) return 'not_found'
+		return current === undefined || (await this.channelNotified(sourceId, id)) ? 'notified' : 'changed'
 	}
 
 	private async channelNotified(sourceId: string, id: string): Promise<boolean> {

@@ -16,6 +16,7 @@ import {
 	operationsReleaseName,
 	type OperationsReleaseReconcileRequest,
 } from '@fabrika/operations-contract/releases'
+import { OPERATIONS_SETTINGS_READ_PATH } from '@fabrika/operations-contract/settings'
 import { describe, expect, spyOn, test } from 'bun:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { z } from 'zod'
@@ -240,7 +241,16 @@ describe('Operations public/private HTTP isolation', () => {
 
 	test('the public ingest hostname does not expose health, catalog, or operator paths', async () => {
 		const fetch = handler()
-		for (const path of ['/healthz', '/private/catalog/reconcile', OPERATIONS_RELEASE_RECONCILE_PATH, '/api/issues', '/api/rpc']) {
+		for (
+			const path of [
+				'/healthz',
+				'/private/catalog/reconcile',
+				OPERATIONS_SETTINGS_READ_PATH,
+				OPERATIONS_RELEASE_RECONCILE_PATH,
+				'/api/issues',
+				'/api/rpc',
+			]
+		) {
 			const response = await fetch(new Request(`https://${publicHost}${path}`, { method: path.includes('catalog') ? 'POST' : 'GET' }))
 			expect(response.status).toBe(404)
 		}
