@@ -2,7 +2,7 @@
 // schema of too, ended grants included, and only for who administers the application.
 
 import { IAM_APP_ID, IAM_APP_SCHEMA, MAX_APP_GRANT_ROWS, MAX_REACH_INVITATIONS, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { consoleRpc } from './helpers/app-people'
 import { createHarness } from './helpers/harness'
@@ -48,22 +48,24 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		const admin = await f.person('admin')
 		await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 		const cy = await f.person('cy')
-		const ended = 1
-		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: ended }
-		await repositories.grants.createGrantSet(
-			set,
-			() => ({ requestId: 'r', principalId: cy.id, principalLabel: 'test', app: APP, action: 'test', resourceType: 'grant', resourceId: cy.id }),
-		)
+		const soon = Math.floor(Date.now() / 1000) + 3600
+		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: soon }
+		expect((await f.adminRpc('grants.create', set)).status).toBe(200)
 		const read = async () => (await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body
 		expect(JSON.stringify(await read())).not.toContain('valueExpiresAt')
-		await repositories.membership.grantMembershipRole({
-			app: APP,
-			principalId: cy.id,
-			roleKey: 'editor',
-			scope: { type: 'workspace', value: 'ws-2' },
-			grantedBy: admin.id,
-		})
-		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [ended, null] }
+		setSystemTime((soon + 1) * 1000)
+		try {
+			await repositories.membership.grantMembershipRole({
+				app: APP,
+				principalId: cy.id,
+				roleKey: 'editor',
+				scope: { type: 'workspace', value: 'ws-2' },
+				grantedBy: admin.id,
+			})
+		} finally {
+			setSystemTime()
+		}
+		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [soon, null] }
 		expect(await read()).toMatchObject({ result: { items: [ends] } })
 		expect((await consoleRpc(f, admin.id, 'principals.get', { principalId: cy.id })).body).toMatchObject({ result: { grants: [ends] } })
 	})
