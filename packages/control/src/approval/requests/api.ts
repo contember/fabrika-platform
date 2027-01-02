@@ -26,6 +26,7 @@ import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { fail } from '../../api/domain'
 import type { ApprovalRequestDecider, ApprovalRequestRow, ControlRepositories } from '../../db'
+import { appScope } from '../../iam'
 import { jsonValueSchema } from '../../json-value'
 import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
@@ -168,7 +169,13 @@ export async function createApprovalRequestUseCase(
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
 	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
 		const refusing = refusingEnvironment(reach, categories)
-		if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
+		if (refusing === null) return
+		fail(
+			403,
+			env !== ALL_ENVIRONMENTS || readsReach(c, kind, appId)
+				? refusedToNonPerson(refusing.env, refusing.category)
+				: `an environment of \`${appId}\` refuses this to an agent or a key: only a person makes the change, in the console`,
+		)
 	}
 	refuseRefused([kind.category])
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
@@ -642,8 +649,13 @@ function describe(
 }
 
 /** Which environments a request of `ALL_ENVIRONMENTS` reaches now, and which of them are protected and judge it. */
-async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDescription['facts'][number]> {
-	const reach = (await reachOf(c.repositories.registry, { appId: row.app_id, env: row.env })) ?? []
+/** Whether the caller may know the application's environments: one who may only ask does not. */
+const readsReach = (c: Pick<ApprovalRequestReadContext, 'auth'>, kind: Pick<RequestKind, 'requesterAction'> | undefined, appId: string): boolean =>
+	(kind !== undefined && kind.requesterAction !== CONTROL_ACTIONS.ACCESS_REQUEST) || c.auth.can(CONTROL_ACTIONS.DEPLOY_READ, appScope(appId))
+
+async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDescription['facts'][number] | null> {
+	const reach = await reachOf(c.repositories.registry, { appId: row.app_id, env: row.env })
+	if (reach === null) return null
 	const names = (envs: readonly { readonly env: string }[]) => envs.map((appEnv) => appEnv.env).join(', ')
 	const protectedEnvs = judging(reach)
 	const text = reach.length === 0
@@ -688,12 +700,12 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		? 'this Control cannot read what it asks for'
 		: await saidRefusal(c, kind, action, row)
 	const full = permitted && unshown === null
-	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates))
+	const result = full || (requester !== undefined && kind?.resultToApprover !== true && holdsKindAction(c.auth, requester, coordinates))
 		? settledResult(row)
 		: undefined
 	const description = describe(c, row, kind, full, unshown)
 	const target = description === null || typeof action === 'string' ? null : action.target()
-	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
+	const reached = row.env === ALL_ENVIRONMENTS && (full || readsReach(c, kind, row.app_id)) ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
 	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)

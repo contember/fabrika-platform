@@ -201,7 +201,8 @@ of the environment that is pending, running or waiting for approval refuses it t
 A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused.
 \`--request\` asks a person to delete it instead, whatever its protection; that needs \`access.request\` at the app. They
 see what goes, what stays at the provider and what nothing can restore or erase afterwards, and confirm it with a
-passkey. What would refuse the delete refuses the request when it is asked.
+passkey. An environment that still runs or whose resources still exist
+refuses the request when it is asked; the rest is checked when it is carried out.
 
 \`apps delete --request\` asks the same for an application with every environment it has. There is no direct form here:
 without \`--request\` it is refused.

@@ -112,6 +112,13 @@ interface SqlPart {
 	readonly values: readonly (string | number)[]
 }
 
+/** The application an approved request deletes, as the person saw it, and the lease its execution holds. */
+export interface ApprovedApp {
+	readonly createdAt: number
+	readonly repoUrl: string
+	readonly lease: HeldLeaseFence
+}
+
 /** Hands leases a deletion took over back to who held them, so what is fenced on them after the deletion still writes. */
 const leaseReturnStatements = (d1: SqlDatabase, leases: readonly HeldLeaseFence[], deletion: string): SqlStatement[] =>
 	leases.map((lease) => d1.prepare('UPDATE deploy_locks SET holder = ? WHERE lock_key = ? AND holder = ?').bind(lease.holder, lease.key, deletion))
@@ -349,8 +356,12 @@ export class ControlRegistryRepository {
 	 * delete applies only while the app has exactly those environments at those generations; otherwise it throws
 	 * `AppEnvChangedError`. False when the app does not exist.
 	 */
-	async deleteApp(id: string, expected?: readonly { readonly env: string; readonly generation: number }[]): Promise<boolean> {
-		if ((await this.deleteAppBatch(id, expected, undefined)).deleted) return true
+	async deleteApp(
+		id: string,
+		expected?: readonly { readonly env: string; readonly generation: number }[],
+		approved?: ApprovedApp,
+	): Promise<boolean> {
+		if ((await this.deleteAppBatch(id, expected, undefined, approved)).deleted) return true
 		if ((await this.getApp(id)) === null) return false
 		if (await this.anyLeaseHeld(id)) throw new AppEnvLeaseHeldError(id, '*')
 		if (expected !== undefined) throw new AppEnvChangedError(id, '*')
@@ -360,15 +371,15 @@ export class ControlRegistryRepository {
 	/**
 	 * `deleteApp` releasing the fence's claims in the same transaction, under the caller's run leases of every environment
 	 * (handed to the deletion): only at `expected`, with no sandbox, exclusive namespace or claim beyond the fence's.
-	 * `keepLeases` hands them back in the same transaction: an approved request records its outcome under its lease.
+	 * An `approved` request's hands them back in the same transaction, since it records its outcome under its lease.
 	 */
 	async deleteAppReleasingClaims(
 		id: string,
 		expected: readonly { readonly env: string; readonly generation: number }[],
 		release: ClaimReleaseFence,
-		keepLeases = false,
+		approved?: ApprovedApp,
 	): Promise<NamespaceResourceClaimRow[] | null> {
-		const result = await this.deleteAppBatch(id, expected, release, keepLeases)
+		const result = await this.deleteAppBatch(id, expected, release, approved)
 		return result.deleted ? result.released : null
 	}
 
@@ -401,16 +412,21 @@ export class ControlRegistryRepository {
 		id: string,
 		expected: readonly { readonly env: string; readonly generation: number }[] | undefined,
 		release: ClaimReleaseFence | undefined,
-		keepLeases = false,
+		approved?: ApprovedApp,
 	): Promise<{ deleted: boolean; released: NamespaceResourceClaimRow[] }> {
-		const unchanged = expected === undefined
-			? { sql: '', values: [] }
+		const same: SqlPart = approved === undefined ? { sql: '', values: [] } : {
+			sql: ` AND EXISTS (SELECT 1 FROM apps WHERE id = ? AND created_at = ? AND repo_url = ?)
+				AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)`,
+			values: [id, approved.createdAt, approved.repoUrl, approved.lease.key, approved.lease.holder, Date.now()],
+		}
+		const unchanged: SqlPart = expected === undefined
+			? same
 			: {
 				sql: ` AND (SELECT COUNT(*) FROM app_envs WHERE app_id = ?) = ?
 					AND NOT EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND NOT (${
 					expected.length === 0 ? '1 = 0' : expected.map(() => '(env = ? AND generation = ?)').join(' OR ')
-				}))`,
-				values: [id, expected.length, id, ...expected.flatMap((row) => [row.env, row.generation])],
+				}))${same.sql}`,
+				values: [id, expected.length, id, ...expected.flatMap((row) => [row.env, row.generation]), ...same.values],
 			}
 		// Each environment's lease, claimed and released in this batch: no run or renewal is issuing a key it would miss.
 		const holder = `deletion:${crypto.randomUUID()}`
@@ -461,7 +477,7 @@ export class ControlRegistryRepository {
 					.bind(this.now(), id, holder, id, id, ...unchanged.values)
 			),
 			this.d1.prepare(`DELETE FROM apps WHERE id = ? AND ${held}${unchanged.sql} RETURNING id`).bind(id, holder, id, ...unchanged.values),
-			...(keepLeases && release !== undefined
+			...(approved !== undefined && release !== undefined
 				? leaseReturnStatements(this.d1, release.runLeases, holder)
 				: [this.d1.prepare('DELETE FROM deploy_locks WHERE holder = ?').bind(holder)]),
 		])

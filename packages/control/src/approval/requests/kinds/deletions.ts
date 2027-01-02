@@ -21,6 +21,8 @@ const environmentBefore = z.object({
 	createdAt: z.number(),
 	protected: z.boolean(),
 	domain: z.string().nullable(),
+	/** Whether the platform's proxy routes to it, which ends with the deletion. */
+	routed: z.boolean(),
 	/** Whether a deploy of it ever published: it may serve. */
 	deployed: z.boolean(),
 	secrets: z.array(z.string()),
@@ -54,6 +56,7 @@ async function environmentBeforeOf(c: RequestKindContext, row: AppEnvRow): Promi
 		createdAt: row.created_at,
 		protected: row.protected === 1,
 		domain: row.domain,
+		routed: row.namespace_id !== null,
 		deployed: row.published_run_id !== null,
 		secrets: own(secrets),
 		variables: own(variables),
@@ -78,8 +81,14 @@ function environmentFacts(appId: string, before: EnvironmentBefore, named: boole
 					+ `${before.domain === null ? 'without a domain of its own' : `at ${before.domain}`}`,
 			),
 		},
-		{ label: label('Secrets it loses'), value: ownText(listed(before.secrets)) },
-		{ label: label('Variables it loses'), value: ownText(listed(before.variables)) },
+		...(before.routed
+			? [{
+				label: label('Stops being served'),
+				value: ownText(
+					before.domain === null ? "the platform's proxy no longer routes to it" : `${before.domain} no longer reaches it through the platform`,
+				),
+			}]
+			: []),
 		...(before.claims.length === 0 ? [] : [{
 			label: label('Resource names it frees'),
 			value: ownText(
@@ -97,10 +106,15 @@ function environmentWarnings(appId: string, before: EnvironmentBefore): Approval
 		...(before.backups ? [ownText(`Control forgets the backups of ${at}: nothing in Fabrika can restore one of them afterwards`)] : []),
 		...(before.moved === null ? [] : [ownText(
 			`The move of ${at} into ${before.moved.jurisdiction} left its original data outside: object ${listed(before.moved.objects)} and bucket `
-				+ `${before.moved.bucket}. Once the environment is deleted, no command of Fabrika can erase them any more; erase them first if they must go`,
+				+ `${before.moved.bucket}. Once the environment is deleted, no command of Fabrika can erase them`,
 		)]),
 	]
 }
+
+const GOES = 'its settings, the keys and credentials the platform handed it and its list of backups (the backup files stay in storage)'
+
+/** An audit entry the committed deletion could not record: the person who approved it hears of it. */
+const warned = (warning: string | undefined): Record<string, string> => (warning === undefined ? {} : { warning })
 
 const IRREVERSIBLE = ownText('This cannot be undone')
 
@@ -108,7 +122,7 @@ const STAYS = {
 	label: 'Stays at the provider',
 	value: ownText(
 		'Fabrika deletes no Worker, service, database or stored file: what still runs there keeps running, with its data, until an operator '
-			+ 'deletes it. It removes only a credential of its own there, such as a Hyperdrive config, and only once its Workers are gone',
+			+ 'deletes it, even where the platform no longer routes to it. It removes only a credential of its own there, such as a Hyperdrive config, and only once its Workers are gone',
 	),
 }
 
@@ -124,6 +138,7 @@ const SHARED = {
 	requesterAt: 'app',
 	carriedOutBy: [{ action: CONTROL_ACTIONS.APP_MANAGE, at: 'app' }],
 	alwaysPasskey: true,
+	resultToApprover: true,
 } as const satisfies Partial<RequestKindDefinition<never, never>>
 
 /**
@@ -167,11 +182,11 @@ export const deleteAppEnvKind = requestKind<z.infer<typeof deleteEnvInput>, Envi
 		environmentBeforeOf(c, await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')),
 	execute: (c, { appId, env }, execution, before) =>
 		outcomeOf(async () => {
-			const { removed = [], kept = [], released = [] } = await deleteAppEnvUseCase(registryContext(c, execution), appId, env, {
+			const { removed = [], kept = [], released = [], warning } = await deleteAppEnvUseCase(registryContext(c, execution), appId, env, {
 				lease: execution.lease,
 				generations: generationsOf([before]),
 			})
-			return { appId, env, removed: [...removed], kept: [...kept], released: released.flatMap(({ resourceKeys }) => resourceKeys) }
+			return { appId, env, removed: [...removed], kept: [...kept], released: released.flatMap(({ resourceKeys }) => resourceKeys), ...warned(warning) }
 		}),
 	follow: async (c, { appId, env }, _execution, before) => {
 		const row = await c.repositories.registry.getAppEnv(appId, env)
@@ -183,9 +198,19 @@ export const deleteAppEnvKind = requestKind<z.infer<typeof deleteEnvInput>, Envi
 		summary: [ownText(`Delete the environment ${appId}@${env}`)],
 		facts: before === null ? [] : [
 			...environmentFacts(appId, before, false),
+			{ label: 'Goes with it', value: ownText(`${GOES}, and workspaces of it that hold no sandbox`) },
+			{
+				label: 'Stays in Control',
+				value: ownText(`its deploy history, its secrets (${listed(before.secrets)}) and its variables (${listed(before.variables)})`),
+			},
 			STAYS,
 			accessStays(`${appId}@${env}`),
-			{ label: 'If it comes back', value: ownText('an environment of this name starts with the protection and the approval modes this one has now') },
+			{
+				label: 'If it comes back',
+				value: ownText(
+					'an environment of this name starts with those secrets and variables, and with the protection and approval modes this one has now',
+				),
+			},
 		],
 		warnings: [IRREVERSIBLE, ...(before === null ? [] : environmentWarnings(appId, before))],
 	}),
@@ -197,7 +222,7 @@ const applicationBefore = z.object({
 	createdAt: z.number(),
 	repoUrl: z.string(),
 	environments: z.array(environmentBefore),
-	/** Those of the all-environments layer. */
+	/** Every one the application has, each with its environment, one it no longer has included. */
 	secrets: z.array(z.string()),
 	variables: z.array(z.string()),
 })
@@ -220,23 +245,25 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 		const { registry } = c.repositories
 		const app = await registry.getApp(appId) ?? fail(404, 'app not found')
 		const [rows, secrets, variables] = await Promise.all([registry.listAppEnvs(appId), registry.listAppSecrets(appId), registry.listAppVars(appId)])
-		const shared = (of: readonly { readonly env: string | null; readonly name: string }[]) =>
-			of.filter(({ env }) => env === null).map(({ name }) => name).sort()
+		const named = (of: readonly { readonly env: string | null; readonly name: string }[]) =>
+			of.map(({ env, name }) => (env === null ? name : `${name} (${env})`)).sort()
 		return {
 			createdAt: app.created_at,
 			repoUrl: app.repo_url,
 			environments: (await Promise.all(rows.map((row) => environmentBeforeOf(c, row)))).sort((a, b) => (a.env < b.env ? -1 : 1)),
-			secrets: shared(secrets),
-			variables: shared(variables),
+			secrets: named(secrets),
+			variables: named(variables),
 		}
 	},
 	execute: (c, { appId }, execution, before) =>
 		outcomeOf(async () => {
-			const { removed = [], kept = [] } = await deleteAppUseCase(registryContext(c, execution), appId, {
+			const { removed = [], kept = [], warning } = await deleteAppUseCase(registryContext(c, execution), appId, {
 				lease: execution.lease,
 				generations: generationsOf(before.environments),
+				createdAt: before.createdAt,
+				repoUrl: before.repoUrl,
 			})
-			return { appId, removed: [...removed], kept: [...kept] }
+			return { appId, removed: [...removed], kept: [...kept], ...warned(warning) }
 		}),
 	follow: async (c, { appId }, _execution, before) => {
 		const app = await c.repositories.registry.getApp(appId)
@@ -248,9 +275,9 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 		summary: [ownText(`Delete the application ${appId} with every environment it has`)],
 		facts: before === null ? [] : [
 			{ label: 'Repository', value: ownText(`${before.repoUrl}, which stays`) },
-			{ label: 'Goes with it', value: ownText('its registration, its deploy history, and the secrets and variables below') },
-			{ label: 'Secrets of every environment', value: ownText(listed(before.secrets)) },
-			{ label: 'Variables of every environment', value: ownText(listed(before.variables)) },
+			{ label: 'Goes with it', value: ownText(`its deploy history, its workspaces, and of each environment ${GOES}`) },
+			{ label: 'Secrets it loses', value: ownText(`${listed(before.secrets)}. A value the provider keeps stays there`) },
+			{ label: 'Variables it loses', value: ownText(listed(before.variables)) },
 			...before.environments.flatMap((environment) => environmentFacts(appId, environment, true)),
 			STAYS,
 			accessStays(appId),

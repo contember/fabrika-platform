@@ -245,13 +245,16 @@ Deleting an environment, an application or a named policy is each a request of i
 deciding it takes a passkey whatever the environment says, on an unprotected one too. An environment's and an
 application's executes as the console's delete does, as the approver, who needs `app.manage`:
 
-- The page names, for each environment, the secrets and variables that go, the resource names that are freed, what stays at
-  the provider, and that the grants in IAM stay and count again under the same name.
+- The page names, for each environment, whether it stops being served, the resource names that are freed and what stays at the
+  provider, and that the grants in IAM stay and count again under the same name. An environment's secrets and variables stay
+  in Control, and one added again under the name starts with them; an application's all go, those of environments it no
+  longer has included.
+- Whoever may only ask reads the request's state, and not the result, the application's environments or why it failed.
 - It warns that nothing in Fabrika restores a backup afterwards, and that the originals a move into a data jurisdiction
   left outside can no longer be erased by any command once the environment is gone.
-- What refuses the delete (it still runs, a claimed resource still exists, a dev sandbox, an exclusive namespace) refuses
+- An environment that still runs, a claimed resource that still exists, a dev sandbox and an exclusive namespace refuse
   the request when it is asked, and again when it executes.
-- Only the environments the page showed go. One that changed, or that the application got since, closes the request `stale`.
+- Only the application and the environments the page showed go. One that changed, or that the application got since, closes the request `stale`.
 - The leases of the environments are held through the delete, and the outcome is recorded under them. A deletion cut off is
   settled by whether the same environment is still registered.
 

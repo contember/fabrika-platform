@@ -72,6 +72,7 @@ const approvalRequestSchema = z.object({
 	id: nonEmpty.max(200),
 	requester: z.object({ id: nonEmpty.max(200), label: z.string().max(500), clientId: nonEmpty.max(2048).optional() }),
 })
+const requestedPolicyChange = { expected: z.object(policy), approvalRequest: approvalRequestSchema }
 const sendLinkInput = issuePasswordActionInput.extend({ email: nonEmpty.optional(), approvalRequest: approvalRequestSchema.optional() })
 const grantSchema = z.object({ principalId: nonEmpty, ...authorization, approvalRequest: approvalRequestSchema.optional() })
 const redirectUris = z.array(z.string())
@@ -286,19 +287,19 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.createPolicy(context(ctx), input)),
 		update: t.procedure
-			.input(
-				z.object({
-					app: nonEmpty,
-					key: nonEmpty,
-					policy: z.object(policy),
-					expected: z.object(policy).optional(),
-					approvalRequest: approvalRequestSchema.optional(),
-				}),
-			)
+			.input(z.object({ app: nonEmpty, key: nonEmpty, policy: z.object(policy) }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.updatePolicy(context(ctx), input)),
 		delete: t.procedure
-			.input(z.object({ app: nonEmpty, key: nonEmpty, expected: z.object(policy).optional(), approvalRequest: approvalRequestSchema.optional() }))
+			.input(z.object({ app: nonEmpty, key: nonEmpty }))
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => adminUseCases.deletePolicy(context(ctx), input)),
+		updateRequested: t.procedure
+			.input(z.object({ app: nonEmpty, key: nonEmpty, policy: z.object(policy), ...requestedPolicyChange }))
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => adminUseCases.updatePolicy(context(ctx), input)),
+		deleteRequested: t.procedure
+			.input(z.object({ app: nonEmpty, key: nonEmpty, ...requestedPolicyChange }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.deletePolicy(context(ctx), input)),
 	}),

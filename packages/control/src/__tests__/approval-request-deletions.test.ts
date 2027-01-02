@@ -460,6 +460,26 @@ for (const backend of backends) {
 				expect(await envs(w)).toEqual(['dev', 'prod', 'stage'])
 			})
 
+			test('another application that took the name right before the delete stays', async () => {
+				for (const has of [[], ['prod']]) {
+					const w = await world(has)
+					const { id } = await ask(w, APP, { appId: 'notes' })
+					const { registry } = w.db
+					const replace = () => w.run('UPDATE apps SET created_at = created_at + 60, repo_url = ?', 'github.com/other/notes')
+					const deleteApp = registry.deleteApp.bind(registry)
+					const releasing = registry.deleteAppReleasingClaims.bind(registry)
+					registry.deleteApp = async (...input) => (await replace(), await deleteApp(...input))
+					registry.deleteAppReleasingClaims = async (...input) => (await replace(), await releasing(...input))
+					expect((await decide(w, id)).state).toBe('failed')
+					expect((await registry.getApp('notes'))?.repo_url).toBe('github.com/other/notes')
+					expect(await envs(w)).toEqual([...has])
+					expect(await claims(w)).toEqual(has.map((env) => `service:notes-${env}`))
+					expect(await w.leases()).toEqual([])
+					await closing?.()
+					closing = null
+				}
+			})
+
 			test('a deployment that holds an environment keeps everything', async () => {
 				const w = await world()
 				for (const [kind, input] of [[ENV, { appId: 'notes', env: 'stage' }], [APP, { appId: 'notes' }]] as const) {
@@ -589,11 +609,52 @@ for (const backend of backends) {
 				}
 				for (const hidden of ['eu-central', 'SHARED_KEY', 'vault:x', 'backups of', 'The move of']) expect(one).not.toContain(hidden)
 				const unseen = await page(w, (await ask(w, ENV, prod)).id, AGENT)
-				for (const hidden of ['API_KEY', 'REGION', 'service:', 'example.com', 'deployed']) expect(unseen).not.toContain(hidden)
+				for (const hidden of ['API_KEY', 'REGION', 'service:', 'example.com', 'never deployed']) expect(unseen).not.toContain(hidden)
 				const all = await page(w, (await ask(w, APP, { appId: 'notes' })).id)
-				for (const said of ['github.com/acme/notes, which stays', 'SHARED_KEY', 'prod: Secrets it loses', 'stage: Secrets it loses']) {
+				for (const said of ['github.com/acme/notes, which stays', 'API_KEY (prod), SHARED_KEY', 'REGION (prod)', 'stage: Environment']) {
 					expect(all).toContain(said)
 				}
+				expect(one).toContain('its secrets (API_KEY) and its variables (REGION)')
+				expect(one).toContain('prod.notes.example.com no longer reaches it')
+			})
+
+			test('what it says of secrets and variables is what the deletion does, for an environment gone earlier too', async () => {
+				const w = await world()
+				await w.db.registry.upsertAppSecret({ appId: 'notes', env: 'prod', name: 'API_KEY', valueRef: 'vault:x' })
+				await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'REGION', value: 'eu-central' })
+				await decide(w, (await ask(w, ENV, prod)).id)
+				expect((await w.db.registry.listAppSecrets('notes')).map(({ env, name }) => [env, name])).toEqual([['prod', 'API_KEY']])
+				expect((await w.db.registry.listAppVars('notes')).map(({ env, name }) => [env, name])).toEqual([['prod', 'REGION']])
+				const { id } = await ask(w, APP, { appId: 'notes' })
+				expect(await page(w, id)).toContain('API_KEY (prod)')
+				expect((await decide(w, id)).state).toBe('executed')
+				expect(await w.db.registry.listAppSecrets('notes')).toEqual([])
+				expect(await w.db.registry.listAppVars('notes')).toEqual([])
+			})
+
+			test('one who may only ask reads its state, and no environment, resource or outcome beside it', async () => {
+				const w = await world()
+				await protect(w, 'prod')
+				for (const [kind, input] of [[ENV, prod], [APP, { appId: 'notes' }]] as const) {
+					const { id } = await ask(w, kind, input)
+					const pending = JSON.stringify(await read(w, id, AGENT))
+					expect((await decide(w, id)).result).toBeDefined()
+					const done = await read(w, id, AGENT)
+					expect([done.state, done.result]).toEqual(['executed', undefined])
+					for (const shown of [pending, JSON.stringify(done)]) {
+						for (const hidden of ['stage', 'protected', 'service:', 'config', 'schema']) expect(shown).not.toContain(hidden)
+					}
+				}
+			})
+
+			test('an environment that refuses it is not named to one who may only ask', async () => {
+				const w = await world()
+				await fixtureProtect(w.db.registry, w.locks, prod, true, Date.now, storedPolicy({ ...STRICT_POLICY, registry: 'refuse' }))
+				const refused = await status(ask(w, APP, { appId: 'notes' }))
+				expect(refused.status).toBe(403)
+				expect(refused.message).not.toContain('prod')
+				const reader = { ...AGENT, actions: [...AGENT.actions, CONTROL_ACTIONS.DEPLOY_READ] }
+				expect((await status(ask(w, APP, { appId: 'notes' }, reader))).message).toContain('prod')
 			})
 
 			test('the originals a move left outside can no longer be erased, and no backup can be restored', async () => {
@@ -619,7 +680,7 @@ for (const backend of backends) {
 					const warnings = JSON.stringify((await read(w, (await ask(w, kind, input)).id)).description.warnings)
 					expect(warnings).toContain(
 						'The move of notes@prod into eu left its original data outside: object application, application-clone and bucket notes-files. '
-							+ 'Once the environment is deleted, no command of Fabrika can erase them any more',
+							+ 'Once the environment is deleted, no command of Fabrika can erase them',
 					)
 					expect(warnings).toContain('Control forgets the backups of notes@prod')
 					expect(warnings).not.toContain('notes@stage')

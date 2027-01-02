@@ -3,9 +3,10 @@ import { isActionAllowed } from '@fabrika/auth-core'
 import {
 	type AppInput,
 	type CreatePolicyInput,
-	type DeletePolicyInput,
 	type OkResponse,
 	type PolicyDto,
+	type PolicyIdInput,
+	type RequestedPolicyChange,
 	type UpdatePolicyInput,
 	type UpdatePolicyRequest,
 } from '@fabrika/iam-contract'
@@ -118,7 +119,7 @@ const isStoredAs = (row: RoleRow, expected: UpdatePolicyRequest): boolean =>
 	&& JSON.stringify(rolePermissions(row.permissions)) === JSON.stringify(expected.permissions)
 
 /** Update a custom policy. Rejects if the key is missing or is an origin='app' role. */
-export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyInput): Promise<PolicyDto> {
+export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyInput & Partial<RequestedPolicyChange>): Promise<PolicyDto> {
 	const { app, key, policy: body } = input
 	if (!(await knownApps(c)).includes(app)) {
 		return fail(404, 'unknown app')
@@ -148,7 +149,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 }
 
 /** Delete a custom policy. Refuses to delete an origin='app' (reconciled) role. */
-export async function deletePolicyUseCase(c: AdminContext, input: DeletePolicyInput): Promise<OkResponse> {
+export async function deletePolicyUseCase(c: AdminContext, input: PolicyIdInput & Partial<RequestedPolicyChange>): Promise<OkResponse> {
 	const { app, key, expected } = input
 	if (!(await knownApps(c)).includes(app)) {
 		return fail(404, 'unknown app')

@@ -9,7 +9,7 @@ import {
 	type CreateGrantRequest,
 	type CreatePolicyInput,
 	type DeleteGrantInput,
-	type DeletePolicyInput,
+	type DeleteRequestedPolicyInput,
 	type IamAdministrationScope,
 	iamAdministrationScope,
 	type IamAdminRpcContract,
@@ -21,8 +21,8 @@ import {
 	type RequestedApiKey,
 	type SendLinkInput,
 	type UpdateGrantInput,
-	type UpdatePolicyInput,
 	type UpdatePrincipalInput,
+	type UpdateRequestedPolicyInput,
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
@@ -426,8 +426,8 @@ export interface IamApprover {
 	/** Mail the person a link that signs them in. */
 	sendSignInLink(input: SendLinkInput): Promise<void>
 	createPolicy(input: CreatePolicyInput): Promise<void>
-	updatePolicy(input: UpdatePolicyInput): Promise<void>
-	deletePolicy(input: DeletePolicyInput): Promise<void>
+	updatePolicy(input: UpdateRequestedPolicyInput): Promise<void>
+	deletePolicy(input: DeleteRequestedPolicyInput): Promise<void>
 	/**
 	 * A key the person approved for the agent that asked (`apiKeys.provisionRequested`), encrypted to the agent's public
 	 * key; a repeat under the same request answers the same key. IAM's refusal throws as an `RpcError` with its status.
@@ -505,10 +505,10 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 			await client.policies.create(input)
 		},
 		async updatePolicy(input) {
-			await client.policies.update(input)
+			await client.policies.updateRequested(input)
 		},
 		async deletePolicy(input) {
-			await client.policies.delete(input)
+			await client.policies.deleteRequested(input)
 		},
 		async provisionRequestedKey(input, signal) {
 			return requestedKeySchema.parse(await clientFor(signal).apiKeys.provisionRequested(input))

@@ -50,8 +50,9 @@ async function stricterPolicy(
 	const categories = categoriesOf(kind, row)
 	if (categories === null) return 'this Control cannot tell which approval categories judge it'
 	const refusing = refusingEnvironment(reach, categories)
-	if (refusing !== null) return `environment \`${refusing.env}\` now refuses this to an agent or a key (${refusing.category}: refuse)`
+	// Never which of several: who asked reads this too.
 	const where = row.env === ALL_ENVIRONMENTS ? `an environment of \`${row.app_id}\`` : `environment \`${row.env}\``
+	if (refusing !== null) return `${where} now refuses this to an agent or a key (${refusing.category}: refuse)`
 	const who = decidersOf(reach, categories, kind)
 	if (who.approvers === 2 && row.partial_approver_id === null) return `${where} now takes two people to approve it`
 	if (!who.requesterMayApprove) {

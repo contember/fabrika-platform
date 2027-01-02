@@ -617,9 +617,22 @@ for (const backend of iamAndControl) {
 				for (const key of ['nothing', 'staff']) {
 					const { id } = await w.askDelete(key)
 					expect(JSON.stringify((await w.shownTo(w.ada, id)).description)).toContain('There is nothing to delete')
-					expect((await w.confirm(id, w.ada)).state).toBe('failed')
+					expect(await w.confirm(id, w.ada)).toMatchObject({ state: 'executed', result: { key, deleted: false } })
+					// Whoever asked reads the same as of one that was there.
+					const shown = await getApprovalRequestUseCase(w.agent, id)
+					expect([shown.state, shown.result, JSON.stringify(shown).includes('no policy')]).toEqual(['executed', undefined, false])
 				}
 				expect((await status(w.askDelete('two words'))).status).toBe(400)
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test('one with more grants than the page can name is not deleted', async () => {
+				const w = await seeded()
+				const iamGrants = { ...w.iamGrants, grantsAt: () => Promise.resolve({ items: [], more: true }) }
+				const input = { appId: 'notes', env: 'prod', key: 'ops' }
+				const { id } = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'policy.delete', input })
+				expect((await w.shownTo(w.ada, id)).description.warnings?.map(({ text }) => text).join()).toContain('cannot name everyone who loses')
+				expect((await w.confirm(id, w.ada, { iamGrants })).state).toBe('failed')
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})
 

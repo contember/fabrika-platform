@@ -20,7 +20,7 @@ import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { type CommittedClaimRelease, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
-import { type ApprovedDeletion, approvedLeases, removeFromProvider, runLeaseFence } from './provider-removal'
+import { type ApprovedAppDeletion, approvedLeases, removeFromProvider, runLeaseFence } from './provider-removal'
 import { assertAppEnvironmentPart } from './validation'
 
 export async function listAppsUseCase(c: RegistryUseCaseContext): Promise<ListResponse<AppDto>> {
@@ -125,7 +125,7 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 }
 
 /** Delete an application with its environments; `approved` when an approved request does, under the leases it holds and keeps. */
-export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string, approved?: ApprovedDeletion): Promise<DeleteAppResponse> {
+export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string, approved?: ApprovedAppDeletion): Promise<DeleteAppResponse> {
 	const registry = c.repositories.registry
 	const envs = await registry.listAppEnvs(id)
 	const held = approved === undefined ? null : approvedLeases(approved, envs)
@@ -146,14 +146,17 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string, ap
 	// The provider removes first, so a refusal or failure leaves the application registered for a retry, and the delete
 	// runs under the run leases the removal took, so no run deploys an environment between the two.
 	const deleteUnder = async (leases: readonly Lease[] | null): Promise<readonly string[]> => {
+		const seen = approved === undefined
+			? undefined
+			: { createdAt: approved.createdAt, repoUrl: approved.repoUrl, lease: { key: approved.lease.key, holder: approved.lease.fence().holder } }
 		const claims = await registry.listNamespaceResourceClaimsForApp(id)
 		if (claims.length === 0) {
 			if (leases !== null) {
-				if ((await registry.deleteAppReleasingClaims(id, expected, runLeaseFence(leases), held !== null)) === null) await changed()
+				if ((await registry.deleteAppReleasingClaims(id, expected, runLeaseFence(leases), seen)) === null) await changed()
 				return []
 			}
 			try {
-				if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
+				if (!(await registry.deleteApp(id, expected, seen))) fail(404, 'app not found')
 			} catch (cause) {
 				if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
 				if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
@@ -168,7 +171,7 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string, ap
 			`app ${id}`,
 			leased,
 			'app.delete',
-			(fence) => registry.deleteAppReleasingClaims(id, expected, fence, held !== null),
+			(fence) => registry.deleteAppReleasingClaims(id, expected, fence, seen),
 			leases,
 		)
 		if (released === null) return changed()

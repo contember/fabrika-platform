@@ -26,6 +26,9 @@ type DeletePolicyBefore = z.infer<typeof deletePolicyBefore>
 
 const appOf = ({ appId, env }: DeletePolicyInput): string => appEnvironmentId(appId, env)
 
+const tooMany = (input: DeletePolicyInput): string =>
+	`${appOf(input)} has more grants in IAM than one request can show, so it cannot name everyone who loses the policy`
+
 export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefore>({
 	kind: 'policy.delete',
 	category: 'agent-grants',
@@ -36,6 +39,7 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 	requesterAt: 'app',
 	alwaysPasskey: true,
 	shownToApprover: true,
+	resultToApprover: true,
 	approverMayDecide: async (approver) => await policyRefusal(approver) === null,
 	refuseApprover: (approver) => policyRefusal(approver),
 	captureBefore: async (c, input) => {
@@ -47,8 +51,11 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 			more: granted.more,
 		}
 	},
-	execute: async (c, input, execution, { policy }) => {
-		if (policy === null) return { state: 'failed', error: `nothing was done: IAM has no policy of the key ${input.key} at ${appOf(input)}` }
+	execute: async (c, input, execution, before) => {
+		const { policy } = before
+		// Not a failure, which would tell whoever asked that there was none.
+		if (policy === null) return { state: 'executed', result: { key: input.key, deleted: false } }
+		if (before.more) return { state: 'failed', error: `nothing was done: ${tooMany(input)}` }
 		const row = await c.repositories.approvalRequests.get(execution.requestId)
 		if (row === null) throw new Error('the request is gone')
 		const { key, app: _app, ...expected } = { app: appOf(input), ...policy }
@@ -60,7 +67,7 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 			} catch (cause) {
 				refusedByIam(cause, 'the deletion')
 			}
-			return { key }
+			return { key, deleted: true }
 		})
 	},
 	follow: async (c, input) => {
@@ -71,7 +78,7 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 				state: 'failed',
 				error: 'IAM still holds a policy of this key: it was not deleted, or was created again since; ask again if it is still to go',
 			}
-			: { state: 'executed', result: { key: input.key } }
+			: { state: 'executed', result: { key: input.key, deleted: true } }
 	},
 	describe: (input, before, result) => {
 		const summary = [ownText('Delete the named policy '), agentText(input.key), ownText(` of ${appOf(input)}`)]
@@ -99,12 +106,13 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 							`${principal.label}${principal.type === 'service' ? ' (a key)' : ''}${principal.disabled ? ' (disabled)' : ''}: ${heldText(grant)}`,
 						),
 					}))),
-				...(more ? [{ label: 'Who else', value: ownText('the application has more grants in IAM than are shown here') }] : []),
+				{ label: 'Also for their keys and agents', value: ownText('a key a holder has of their own and an agent that acts for them lose it too') },
 				{
 					label: 'If it comes back',
 					value: ownText('the grants stay in IAM and give nothing; a policy created later under the same key gives them what it allows'),
 				},
 			],
+			...(more && result === null ? { warnings: [ownText(`${tooMany(input)}. Approved as it is, nothing is done`)] } : {}),
 		}
 	},
 })

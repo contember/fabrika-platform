@@ -13,6 +13,12 @@ export interface ApprovedDeletion {
 	readonly generations: Readonly<Record<string, number>>
 }
 
+/** The same for an application, which is the one a person saw only with its creation time and repository. */
+export interface ApprovedAppDeletion extends ApprovedDeletion {
+	readonly createdAt: number
+	readonly repoUrl: string
+}
+
 /** The run lease of each of `rows` that the execution holds; refuses rows other than the ones the request bound. */
 export function approvedLeases(approved: ApprovedDeletion, rows: readonly AppEnvRow[]): readonly Lease[] {
 	const changed = (): never => fail(409, 'the environments changed since the request was approved; nothing was deleted, ask again')

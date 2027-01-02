@@ -942,7 +942,13 @@ function relationActionSuite(backend: () => Backend): void {
 			expect(await appSchema.getRole(APP, 'ops')).toBeNull()
 			expect(await w.events('test.policy')).toHaveLength(2)
 			const gone = { app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] }, expected: { name: 'Ops', permissions: ['notes.read'] } }
-			expect((await consoleRpc(w.f, w.administrator.id, 'policies.update', gone)).status).toBe(409)
+			const approvalRequest = { id: 'r-1', requester: { id: 'p-1', label: 'agent' } }
+			for (const procedure of ['policies.updateRequested', 'policies.deleteRequested']) {
+				expect((await consoleRpc(w.f, w.administrator.id, procedure, { ...gone, approvalRequest })).status).toBe(409)
+				// Neither runs without what the caller read.
+				const { expected: _expected, ...unread } = gone
+				expect((await consoleRpc(w.f, w.administrator.id, procedure, { ...unread, approvalRequest })).status).toBe(400)
+			}
 		})
 
 		test('answers and records only what it took: a policy edited since the read is left alone', async () => {
