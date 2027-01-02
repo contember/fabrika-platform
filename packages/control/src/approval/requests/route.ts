@@ -38,7 +38,7 @@ export interface DirectWrite {
  */
 export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: DirectWrite, apply: () => Promise<T>): Promise<T> {
 	if (isConsolePerson(c.auth, c.admission)) return apply()
-	if (write.alwaysWaits === true) throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
+	if (write.alwaysWaits === true) return requestOnly(c, write)
 	const reach = await reachOf(c.repositories.registry, write.coordinates)
 	if (reach === null) {
 		const { appId, env } = write.coordinates
@@ -47,7 +47,7 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 		const reached = kindsOf(c).get(write.kind)?.createsApplication === true || (await registry.getApp(appId)) !== null
 		if (env !== ALL_ENVIRONMENTS && reached && (await startsProtected(registry, appId, env, null))) {
 			if (kindsOf(c).get(write.kind)?.createsEnvironment !== true) fail(403, startsProtectedRefusal(env, write.category))
-			throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
+			return requestOnly(c, write)
 		}
 		return apply()
 	}
@@ -61,6 +61,14 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 	// A request would show no change, and a builder's put before each deploy would never reach the deploy.
 	if (await changesNothing(c, write)) return apply()
 	if (absent !== undefined) fail(403, absentLayerRefusal(absent.env, write.category))
+	return requestOnly(c, write)
+}
+
+/**
+ * A write nobody makes directly, a person in the console included: it is stored as a request of its kind (`everyoneAsks`)
+ * and answered 409 `approval_requested`. There is no `apply` to run, so only the kind's execution carries it out.
+ */
+export async function requestOnly(c: ApprovalRequestContext, write: Pick<DirectWrite, 'kind' | 'input'>): Promise<never> {
 	throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
 }
 

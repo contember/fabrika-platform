@@ -19,8 +19,8 @@ import { servesObjectJurisdiction } from './contract-support'
 import { type DataJurisdiction, isDataJurisdiction } from './data-jurisdiction'
 import { filesBucketRemote, isFilesLocation, R2_BUCKET_NAME } from './files-bucket'
 import { remoteEnvironment } from './platform-names'
-import { isLocationHint, type LocationHint } from './runner-protocol'
-import { applicationScript, CF_API, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
+import { isLocationHint, LOCATION_HINTS, type LocationHint } from './runner-protocol'
+import { applicationScript, CF_API, cloudflareEnvelope, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
 
 export interface CloudflareFilesRelocationOptions extends WorkerSecretsOptions {
 	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`); undefined when it names none. */
@@ -46,6 +46,10 @@ type Crossing = z.infer<typeof crossingSchema>
 
 /** The etag R2 answers for a part, without its quotes. */
 const PART_ETAG = /^"?([A-Za-z0-9-]+)"?$/
+
+/** How many unfinished uploads one step of an erasure deletes, and how many requests it sends at once. */
+const ERASE_STEP_UPLOADS = 100
+const ERASE_PARALLEL = 5
 
 /** The application Worker's files binding: `CLOUDFLARE_FILES_BINDING` of `@fabrika/app/build`, which reads the filesystem. */
 const FILES_BINDING = 'FABRIKA_FILES'
@@ -258,9 +262,10 @@ function sizeOf(text: string, what: string): number {
 	return size
 }
 
-function filesObject(key: string, size: number, etag: string, what: string): ProviderFilesObject {
+function filesObject(key: string, size: number, etag: string, what: string, modifiedAt?: number): ProviderFilesObject {
 	if (etag === '' || etag.includes('"')) throw new Error(`cloudflare: R2 ${what} answered no etag`)
-	return { key, size, etag, multipart: MULTIPART_ETAG.test(etag) }
+	if (modifiedAt !== undefined && Number.isNaN(modifiedAt)) throw new Error(`cloudflare: R2 ${what} answered no time`)
+	return { key, size, etag, multipart: MULTIPART_ETAG.test(etag), ...(modifiedAt === undefined ? {} : { modifiedAt }) }
 }
 
 /** One ListObjectsV2 page: its objects and whether more follow. */
@@ -274,12 +279,23 @@ export function parseListing(xml: string): { readonly objects: readonly Provider
 			sizeOf(onlyElement(entry, 'Size'), 'ListObjectsV2'),
 			unquote(decodeXml(onlyElement(entry, 'ETag'))),
 			'ListObjectsV2',
+			entry.includes('<LastModified>') ? Date.parse(onlyElement(entry, 'LastModified')) : undefined,
 		)
 	)
 	const truncated = truncatedText === 'true'
 	// A page after the last key it names: a truncated page that names none would never advance.
 	if (truncated && objects.length === 0) throw new Error('cloudflare: R2 ListObjectsV2 answered a truncated page without an object')
 	return { objects, truncated }
+}
+
+/** The unfinished uploads of one ListMultipartUploads page. */
+function parseUploads(xml: string): { readonly key: string; readonly id: string }[] {
+	const what = 'ListMultipartUploads'
+	if (!/<ListMultipartUploadsResult[\s/>]/.test(xml)) throw new Error(`cloudflare: R2 ${what} answered no listing`)
+	return [...xml.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)].map(([, entry = '']) => ({
+		key: decodeXml(onlyElement(entry, 'Key', what)),
+		id: decodeXml(onlyElement(entry, 'UploadId', what)),
+	}))
 }
 
 /** Build Cloudflare's `ProviderFilesRelocation` over R2. */
@@ -295,6 +311,8 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 	}
 	const remoteEnv = (env: string): string => remoteEnvironment(relocation.namePrefix ?? '', env)
 	const s3 = createR2S3Client(options)
+	// Pinned to the host of the buckets outside every jurisdiction, so no request of an erasure can reach one inside.
+	const outside = createR2S3Client({ ...options, bucketJurisdiction: null })
 	const bucketUrl = (bucket?: string): string =>
 		`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets${bucket === undefined ? '' : `/${encodeURIComponent(bucket)}`}`
 
@@ -399,6 +417,56 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		}
 	}
 
+	const bound = async (target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null> => {
+		const script = await applicationScript(options, target, signal)
+		const what = `reading the settings of ${script}`
+		const settings = settingsSchema.safeParse(
+			await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', signal }),
+		)
+		if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
+		const buckets = settings.data.bindings.flatMap((binding) => {
+			const parsed = r2BindingSchema.safeParse(binding)
+			return parsed.success && parsed.data.name === FILES_BINDING ? [parsed.data.bucket_name] : []
+		})
+		if (buckets.length > 1) throw new Error(`cloudflare: ${script} binds ${FILES_BINDING} more than once`)
+		return buckets[0] ?? null
+	}
+
+	/** Deletes `items` outside every jurisdiction, a few at once; one already gone (404) is deleted. */
+	const deleteOutside = async (
+		bucket: string,
+		items: readonly { readonly key: string; readonly id?: string }[],
+		signal: AbortSignal,
+	): Promise<void> => {
+		for (let start = 0; start < items.length; start += ERASE_PARALLEL) {
+			await Promise.all(
+				items.slice(start, start + ERASE_PARALLEL).map(async ({ key, id }) => {
+					const what = `${id === undefined ? 'DeleteObject' : 'AbortMultipartUpload'} of ${key} in ${bucket}`
+					// No later attempt could address it either, so a person deletes it.
+					if (!signableKey(key)) throw new ProviderFilesRefusedError(`cloudflare: R2 ${what}: the key cannot be addressed over S3`, 400, 'InvalidKey')
+					const query: (readonly [string, string])[] = id === undefined ? [] : [['uploadId', id]]
+					const response = await outside.send({ what, method: 'DELETE', bucket, key, query }, signal)
+					if (!response.ok && response.status !== 404) return refused(what, response)
+					await response.body?.cancel()
+				}),
+			)
+		}
+	}
+
+	/** The bucket in `jurisdiction`, or null only when Cloudflare answers that it is not there. */
+	const readBucket = async (bucket: string, jurisdiction: string | null, signal: AbortSignal): Promise<unknown> => {
+		const what = `reading the R2 bucket ${bucket}`
+		const answer = await cloudflareEnvelope(options, what, bucketUrl(bucket), {
+			method: 'GET',
+			nullOn: 404,
+			bucketJurisdiction: jurisdiction,
+			signal,
+		})
+		if (answer === null) return null
+		if (answer.result === null || answer.result === undefined) throw new Error(`cloudflare: ${what}: unexpected response (no result)`)
+		return answer.result
+	}
+
 	const crosses = async (source: string, target: string, signal: AbortSignal): Promise<boolean> =>
 		await s3.jurisdiction(source, signal) !== await s3.jurisdiction(target, signal)
 
@@ -443,8 +511,7 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		async location(bucket, signal) {
 			assertBucket(bucket)
 			for (const jurisdiction of [null, ...(options.bucketJurisdictions ?? [])]) {
-				const init = { method: 'GET', nullOn: 404, bucketJurisdiction: jurisdiction, signal }
-				const result = await cloudflareResult(options, `reading the R2 bucket ${bucket}`, bucketUrl(bucket), init)
+				const result = await readBucket(bucket, jurisdiction, signal)
 				if (result === null) continue
 				if (jurisdiction !== null) return jurisdiction
 				const parsed = bucketSchema.safeParse(result)
@@ -560,19 +627,40 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 			await response.body?.cancel()
 		},
 
-		async bound(target, signal) {
-			const script = await applicationScript(options, target, signal)
-			const what = `reading the settings of ${script}`
-			const settings = settingsSchema.safeParse(
-				await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', signal }),
-			)
-			if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-			const buckets = settings.data.bindings.flatMap((binding) => {
-				const parsed = r2BindingSchema.safeParse(binding)
-				return parsed.success && parsed.data.name === FILES_BINDING ? [parsed.data.bucket_name] : []
+		bound,
+
+		async eraseOutside(target, bucket, keys, signal) {
+			const own = [null, ...LOCATION_HINTS].map((location) => filesBucketRemote(target.appId, remoteEnv(target.env), location))
+			if (!own.includes(bucket)) {
+				throw new ProviderFilesRefusedError(`cloudflare: ${bucket} is no files bucket of ${target.appId}@${target.env} outside`, 403, null)
+			}
+			const binding = await bound(target, signal)
+			if (binding === null || binding === bucket) {
+				throw new ProviderFilesRefusedError(`cloudflare: ${target.appId}@${target.env} binds ${binding ?? 'no files bucket'}`, 403, null)
+			}
+			if (await readBucket(bucket, null, signal) === null) return { gone: true }
+			if (keys.length > 0) {
+				await deleteOutside(bucket, keys.map((key) => ({ key })), signal)
+				return { gone: false }
+			}
+			// R2 refuses to delete a bucket that holds an unfinished upload, which no listing of its objects shows.
+			const listed = await outside.send({
+				what: `ListMultipartUploads of ${bucket}`,
+				method: 'GET',
+				bucket,
+				query: [['max-uploads', String(ERASE_STEP_UPLOADS)], ['uploads', '']],
+			}, signal)
+			if (listed.status !== 200) return refused(`ListMultipartUploads of ${bucket}`, listed)
+			const uploads = parseUploads(await listed.text())
+			await deleteOutside(bucket, uploads, signal)
+			if (uploads.length > 0) return { gone: false }
+			await cloudflareResult(options, `deleting the R2 bucket ${bucket}`, bucketUrl(bucket), {
+				method: 'DELETE',
+				nullOn: 404,
+				bucketJurisdiction: null,
+				signal,
 			})
-			if (buckets.length > 1) throw new Error(`cloudflare: ${script} binds ${FILES_BINDING} more than once`)
-			return buckets[0] ?? null
+			return { gone: true }
 		},
 	}
 }

@@ -193,6 +193,10 @@ class FakeObject implements OpsTransport {
 	restore(): Promise<OpsDataAnswer<never>> {
 		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
 	}
+
+	erase(): Promise<OpsDataAnswer<never>> {
+		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
+	}
 }
 
 /** A provider's secret store: values by environment and name, each with a version that moves on every write. */

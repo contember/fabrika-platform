@@ -77,6 +77,7 @@ bun test src/__tests__/relay-issuers.test.ts    # ctx.verify: every reason, the 
 bun test src/__tests__/contract-relay-issuers.test.ts  # a relay's issuers in the artifact: build, refusals, canonical order, the digest without them
 bun test src/__tests__/cloudflare-alarm.test.ts            # the object's alarm and repair tick: crash points, durable retries, the segment deadline
 bun test src/__tests__/cloudflare-ops.test.ts       # the ops channel at the object: authentication, the uniform refusal, inspect
+bun test src/__tests__/cloudflare-erase.test.ts     # the erasure of an object left outside the jurisdiction: what it holds, the refusals, emptied once
 bun test src/__tests__/cloudflare-maintenance.test.ts  # the barrier: transitions published to R2, the drain, the write fence, cold starts
 bun test src/__tests__/cloudflare-export.test.ts    # the dump producer over bun:sqlite and Lopata's R2: hashes, lossless values, part sizes, refusals
 bun test src/__tests__/cloudflare-import.test.ts    # the importer: each step, retries, refusals, `seeded`, a round trip, a SQLite file's dump
@@ -147,6 +148,8 @@ src/
                       sentinel and bookmarks under its own KV key, arm arms the restore and resets the object in the
                       barrier's turn, verify reads the sentinel; a step naming a migration record is the in-place
                       rewind on the serving object, under its guards
+    erase.ts          the ops operation `erase` (ADR-0113 §5): what an object a move left outside the jurisdiction holds,
+                      then its emptying for good; served only while the object's own id lies outside
     tracker.ts        the ops operation `timers` (ADR-0070 §10): the isolate's live timers and `waitUntil` promises
                       with scrubbed, bounded stacks, while switched on
   foreign/            @fabrika/app/foreign — the host of a foreign runtime that owns its database (ADR-0098 rule 7):

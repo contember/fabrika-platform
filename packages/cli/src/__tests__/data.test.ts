@@ -1,5 +1,5 @@
 import { OPS_ROW_COUNT_CAP, type OpsContentView, opsImportDigest, type OpsView, readOpsDumpManifest, sha256Hex } from '@fabrika/auth-core'
-import type { DataBackupDto, DataOperationDto } from '@fabrika/control-contract'
+import type { DataBackupDto, DataOperationDto, DataOriginalsDto, DataOriginalsErasureDto } from '@fabrika/control-contract'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -125,6 +125,7 @@ describe('env routing and help', () => {
 				'env restore <app> <env> --at=<time>',
 				'env relocate-files <app> <env>',
 				'env move-into-jurisdiction <app> <env>',
+				'env erase-originals <app> <env>',
 				'env import <app> <env> <file.sqlite>',
 			]
 		) {
@@ -134,7 +135,9 @@ describe('env routing and help', () => {
 
 	test('the top-level usage lists the env area', async () => {
 		const { out } = await captureOutput(() => runCli(['--help']))
-		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|move-into-jurisdiction|import>')
+		expect(out).toContain(
+			'fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|move-into-jurisdiction|erase-originals|import>',
+		)
 	})
 
 	test('routes `fabrika env <command>` to the area, with the key from the process environment', async () => {
@@ -762,6 +765,106 @@ describe('env relocate-files', () => {
 		const control = fakeControl({ result: RELOCATE })
 		await expect(runEnvCli('relocate-files', ['notes'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env relocate-files <app> <env>')
 		await expect(runEnvCli('relocate-files', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV)).rejects.toThrow('--at applies to `env restore` only')
+		expect(control.calls).toEqual([])
+	})
+})
+
+describe('env erase-originals', () => {
+	const DIGEST = 'd'.repeat(64)
+	const ERASURE: DataOriginalsErasureDto = {
+		id: '0192c4a0-0000-7000-8000-0000000000e1',
+		moveId: OPERATION.id,
+		digest: DIGEST,
+		state: 'running',
+		step: 'objects',
+		errorCode: null,
+		waitingCode: null,
+		filesDeleted: 0,
+		actor: 'user:p1',
+		createdAt: 1_761_307_200,
+		updatedAt: 1_761_307_200,
+		finishedAt: null,
+	}
+	const PLANNED: DataOriginalsDto = {
+		appId: 'notes',
+		env: 'prod',
+		plan: {
+			digest: DIGEST,
+			moveId: OPERATION.id,
+			jurisdiction: 'eu',
+			objects: [
+				{ name: 'application', copied: true, empty: false, sizeBytes: 4096, rows: 3, tables: [{ name: 'notes', rows: 3 }], entries: 2 },
+				{ name: 'restored-1', copied: false, empty: false, sizeBytes: 2048, rows: 1, tables: [{ name: 'no\ntes', rows: 1 }], entries: 0 },
+			],
+			bucket: { name: 'prod-notes-files', location: 'ENAM', files: 2, bytes: 300, missing: 1, missingKeys: ['notes/a\tb'] },
+			serving: { object: 'moved-1', bucket: 'prod-notes-files-eu', backupId: STUCK_ID, backupAt: 1_761_307_200, rows: 3 },
+		},
+		refusal: null,
+		erasure: null,
+	}
+	const erase = (...args: string[]) => captureOutput(() => runEnvCli('erase-originals', ['notes', 'prod', ...args], CONTROL_ENV))
+
+	test('alone is a dry run: what would be deleted, what stays, and the command that deletes it', async () => {
+		const control = fakeControl({ result: PLANNED })
+		const { out, err } = await erase()
+		expect(control.calls.map(({ body }) => body)).toEqual([{ method: 'data.originals.plan', input: { appId: 'notes', env: 'prod' } }])
+		expect(out.split('\n')).toEqual([
+			'object\tapplication\t3\t1\t2\t4096\tcopied',
+			'table\tapplication\tnotes\t3',
+			'object\trestored-1\t1\t1\t0\t2048\tnot-copied',
+			'table\trestored-1\tno tes\t1',
+			'bucket\tprod-notes-files\tENAM\t2\t300\t1',
+			'missing\tnotes/a b',
+			'kept\tmoved-1\tprod-notes-files-eu\teu',
+			`backup\t${STUCK_ID}\t2025-10-24T12:00:00.000Z\t3`,
+			`digest\t${DIGEST}`,
+		])
+		expect(err.split('\n')).toEqual([
+			'the move did not copy restored-1: Fabrika knows of no other copy of its rows',
+			'1 files of the old bucket are not in the new one: this would delete their last copy',
+			`nothing was deleted; to delete this for good: fabrika env erase-originals notes prod --confirm=${DIGEST}`,
+		])
+	})
+
+	test('a refusal is an answer, and a waiting erasure says why', async () => {
+		fakeControl({
+			result: {
+				...PLANNED,
+				plan: null,
+				refusal: { code: 'erasure_running', message: 'an erasure is running' },
+				erasure: { ...ERASURE, step: 'bucket', filesDeleted: 40, waitingCode: 'files_unavailable' },
+			},
+		})
+		const { out, err } = await erase()
+		expect(out.split('\n')).toEqual([
+			'refused\terasure_running',
+			`erasure\t${ERASURE.id}\trunning\tbucket\t40\t-\tfiles_unavailable\t2025-10-24T12:00:00.000Z\t-`,
+		])
+		expect(err).toBe('an erasure is running')
+	})
+
+	test('--stop ends the running one', async () => {
+		const stopped = fakeControl({ result: { ...ERASURE, state: 'failed', errorCode: 'stopped', finishedAt: 1_761_307_260 } })
+		expect((await erase('--stop')).out).toBe(
+			`erasure\t${ERASURE.id}\tfailed\tobjects\t0\tstopped\t-\t2025-10-24T12:00:00.000Z\t2025-10-24T12:01:00.000Z`,
+		)
+		expect(stopped.calls[0]?.body).toEqual({ method: 'data.originals.stop', input: { appId: 'notes', env: 'prod' } })
+	})
+
+	test('--confirm names the plan and hands out the link where a person decides, and never reads as done', async () => {
+		const url = 'https://console.example.test/approvals/requests/q1'
+		const asked = fakeControl({ error: { type: 'approval_requested', message: 'waits', data: { id: 'q1', url, state: 'pending' } } }, 409)
+		await expect(runEnvCli('erase-originals', ['notes', 'prod', '--confirm', DIGEST], CONTROL_ENV)).rejects.toBeInstanceOf(ApprovalPendingError)
+		expect(asked.calls[0]?.body).toEqual({ method: 'data.originals.erase', input: { appId: 'notes', env: 'prod', digest: DIGEST } })
+	})
+
+	test('a wrong flag deletes nothing', async () => {
+		const control = fakeControl({ result: ERASURE })
+		await expect(erase('--confirm')).rejects.toThrow("--confirm takes the plan's digest")
+		await expect(erase('--confirm=yes')).rejects.toThrow("--confirm takes the plan's digest")
+		await expect(erase('--stop', `--confirm=${DIGEST}`)).rejects.toThrow('exclude each other')
+		await expect(erase('--wait')).rejects.toThrow('--wait applies to a write only')
+		await expect(runEnvCli('restore', ['notes', 'prod', `--confirm=${DIGEST}`], CONTROL_ENV)).rejects.toThrow('`env erase-originals` only')
 		expect(control.calls).toEqual([])
 	})
 })

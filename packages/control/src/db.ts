@@ -97,6 +97,7 @@ export {
 } from './db/operations-catalog'
 export { OperationsReleaseRepository, type OperationsReleaseSyncRow, type TerminalOperationsReleaseRow } from './db/operations-releases'
 export { type OpsKeyRecord, OpsKeyRepository, type OpsKeyRow } from './db/ops-keys'
+export { type OriginalErasureInput, OriginalErasureRepository, type OriginalErasureRow } from './db/original-erasures'
 export { type PlatformTransportKeyInsert, PlatformTransportKeyRepository, type PlatformTransportKeyRow } from './db/platform-transport-keys'
 export { RepoPollingRepository, type RepoPollStateRow } from './db/polling'
 export { PushKeyRepository, type PushKeyRow } from './db/push-keys'

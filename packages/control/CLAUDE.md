@@ -879,7 +879,7 @@ other environment, before the provider prepares anything, and the write maps a r
   to the next pass. A recovery with resolution `open` past the deploy waits out the replaced version, seals the old
   bucket when the new one is bound, records the pointer (`relocatedFiles`), and checks the binding before it opens. A
   successor resuming either at `open` checks the binding before its fence (`checksBinding`), since that fence publishes
-  `open`. Nothing deletes either bucket.
+  `open`. Nothing deletes either bucket but the erasure after a move (below).
 - **A move into the data jurisdiction is a `relocate` operation with a restore's record beside its relocation's**
   (`startMove`, `data.start` kind `move`, `MOVE_STEPS`, `moveStep`; ADR-0113 §5). `relocations.source_objects` tells it from
   a files relocation. Two objects of the serving name exist, and which one answers depends on the version that runs: never
@@ -891,6 +891,18 @@ other environment, before the provider prepares anything, and the write maps a r
   A move whose switch was accepted and that never settled is `strandedMove`: only the move or its recovery may then publish
   `open` or `read-only` on the serving object, so every new path that publishes a mode goes through `publish`.
   `move-into-jurisdiction.test.ts` stops Control and silences the objects at every step; keep both sweeps passing.
+- **The erasure of what a move left outside (`src/original-erasure.ts`, ADR-0113 §5) is a record of its own, no data
+  operation** (`app_env_original_erasures`, `data.originals.*`): the environment serves, deploys and backs up meanwhile. `prove`
+  runs before the plan and before every pass, under the `<app>:<env>` lease; a new way for an environment to serve
+  something else than the moved copy belongs into it. Any refusal that leaves everything as it was makes a running
+  erasure wait (`waiting_code`); only `contents_changed`, `bucket_changed`, `files_missing` and a person's `stopped` end it. `halted` comes
+  before each step. The plan's digest covers all that is deleted and which files have no other copy, and nothing else,
+  so a new backup closes no request; `Pass.run` computes it again from the record. Every pass compares both buckets before
+  it deletes anything and hands the provider exactly the keys it compared. The files without another copy are recorded by
+  key, never as a count: as many others may be missing later.
+  `data.originals.erase` has no direct write, for a person in the console either: the route is `requestOnly`, its kind sets
+  `everyoneAsks` and `alwaysPasskey`, and only the kind's `execute` calls the use case. Never add an `apply` beside it.
+  `data.originals.stop` waits for nobody, as it only keeps data.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.

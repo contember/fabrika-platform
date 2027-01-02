@@ -1063,9 +1063,37 @@ from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<a
    twelve times at most, and then once more by a recovery; its runs' logs say why. After that, or when it fails
    otherwise (`revert_failed`), only a person's recovery opens the environment; maintenance is refused with
    `move_unsettled`. Exceptions need a day left.
-3. The old object and bucket stay outside, serving nothing. The environment has left them, not erased them: a person empties
-   and deletes the bucket once no way back is wanted. Nothing erases the old object yet.
+3. The old object and bucket stay outside, serving nothing. The environment has left them, not erased them: the erasure
+   below does that.
 4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.
+
+**Erasing what the move left outside** deletes the old object's rows and the old bucket with every file. **Nothing brings them back**, in Fabrika or in R2. It needs the application deployed on a
+framework that serves the operation, `data.read` for the dry run and `data.manage` for the rest:
+
+1. `fabrika env erase-originals <app> <env>` is the dry run: each old object with its tables and rows, the old bucket with
+   its files, what stays and serves, and a digest; or `refused <code>` and the reason. `no_backup_since_move` ends with
+   the next daily backup, `originals_unanswered` usually with a deploy on a newer framework.
+   Compare the rows and files with what you expect of the day of the move.
+2. `fabrika env erase-originals <app> <env> --confirm=<digest>` asks for it and prints a link. The page there
+   shows the same plan as Control reads it at that moment. A person with `access.approve` and `data.manage` decides it in
+   the console, always with a passkey, so register one on IAM's account page first. Approve it only when no old copy is
+   wanted for anything. By default the person who asked may approve, so one administrator is enough. Where the environment
+   wants two approvers for `data`, or someone other than the requester, either a second such person decides, or the
+   administrator changes that setting of the environment first, approves, and sets it back. Where the requester may not
+   approve, ask with your own sign-in or key, not a service key: nobody can approve a service key's request there.
+   Where `data` is `refuse`, the command answers 403, since it never calls as a person in the console, and the console has no button for
+   the erasure: set `data` to `person` in the environment's approvals, run the command, decide, and set it back.
+3. The maintenance pass deletes, the objects first. The dry run now prints `erasure <id> running …` with the files deleted
+   and, when a check does not hold, the code it waits for: it deletes nothing meanwhile and goes on by itself once the
+   check passes. `pass_failed` means that Control's log says what went wrong.
+   `--stop` ends it before the next step; an object or up to 100 files under way still go. `contents_changed` and
+   `bucket_changed` end it: somebody changed the old copy after the approval. Look at why, then start again from the dry
+   run. `files_missing` ends it too: the new bucket lacks a file that it held at the approval. Usually the application
+   deleted it meanwhile; run the dry run again, which names such files, and ask anew. If the application did not, put
+   those files back from the old bucket first.
+4. Once `succeeded`, check by hand with Cloudflare's own tools: the bucket is gone from the list of buckets in no
+   jurisdiction, and the old object holds no stored data. Cloudflare keeps an object's history for 30 days, and whether
+   emptying the object ends that is not documented, so count the data as gone 30 days later.
 
 **The setting is a file**, `data-jurisdiction.json` in the root of the installation's own repository.
 `fabrika platform init` writes it into a new repository with `eu`, unless `--data-jurisdiction=none` declines it, and into

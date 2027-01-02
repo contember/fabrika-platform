@@ -27,6 +27,7 @@ import {
 	type OpsView,
 	parseApplicationObjects,
 	parseOpsContentView,
+	parseOpsEraseRequest,
 	parseOpsExportRequest,
 	parseOpsImportRequest,
 	parseOpsInspectRequest,
@@ -71,8 +72,10 @@ export interface OpsStorage {
 		get(key: string): unknown
 		put(key: string, value: unknown): void
 		delete(key: string): boolean
+		/** Read by `erase` alone. */
+		list?(): Iterable<unknown>
 	}
-	/** Wipes the object's database, its KV and its alarm; the bun:sqlite test double has none. */
+	/** Wipes the object's database and its KV, and its alarm from compatibility date 2026-02-24; the bun:sqlite double has none. */
 	deleteAll?(): Promise<void>
 }
 
@@ -105,7 +108,7 @@ const ONE_TABLE_VIEW = {
 }
 
 /** The migration ledger `@fabrika/db/sqlite-migrate` keeps in the object's SQLite. */
-const MIGRATION_LEDGER = 'fabrika_migrations'
+export const MIGRATION_LEDGER = 'fabrika_migrations'
 
 /** What the platform wrote for the ops channel: the key digests and the objects a request may name. */
 export interface OpsAccess {
@@ -167,7 +170,8 @@ export async function serveOps(request: Request, access: OpsAccess | null, targe
 		return opsRefusal()
 	}
 	const operation = parseOpsOperation(new URL(request.url).pathname)
-	if (operation === null) {
+	// Only an object outside the environment's jurisdiction serves `erase` (`serveErase`), and it never comes here.
+	if (operation === null || operation === 'erase') {
 		return opsRefusal()
 	}
 	const body = await jsonBody(request)
@@ -283,6 +287,8 @@ export function objectNamed(operation: OpsOperation, body: unknown): string | nu
 			return parseOpsRestoreRequest(body)?.object ?? null
 		case 'timers':
 			return parseOpsTimersRequest(body)?.object ?? null
+		case 'erase':
+			return parseOpsEraseRequest(body)?.object ?? null
 	}
 }
 
@@ -366,12 +372,12 @@ async function inspectView(target: OpsTarget, barrier: MaintenanceBarrier, conte
 }
 
 /** The ledger `@fabrika/db/sqlite-migrate` keeps, as the wire names its rows; read only once the table exists. */
-function migrationLedger(storage: OpsStorage): Record<string, SqliteValue>[] {
+export function migrationLedger(storage: OpsStorage): Record<string, SqliteValue>[] {
 	return rows(storage, `select bundle, name, checksum, applied_at as appliedAt from ${MIGRATION_LEDGER} order by bundle, name`)
 }
 
 /** Cloudflare's own `_cf_*` tables and SQLite's `sqlite_*` are no table of the application or the framework. */
-function tableNames(storage: OpsStorage): string[] {
+export function tableNames(storage: OpsStorage): string[] {
 	return storage.sql.exec(
 		`select name from sqlite_schema where type = 'table' and name not like '\\_cf\\_%' escape '\\' and name not like 'sqlite\\_%' escape '\\'
 		order by name`,

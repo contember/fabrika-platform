@@ -44,6 +44,9 @@ import {
 	type OpsDumpSource,
 	type OpsDumpTable,
 	type OpsDumpValue,
+	type OpsEraseContents,
+	opsEraseDigest,
+	opsEraseEmpty,
 	type OpsExportBegin,
 	type OpsExportBeginAck,
 	type OpsExportComplete,
@@ -86,6 +89,8 @@ import {
 	parseOpsContentView,
 	parseOpsDataRefusal,
 	parseOpsDumpManifest,
+	parseOpsEraseAck,
+	parseOpsEraseRequest,
 	parseOpsExportBeginAck,
 	parseOpsExportCompleteAck,
 	parseOpsExportPartAck,
@@ -644,7 +649,7 @@ const manifest: OpsDumpManifest = {
 
 describe('the data operations', () => {
 	test('are served each at its own path', () => {
-		for (const operation of ['export', 'import', 'restore', 'timers'] as const) {
+		for (const operation of ['export', 'import', 'restore', 'timers', 'erase'] as const) {
 			expect(OPS_OPERATIONS).toContain(operation)
 			expect(parseOpsOperation(opsPath(operation))).toBe(operation)
 		}
@@ -1292,6 +1297,63 @@ describe('the restore answers', () => {
 		for (const body of variants({ step: 'verify', sentinel: 'absent', bookmark: BOOKMARK }, { step: 'arm', sentinel: true, bookmark: '' })) {
 			expect(parseOpsRestoreVerifyAck(body)).toBeNull()
 		}
+	})
+})
+
+describe('the erasure of an object left outside', () => {
+	const contents: OpsEraseContents = {
+		sizeBytes: 4096,
+		tables: [{ name: 'MixedCase', rows: OPS_ROW_COUNT_CAP + 1 }, { name: 'notes', rows: 2 }],
+		migrations: [migration],
+		entries: 1,
+	}
+
+	test('is asked in two steps, and only the second names what may go', () => {
+		expect(parseOpsEraseRequest({ object: 'application', step: 'look' })).toEqual({ object: 'application', step: 'look' })
+		const erase = { object: 'application', step: 'erase', contents: opsEraseDigest(contents) }
+		expect(parseOpsEraseRequest(erase)).toEqual({ object: 'application', step: 'erase', contents: opsEraseDigest(contents) })
+		for (
+			const body of [
+				{ object: 'application', step: 'erase' },
+				{ ...erase, contents: 'all' },
+				{ ...erase, step: 'look' },
+				{ ...erase, generation: 1 },
+				{ object: '../application', step: 'look' },
+				{ object: 'application' },
+				null,
+			]
+		) {
+			expect(parseOpsEraseRequest(body)).toBeNull()
+		}
+	})
+
+	test('answers what the object holds, every row counted', () => {
+		expect(parseOpsEraseAck({ step: 'look', contents })).toEqual({ step: 'look', contents })
+		for (
+			const body of [
+				{ step: 'begin', contents },
+				{ step: 'look' },
+				{ step: 'look', contents: { ...contents, entries: -1 } },
+				{ step: 'look', contents: { ...contents, tables: [{ name: '', rows: 1 }] } },
+				{ step: 'look', contents: { ...contents, alarm: null } },
+			]
+		) {
+			expect(parseOpsEraseAck(body)).toBeNull()
+		}
+	})
+
+	test('the digest follows everything it holds but its size, and an object without a table and an entry is empty', () => {
+		const digest = opsEraseDigest(contents)
+		expect(opsEraseDigest({ ...contents, sizeBytes: 1 })).toBe(digest)
+		const others: OpsEraseContents[] = [
+			{ ...contents, entries: 0 },
+			{ ...contents, migrations: [] },
+			{ ...contents, tables: [{ name: 'MixedCase', rows: OPS_ROW_COUNT_CAP + 1 }, { name: 'notes', rows: 3 }] },
+		]
+		for (const other of others) expect(opsEraseDigest(other)).not.toBe(digest)
+		expect(opsEraseEmpty(contents)).toBe(false)
+		expect(opsEraseEmpty({ sizeBytes: 0, tables: [], migrations: [], entries: 1 })).toBe(false)
+		expect(opsEraseEmpty({ sizeBytes: 8192, tables: [], migrations: [], entries: 0 })).toBe(true)
 	})
 })
 

@@ -357,7 +357,7 @@ describe('deciding a plan follows the rules of a parked run', () => {
 		expect(made.requesterMayApprove).toBe(false)
 		expect(await status(decidePlan(w, made.id, 'approve', person('p-ada')))).toMatchObject({
 			status: 403,
-			message: expect.stringContaining('asked for on your behalf'),
+			message: expect.stringContaining('asked for by you or on your behalf'),
 		})
 		expect((await decidePlan(w, made.id, 'approve', person('p-bob'))).state).toBe('approved')
 	})

@@ -14,8 +14,11 @@ import {
 	type OpsMigrationFailure,
 	type OpsMigrationRecord,
 	type OpsMode,
+	opsRefusal,
 	parseApplicationObjects,
 	parseFileRetentionDays,
+	parseOpsEraseRequest,
+	parseOpsOperation,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
@@ -47,8 +50,9 @@ import {
 	type InstanceKeySource,
 	instanceKeySource,
 } from './bindings.js'
+import { serveErase } from './erase.js'
 import { importInProgress } from './import.js'
-import { assertObjectJurisdiction } from './jurisdiction.js'
+import { assertObjectJurisdiction, leftOutside } from './jurisdiction.js'
 import { bindingLive } from './live.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
@@ -62,7 +66,7 @@ import {
 	unbootedCommit,
 } from './migration-record.js'
 import { CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING } from './names.js'
-import { type OpsAccess, opsAccess, type OpsMigrated, type OpsRecovery, type OpsStorage, serveOps } from './ops.js'
+import { jsonBody, type OpsAccess, opsAccess, opsAuthenticated, type OpsMigrated, type OpsRecovery, type OpsStorage, serveOps } from './ops.js'
 import { r2FileObjectStore } from './r2-files.js'
 import { serveStep } from './relay.js'
 import { bindingServices } from './service.js'
@@ -600,6 +604,8 @@ export class FabrikaApplication {
 	readonly #setup: ApplicationSetup | null
 	/** `proxySecretDigest` of the environment's proxy secret; `null` refuses every request. */
 	readonly #secret: Uint8Array | null
+	/** Whether a move left this object outside the environment's jurisdiction: it then serves `erase` and nothing else. */
+	readonly #leftOutside: boolean
 	/** What the platform wrote for Control's ops channel; `null` refuses every ops request. */
 	readonly #ops: OpsAccess | null
 	/** The object ordinary traffic reaches, so the one this instance is when such traffic arrives; `null` when malformed. */
@@ -629,7 +635,10 @@ export class FabrikaApplication {
 	readonly #clock: JobClock
 
 	constructor(state: ApplicationState, env: Readonly<Record<string, unknown>>) {
-		assertObjectJurisdiction(env, state)
+		this.#leftOutside = leftOutside(env, state)
+		if (!this.#leftOutside) {
+			assertObjectJurisdiction(env, state)
+		}
 		this.#state = trackedState(state)
 		this.#env = env
 		this.#setup = registered
@@ -652,6 +661,9 @@ export class FabrikaApplication {
 		// Another Worker on the account that binds this class reaches nothing, not even an answer that the object exists.
 		if (!this.#fromWorker(request)) {
 			return new Response(null, { status: 404 })
+		}
+		if (this.#leftOutside) {
+			return await this.#serveErase(request)
 		}
 		if (new URL(request.url).pathname.startsWith(OPS_PREFIX)) {
 			// Any of them may write the migration record (`migrate`'s boot, a restore's verify): a read before it is not used.
@@ -702,6 +714,22 @@ export class FabrikaApplication {
 			{ storage: this.#state.storage, event, keys: () => this.#keySource() },
 			() => runGated(event, () => this.#serve(outcome.booted, request)),
 		)
+	}
+
+	/**
+	 * What an object left outside answers (ADR-0113 §5): an authenticated `erase` that names it. The Worker sends it
+	 * nothing else, so anything else is a routing fault and fails loudly rather than serve the data from before the move.
+	 */
+	async #serveErase(request: Request): Promise<Response> {
+		if (parseOpsOperation(new URL(request.url).pathname) !== 'erase') {
+			throw new Error("this object lies outside the environment's data jurisdiction; it serves no request but its erasure")
+		}
+		const erase = this.#ops !== null && opsAuthenticated(request, this.#ops) ? parseOpsEraseRequest(await jsonBody(request)) : null
+		const recorded = this.#recorded()
+		if (erase === null || (recorded !== null && recorded !== erase.object)) {
+			return opsRefusal()
+		}
+		return await serveErase(this.#state.storage, erase)
 	}
 
 	/** Served from storage alone: it never starts a boot or a retry, and waits for one under way only once authenticated. */
@@ -983,6 +1011,9 @@ export class FabrikaApplication {
 	 * stops retrying: an internal error in `open` arms it again in `ALARM_RETRY_MS` and is reported.
 	 */
 	async alarm(): Promise<void> {
+		if (this.#leftOutside) {
+			return
+		}
 		let scheduler: JobScheduler | null = null
 		let barrier: MaintenanceBarrier | null = null
 		try {

@@ -112,6 +112,10 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'data.start': { category: 'data' },
 	'data.recover': { category: 'data' },
 	'data.backups.setSchedule': { category: 'data' },
+	'data.originals.erase': {
+		exempt: 'never applies directly, for a person in the console either: always a request of this kind, which one confirms with a passkey',
+	},
+	'data.originals.stop': { exempt: 'keeps what an erasure has not deleted yet; nothing to approve' },
 	'data.imports.upload': {
 		exempt:
 			'hands out upload URLs under a key no deploy lists and no backup is taken under; the import of what is uploaded is a data.start that always waits for a person',
@@ -189,11 +193,30 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 			const kind = PRODUCTION_REQUEST_KINDS.get(method)
 			const judgedBy: string | null = 'category' in entry ? entry.category : null
 			const kindCategory: string | null = kind?.category ?? null
-			// One no mode judges is only ever asked for, with `access.request`: no write turns into it by itself.
-			if (kind !== undefined && 'exempt' in entry) {
+			// The write of one everyone asks for is the request itself, so it is asked for with the write's own action (below).
+			if (kind?.everyoneAsks === true) expect({ method, exempt: 'exempt' in entry }).toEqual({ method, exempt: true })
+			// Any other no mode judges is only ever asked for, with `access.request`: no write turns into it by itself.
+			else if (kind !== undefined && 'exempt' in entry) {
 				expect({ method, asks: kind.requesterAction }).toEqual({ method, asks: CONTROL_ACTIONS.ACCESS_REQUEST })
 			} else if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
 		}
+	})
+
+	test('a kind a person in the console asks for too always takes a passkey, and loosens neither who asks nor who decides', () => {
+		const everyone = [...PRODUCTION_REQUEST_KINDS.values()].filter((kind) => kind.everyoneAsks === true)
+		expect(everyone.map((kind) => ({
+			kind: kind.kind,
+			alwaysPasskey: kind.alwaysPasskey,
+			requesterAction: kind.requesterAction,
+			ownDecider: kind.approverMayDecide !== undefined,
+			askingTakesLess: kind.carriedOutBy !== undefined,
+		}))).toEqual([{
+			kind: 'data.originals.erase',
+			alwaysPasskey: true,
+			requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
+			ownDecider: false,
+			askingTakesLess: false,
+		}])
 	})
 
 	test('under refuse each is a 403 naming its category, before its use case runs', async () => {

@@ -10,6 +10,11 @@ import {
 	type OpsDumpCursor,
 	type OpsDumpManifest,
 	type OpsDumpTable,
+	type OpsEraseAck,
+	type OpsEraseContents,
+	opsEraseDigest,
+	opsEraseEmpty,
+	type OpsEraseRequest,
 	type OpsExportPartAck,
 	type OpsExportRequest,
 	opsImportDigest,
@@ -75,6 +80,7 @@ export type Sent =
 		readonly target: string | null
 	}
 	| { readonly op: 'migrate'; readonly env: string; readonly object: string; readonly generation: number }
+	| { readonly op: 'erase'; readonly env: string; readonly object: string; readonly step: string }
 
 /** What the fake does with one request: answer it, apply it and lose the answer, never receive it, or refuse it. */
 export type Fault = 'down' | 'lose' | 'not_served' | { readonly refused: OpsDataRefusalReason; readonly table?: string }
@@ -193,6 +199,34 @@ export class FakeEnvironments implements OpsTransport {
 	readonly manifests = new Map<string, OpsDumpManifest>()
 	/** The objects the deployed version lists, which the channel alone reaches (the uniform refusal otherwise); `null`: any. */
 	listed: ReadonlySet<string> | null = null
+
+	/** What an object outside the jurisdiction holds, where it is not the fake's default; an erased one holds nothing. */
+	readonly outside = new Map<string, OpsEraseContents>()
+
+	/** `application` holds its dumped tables and its ledger; any other object never booted. */
+	heldOutside(object: string): OpsEraseContents {
+		const held = this.outside.get(object)
+		if (held !== undefined) return held
+		if (object !== 'application') return NOTHING_HELD
+		const tables = Array.from({ length: this.parts }, (_, index) => ({ name: `t${index + 1}`, rows: this.rows.get(object) ?? 3 }))
+		return { sizeBytes: 4096, tables, migrations: this.ledgers.get(object) ?? this.ledger, entries: 2 }
+	}
+
+	async erase(target: OpsTarget, request: OpsEraseRequest): Promise<OpsDataAnswer<OpsEraseAck>> {
+		const sent: Sent = { op: 'erase', env: target.env, object: request.object, step: request.step }
+		this.sent.push(sent)
+		const fault = await this.fault(sent)
+		if (fault === 'down') return { kind: 'unavailable', reason: 'unreachable' }
+		if (fault === 'not_served') return { kind: 'unavailable', reason: 'not_served' }
+		if (typeof fault === 'object') return { kind: 'refused', refusal: { refused: fault.refused, table: fault.table ?? null } }
+		const held = this.heldOutside(request.object)
+		if (request.step === 'erase' && !opsEraseEmpty(held)) {
+			if (opsEraseDigest(held) !== request.contents) return refusal('contents_changed')
+			this.outside.set(request.object, NOTHING_HELD)
+		}
+		if (fault === 'lose') return { kind: 'unavailable', reason: 'unreachable' }
+		return { kind: 'ok', value: { step: request.step, contents: this.heldOutside(request.object) } }
+	}
 
 	private unlisted(object: string): boolean {
 		return this.listed !== null && !this.listed.has(object)
@@ -578,6 +612,7 @@ export class FakeEnvironments implements OpsTransport {
 			if (sent.op === 'state') return [`state ${sent.object} ${sent.mode} @${sent.generation}`]
 			if (sent.op === 'migrate') return [sent.object === 'application' ? `migrate @${sent.generation}` : `migrate ${sent.object} @${sent.generation}`]
 			if (sent.op === 'restore') return [`restore ${sent.object} ${sent.step}${sent.generation === null ? '' : ` @${sent.generation}`}`]
+			if (sent.op === 'erase') return [`erase ${sent.object} ${sent.step}`]
 			const part = sent.part === undefined ? '' : ` ${sent.part}`
 			const object = sent.op === 'import' && sent.object !== 'rehearsal' ? ` ${sent.object}` : ''
 			return [`${sent.op}${object} ${sent.step}${part} @${sent.generation}`]
@@ -587,6 +622,8 @@ export class FakeEnvironments implements OpsTransport {
 
 /** The bookmark before a failed migration's transaction, which its record names. */
 const RECORD_BOOKMARK = 'bookmark-0001'
+
+const NOTHING_HELD: OpsEraseContents = { sizeBytes: 0, tables: [], migrations: [], entries: 0 }
 
 /** The record a failed migrating boot answers with, as the object writes it for `reason`. */
 function failedRecord(reason: OpsMigrationFailureReason, files: OpsMigrationRecord['files'], version: string | null): OpsMigrationRecord {

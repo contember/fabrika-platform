@@ -2,17 +2,30 @@
 // relational store with two fakes of its objects: the ones outside, and the empty ones a version in the jurisdiction
 // reaches by the same names. The provider double refuses a deploy that reaches other objects than the version it replaces.
 
-import type { ApplicationObjects } from '@fabrika/auth-core'
+import type { AuthContext } from '@fabrika/auth'
+import type { ApplicationObjects, DomainEvent } from '@fabrika/auth-core'
+import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
 import {
 	type ControlProvider,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
+	ProviderFilesRefusedError,
 	type ProviderFilesRelocation,
 } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { z } from 'zod'
+import { storedPolicy, storedSettings } from '../approval/categories'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
+import {
+	type ApprovalRequestContext,
+	challengeApprovalRequestUseCase,
+	createApprovalRequestUseCase,
+	decideApprovalRequestUseCase,
+	getApprovalRequestUseCase,
+} from '../approval/requests/api'
+import { iamPasskeyStepUp } from '../approval/step-up'
 import {
 	advanceDataOperation,
 	type DataOperationDeps,
@@ -23,21 +36,37 @@ import {
 	recordedObjectJurisdiction,
 	recordedObjects,
 	restoreClone,
+	startBackup,
 	startMaintenance,
 	startMove,
 	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
+import { runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
+import {
+	advanceOriginalErasure,
+	ERASURE_PASS_MS,
+	ERASURE_STEP_FILES,
+	type OriginalErasureDeps,
+	type OriginalErasureRefusal,
+	planOriginalErasure,
+	runOriginalErasures,
+	startOriginalErasure,
+	stopOriginalErasure,
+} from '../original-erasure'
 import { executeDeploy, operationDeploys, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { healthOnly } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
+import { authWithPermissions } from './helpers/iam'
 import { fixtureProtect } from './helpers/lock'
 import { FakeEnvironments, type Fault, key } from './helpers/ops-environments'
+import { answerChallenge, consoleTokenHeaders, fakePasskeyIam } from './helpers/passkeys'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
+import { rpcRequest, rpcResult } from './helpers/rpc'
 import { createTestVault } from './helpers/vault'
 
 if (!hasPostgres) console.warn(`move-into-jurisdiction.test.ts Postgres half ${skipReason}`)
@@ -66,6 +95,9 @@ class Buckets implements ProviderFilesRelocation {
 	readonly held = new Map<string, Set<string>>([[OUTSIDE, new Set(['a.txt', 'b.txt', 'c.txt'])]])
 	bound_: string = OUTSIDE
 	corrupt = false
+	pageSize = 2
+	/** Unix milliseconds by `<bucket>/<key>`; every other object was written long ago. */
+	readonly modified = new Map<string, number>()
 	refusalOfMove: 'framework_without_jurisdiction' | 'no_way_back' | null = null
 
 	constructor(private readonly at: (call: string) => void, private readonly onSeal: (bucket: string, object: string, generation: number) => void) {}
@@ -96,7 +128,7 @@ class Buckets implements ProviderFilesRelocation {
 	list(bucket: string, after: string | null): Promise<{ readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean }> {
 		this.at(`list ${bucket}`)
 		const keys = [...this.keys(bucket)].sort().filter((name) => after === null || name > after)
-		return Promise.resolve({ objects: keys.slice(0, 2).map((name) => this.object(bucket, name)), truncated: keys.length > 2 })
+		return Promise.resolve({ objects: keys.slice(0, this.pageSize).map((name) => this.object(bucket, name)), truncated: keys.length > this.pageSize })
 	}
 
 	copy(source: string, target: string, name: string): Promise<void> {
@@ -124,6 +156,19 @@ class Buckets implements ProviderFilesRelocation {
 		return Promise.resolve(name)
 	}
 
+	/** The named objects, or the empty bucket; one that is bound, inside or not empty is refused, as the provider refuses it. */
+	eraseOutside(_target: OpsTarget, bucket: string, keys: readonly string[]): Promise<{ readonly gone: boolean }> {
+		if (bucket === this.bound_ || bucket === INSIDE) throw new Error('the erasure reached the bucket that serves')
+		this.at(`delete ${bucket} ${keys.join(',')}`.trimEnd())
+		const held = this.held.get(bucket)
+		if (held === undefined) return Promise.resolve({ gone: true })
+		for (const key of keys) held.delete(key)
+		if (keys.length > 0) return Promise.resolve({ gone: false })
+		if (held.size > 0) return Promise.reject(new ProviderFilesRefusedError('the bucket is not empty', 409, 'BucketNotEmpty'))
+		this.held.delete(bucket)
+		return Promise.resolve({ gone: true })
+	}
+
 	seal(bucket: string, object: string, generation: number): Promise<void> {
 		this.at(`seal ${bucket} ${object} @${generation}`)
 		this.onSeal(bucket, object, generation)
@@ -142,7 +187,8 @@ class Buckets implements ProviderFilesRelocation {
 	}
 
 	private object(bucket: string, name: string): ProviderFilesObject {
-		return { key: name, size: 10, etag: this.corrupt && bucket === INSIDE ? 'other' : 'e', multipart: false }
+		const modifiedAt = this.modified.get(`${bucket}/${name}`) ?? 0
+		return { key: name, size: 10, etag: this.corrupt && bucket === INSIDE ? 'other' : 'e', multipart: false, modifiedAt }
 	}
 }
 
@@ -248,6 +294,8 @@ for (const backend of backends) {
 					send(fakes[state.place], `import ${request.object} ${request.step}`, () => fakes[state.place].import(target, request)),
 				restore: (target, request) =>
 					send(fakes[state.place], `restore ${request.object} ${request.step}`, () => fakes[state.place].restore(target, request)),
+				// Whichever version runs, its Worker sends an erasure to the objects outside.
+				erase: (target, request) => send(outside, `erase ${request.object} ${request.step}`, () => outside.erase(target, request)),
 			}
 			const files = new Buckets(note, (bucket, object, generation) => {
 				// An object reads its mode from its bucket, whichever version binds it.
@@ -380,7 +428,7 @@ for (const backend of backends) {
 			})
 			expect(await deploy()).toMatchObject({ status: 'succeeded' })
 			state.timeline.length = 0
-			return { b, state, inside, outside, files, deps, deploy, newest, start, pass, drive, settle, served }
+			return { b, locks, provider, state, inside, outside, files, deps, deploy, newest, start, pass, drive, settle, served }
 		}
 
 		type Served = Awaited<ReturnType<Awaited<ReturnType<typeof open>>['served']>>
@@ -732,5 +780,669 @@ for (const backend of backends) {
 				}
 			}
 		}, 240_000)
+
+		/** A moved environment with a backup of its copy, and an erasure's own view of it. */
+		async function moved() {
+			const f = await open()
+			const id = await f.start()
+			await f.drive(id)
+			const backup = async () => {
+				const started = await startBackup(f.deps(), { ...TARGET, actor: 'user:test' })
+				if (started.kind !== 'started') throw new Error(`no backup: ${JSON.stringify(started)}`)
+				await f.drive(started.operation.id)
+			}
+			const deps = (changes: Partial<OriginalErasureDeps> = {}): OriginalErasureDeps => ({
+				repositories: f.b.repositories,
+				lock: f.locks,
+				ops: f.deps().ops,
+				files: f.files,
+				...changes,
+			})
+			const plan = async (changes: Partial<OriginalErasureDeps> = {}) => await planOriginalErasure(deps(changes), TARGET, AbortSignal.timeout(10_000))
+			const digest = async (): Promise<string> => {
+				const planned = await plan()
+				if (planned.kind !== 'planned') throw new Error(`no plan: ${planned.reason}`)
+				return planned.plan.digest
+			}
+			const begin = async (): Promise<string> => {
+				const started = await startOriginalErasure(deps(), { ...TARGET, digest: await digest(), actor: 'user:test' })
+				if (started.kind !== 'started') throw new Error(`no erasure: ${JSON.stringify(started)}`)
+				return started.erasure.id
+			}
+			const row = async (erasure: string) => {
+				const found = await f.b.repositories.originalErasures.get(erasure)
+				if (found === null) throw new Error('no erasure')
+				return found
+			}
+			const advance = async (erasure: string, changes: Partial<OriginalErasureDeps> = {}) => await advanceOriginalErasure(deps(changes), erasure)
+			const deletions = () => f.state.timeline.filter((line) => line.startsWith('delete') || line.endsWith(' erase'))
+			/** What serves: neither the copy's rows nor its bucket may ever change under an erasure. */
+			const kept = () => JSON.stringify([f.state.place, f.inside.serving, [...(f.files.held.get(INSIDE) ?? [])].sort(), f.files.bound_])
+			await backup()
+			f.state.timeline.length = 0
+			/** More files than one step deletes, in both buckets. */
+			const manyFiles = () => {
+				f.files.pageSize = 50
+				const names = Array.from({ length: ERASURE_STEP_FILES + 20 }, (_, index) => `many/${String(index).padStart(3, '0')}`)
+				for (const bucket of [OUTSIDE, INSIDE]) for (const name of names) f.files.held.get(bucket)?.add(name)
+				return names
+			}
+			/** A pass of which the provider answers `steps` deletions in the old bucket, and then nothing. */
+			const erasingFiles = (steps: number): ProviderFilesRelocation => {
+				let asked = 0
+				return {
+					...withoutErasure(f.files),
+					eraseOutside: (target, bucket, keys) => {
+						if (asked++ >= steps) return Promise.reject(new Error('no answer'))
+						return f.files.eraseOutside(target, bucket, keys)
+					},
+				}
+			}
+			return { f, id, backup, deps, plan, digest, begin, row, advance, deletions, kept, manyFiles, erasingFiles }
+		}
+		const refusal = <R extends string>(reason: R): { readonly kind: 'refused'; readonly reason: R } => ({ kind: 'refused', reason })
+
+		test('an erasure: the dry run names what goes and what stays, and the pass deletes exactly that', async () => {
+			const m = await moved()
+			const before = m.kept()
+			const planned = await m.plan()
+			if (planned.kind !== 'planned') throw new Error(planned.reason)
+			expect(planned.plan).toMatchObject({
+				moveId: m.id,
+				jurisdiction: EU,
+				objects: [
+					{
+						name: 'application',
+						copied: true,
+						empty: false,
+						rows: 9,
+						tables: [{ name: 't1', rows: 3 }, { name: 't2', rows: 3 }, { name: 't3', rows: 3 }],
+					},
+					{ name: 'rehearsal', copied: false, empty: true, rows: 0 },
+				],
+				bucket: { name: OUTSIDE, location: 'weur', missing: 0 },
+				serving: { object: restoreClone(m.id), bucket: INSIDE },
+			})
+			expect(m.deletions()).toEqual([])
+
+			const erasure = await m.begin()
+			expect(m.deletions()).toEqual([])
+			expect(await startOriginalErasure(m.deps(), { ...TARGET, digest: planned.plan.digest, actor: 'user:test' })).toEqual(refusal('erasure_running'))
+			const files = m.f.files.held.get(OUTSIDE)?.size ?? 0
+			expect(await m.advance(erasure)).toBe('succeeded')
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded', files_deleted: files, error_code: null, waiting_code: null })
+			expect(m.deletions()[0]).toBe('inside: erase application erase')
+			expect(m.f.files.held.has(OUTSIDE)).toBe(false)
+			expect(m.f.outside.heldOutside('application').tables).toEqual([])
+			expect(m.kept()).toBe(before)
+			expect(await m.f.served()).toEqual(movedTo(m.id))
+			expect(await m.plan()).toEqual(refusal('nothing_left'))
+			// Deploys go on as before.
+			expect(await m.f.deploy()).toMatchObject({ status: 'succeeded' })
+		})
+
+		test('an erasure is refused, and a running one waits with nothing deleted, until the copy is proven to serve', async () => {
+			const unmoved = await open()
+			const ask = async (f: Awaited<ReturnType<typeof open>>) =>
+				await planOriginalErasure(
+					{ repositories: f.b.repositories, lock: f.locks, ops: f.deps().ops, files: f.files },
+					TARGET,
+					AbortSignal.timeout(10_000),
+				)
+			expect(await ask(unmoved)).toEqual(refusal('not_moved'))
+			const moving = await unmoved.start()
+			expect(await ask(unmoved)).toEqual(refusal('not_moved'))
+			await unmoved.drive(moving)
+			expect(await ask(unmoved)).toEqual(refusal('no_backup_since_move'))
+
+			type Moved = Awaited<ReturnType<typeof moved>>
+			const wrong: { reason: OriginalErasureRefusal; break_: (m: Moved) => void | Promise<void>; mend: (m: Moved) => void | Promise<void> }[] = [
+				{
+					reason: 'not_open',
+					break_: async (m) => void await startMaintenance(m.f.deps(), { ...TARGET, mode: 'closed', actor: 'user:test' }),
+					mend: async (m) => void await startMaintenance(m.f.deps(), { ...TARGET, mode: 'open', actor: 'user:test' }),
+				},
+				{
+					reason: 'bucket_not_bound',
+					break_: (m) => void (m.f.files.bound_ = OUTSIDE),
+					mend: (m) => void (m.f.files.bound_ = INSIDE),
+				},
+				{
+					reason: 'object_unanswered',
+					break_: (m) => void (m.f.state.fault = (line) => line.includes('inspect') ? 'down' : undefined),
+					mend: (m) => void (m.f.state.fault = () => undefined),
+				},
+				{
+					reason: 'originals_unanswered',
+					break_: (m) => void (m.f.state.fault = (line) => line.includes('erase') ? 'not_served' : undefined),
+					mend: (m) => void (m.f.state.fault = () => undefined),
+				},
+			]
+			for (const { reason, break_, mend } of wrong) {
+				const m = await moved()
+				const erasure = await m.begin()
+				await break_(m)
+				expect({ reason, planned: await m.plan() }).toEqual({ reason, planned: refusal(reason) })
+				m.f.state.timeline.length = 0
+				expect({ reason, advance: await m.advance(erasure) }).toEqual({ reason, advance: 'waiting' })
+				expect(await m.row(erasure)).toMatchObject({ state: 'running', waiting_code: reason })
+				expect(m.f.files.held.get(OUTSIDE)?.has('a.txt')).toBe(true)
+				expect(m.f.outside.heldOutside('application').tables).toHaveLength(3)
+				await mend(m)
+				expect({ reason, advance: await m.advance(erasure) }).toEqual({ reason, advance: 'succeeded' })
+			}
+		}, 60_000)
+
+		test('an erasure is refused where the original is not what the move copied', async () => {
+			const m = await moved()
+			const held = m.f.outside.heldOutside('application')
+			m.f.outside.outside.set('application', { ...held, tables: [{ name: 't1', rows: 4 }, ...held.tables.slice(1)] })
+			expect(await m.plan()).toEqual(refusal('copy_unproven'))
+			m.f.outside.outside.set('application', { ...held, tables: [...held.tables, { name: 'late', rows: 0 }] })
+			expect(await m.plan()).toEqual(refusal('copy_unproven'))
+			m.f.outside.outside.set('application', { ...held, migrations: [...held.migrations, { ...APPLIED, name: '20270101000000_late.sql' }] })
+			expect(await m.plan()).toEqual(refusal('ledger_mismatch'))
+			m.f.outside.outside.set('application', held)
+			expect(await m.plan({ files: withoutErasure(m.f.files) })).toEqual(refusal('no_erasure'))
+			// An object the move never copied is no proof of anything, and the plan says so.
+			m.f.outside.outside.set('rehearsal', held)
+			const planned = await m.plan()
+			expect(planned).toMatchObject({
+				kind: 'planned',
+				plan: { objects: [{ name: 'application', copied: true }, { name: 'rehearsal', copied: false, rows: 9 }] },
+			})
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			expect(await m.plan()).toMatchObject({ kind: 'planned', plan: { bucket: { missing: 1 } } })
+		})
+
+		test('a start takes the digest of what is there now, and a change after it ends the erasure before it deletes', async () => {
+			const stale = await moved()
+			const digest = await stale.digest()
+			stale.f.files.held.get(OUTSIDE)?.add('late.txt')
+			expect(await startOriginalErasure(stale.deps(), { ...TARGET, digest, actor: 'user:test' })).toEqual(refusal('plan_changed'))
+
+			const object = await moved()
+			const first = await object.begin()
+			const held = object.f.outside.heldOutside('application')
+			object.f.outside.outside.set('application', { ...held, tables: [{ name: 't1', rows: 4 }] })
+			expect(await object.advance(first)).toBe('failed')
+			expect(await object.row(first)).toMatchObject({ state: 'failed', error_code: 'contents_changed' })
+			expect(object.f.outside.heldOutside('application').tables).toEqual([{ name: 't1', rows: 4 }])
+			expect(object.f.files.held.get(OUTSIDE)?.has('a.txt')).toBe(true)
+
+			const bucket = await moved()
+			const second = await bucket.begin()
+			bucket.f.files.held.get(OUTSIDE)?.add('late.txt')
+			expect(await bucket.advance(second)).toBe('failed')
+			expect(await bucket.row(second)).toMatchObject({ state: 'failed', error_code: 'bucket_changed', files_deleted: 0 })
+			expect(bucket.f.files.held.get(OUTSIDE)?.has('late.txt')).toBe(true)
+			// Nothing was deleted, the object's rows included, and a new one plans the changed bucket.
+			expect(await bucket.plan()).toMatchObject({ kind: 'planned', plan: { objects: [{ empty: false }, { empty: true }], bucket: { name: OUTSIDE } } })
+			expect(await bucket.advance(await bucket.begin())).toBe('succeeded')
+		})
+
+		test('a person stops an erasure between two deletions, and a new one deletes the rest', async () => {
+			const m = await moved()
+			m.manyFiles()
+			const erasure = await m.begin()
+			let deleted = 0
+			const stopping: ProviderFilesRelocation = {
+				...withoutErasure(m.f.files),
+				eraseOutside: async (target, bucket, keys) => {
+					const step = await m.f.files.eraseOutside(target, bucket, keys)
+					deleted++
+					await stopOriginalErasure(m.deps(), TARGET)
+					return step
+				},
+			}
+			expect(await m.advance(erasure, { files: stopping })).toBe('ended')
+			expect(deleted).toBe(1)
+			expect(await m.row(erasure)).toMatchObject({ state: 'failed', error_code: 'stopped', step: 'bucket' })
+			expect(await stopOriginalErasure(m.deps(), TARGET)).toBeNull()
+			const left = m.f.files.held.get(OUTSIDE)?.size ?? 0
+			expect(left).toBeGreaterThan(0)
+			expect(await m.advance(erasure)).toBe('ended')
+			expect(m.f.files.held.get(OUTSIDE)?.size).toBe(left)
+			const next = await m.begin()
+			expect(await m.advance(next)).toBe('succeeded')
+			expect(await m.row(next)).toMatchObject({ files_deleted: left })
+		})
+
+		test('an erasure pauses at its time, yields to a held lease, and the maintenance pass carries it on', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			let asked = 0
+			expect(await m.advance(erasure, { passSpent: () => ++asked > 3 })).toBe('paused')
+			expect(await m.row(erasure)).toMatchObject({ state: 'running' })
+			expect(await m.f.locks.acquire(runLeaseKey(APP, ENV), 'a deploy', 60_000)).toBe(true)
+			expect(await m.advance(erasure)).toBe('busy')
+			await m.f.locks.release(runLeaseKey(APP, ENV), 'a deploy')
+			await runOriginalErasures({ ...m.deps(), clock: Date.now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
+			expect(await m.f.served()).toEqual(movedTo(m.id))
+		})
+
+		test('files the new bucket lost since the approval stop the erasure, also once its bucket step began', async () => {
+			const lost = await moved()
+			const first = await lost.begin()
+			lost.f.files.held.get(INSIDE)?.delete('b.txt')
+			expect(await lost.advance(first)).toBe('failed')
+			expect(await lost.row(first)).toMatchObject({ error_code: 'files_missing' })
+			expect(lost.deletions()).toEqual([])
+
+			// The approved one is back and another is gone: as many are missing as approved, and not the same.
+			const swapped = await moved()
+			swapped.f.files.held.get(INSIDE)?.delete('b.txt')
+			expect(await swapped.plan()).toMatchObject({ kind: 'planned', plan: { bucket: { missing: 1, missingKeys: ['b.txt'] } } })
+			const other = await swapped.begin()
+			swapped.f.files.held.get(INSIDE)?.add('b.txt')
+			swapped.f.files.held.get(INSIDE)?.delete('a.txt')
+			expect(await swapped.advance(other)).toBe('failed')
+			expect(await swapped.row(other)).toMatchObject({ error_code: 'files_missing' })
+			expect(swapped.deletions()).toEqual([])
+
+			const begun = await moved()
+			const names = begun.manyFiles()
+			begun.f.files.held.get(INSIDE)?.delete(names[0] ?? '')
+			const second = await begun.begin()
+			expect(await begun.advance(second, { files: begun.erasingFiles(1) })).toBe('waiting')
+			expect(await begun.row(second)).toMatchObject({ step: 'bucket', files_deleted: ERASURE_STEP_FILES })
+			begun.f.files.held.get(INSIDE)?.delete(names.at(-1) ?? '')
+			const left = begun.f.files.held.get(OUTSIDE)?.size
+			expect(await begun.advance(second)).toBe('failed')
+			expect(await begun.row(second)).toMatchObject({ error_code: 'files_missing' })
+			expect(begun.f.files.held.get(OUTSIDE)?.size).toBe(left)
+			// A new plan names what is left without another copy, and takes its own approval.
+			expect(await begun.plan()).toMatchObject({ kind: 'planned', plan: { bucket: { missing: 1, missingKeys: [names.at(-1)] } } })
+			expect(await begun.advance(await begun.begin())).toBe('succeeded')
+
+			// A new bucket that is gone holds no copy at all.
+			const gone = await moved()
+			const third = await gone.begin()
+			gone.f.files.held.set(INSIDE, new Set())
+			expect(await gone.advance(third)).toBe('failed')
+			expect(gone.deletions()).toEqual([])
+		})
+
+		test('the files without another copy are approved by name, up to what a record holds', async () => {
+			const m = await moved()
+			m.f.files.pageSize = 50
+			for (let index = 0; index < 160; index++) m.f.files.held.get(OUTSIDE)?.add(`${index}/${'k'.repeat(10_000)}`)
+			expect(await m.plan()).toEqual(refusal('too_many_missing'))
+		})
+
+		test('a waiting reason goes once the checks hold, and a busy environment is one', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			const bound = m.f.files.bound_
+			m.f.files.bound_ = OUTSIDE
+			expect(await m.advance(erasure)).toBe('waiting')
+			expect(await m.row(erasure)).toMatchObject({ waiting_code: 'bucket_not_bound' })
+			m.f.files.bound_ = bound
+			expect(await m.advance(erasure, { passSpent: () => true })).toBe('paused')
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', waiting_code: null })
+			expect(await m.f.locks.acquire(runLeaseKey(APP, ENV), 'deploy', 90_000)).toBe(true)
+			await runOriginalErasures({ ...m.deps(), clock: Date.now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', waiting_code: 'environment_busy' })
+			expect(m.deletions()).toEqual([])
+		})
+
+		test('a file put into the old bucket after the approval is never deleted, whichever step runs', async () => {
+			const m = await moved()
+			const names = m.manyFiles()
+			const erasure = await m.begin()
+			await m.advance(erasure, { files: m.erasingFiles(1) })
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', step: 'bucket' })
+			const late = names.at(-1) ?? ''
+			m.f.files.modified.set(`${OUTSIDE}/${late}`, Date.now() + 60_000)
+			const left = m.f.files.held.get(OUTSIDE)?.size
+			expect(await m.advance(erasure)).toBe('failed')
+			expect(await m.row(erasure)).toMatchObject({ error_code: 'bucket_changed' })
+			expect(m.f.files.held.get(OUTSIDE)?.size).toBe(left)
+
+			// One that lands between the listing and the end of a pass is not among the named files, and keeps the bucket.
+			const during = await moved()
+			const second = await during.begin()
+			const landing: ProviderFilesRelocation = {
+				...withoutErasure(during.f.files),
+				eraseOutside: async (target, bucket, keys) => {
+					during.f.files.held.get(OUTSIDE)?.add('late.txt')
+					during.f.files.modified.set(`${OUTSIDE}/late.txt`, Date.now() + 60_000)
+					return await during.f.files.eraseOutside(target, bucket, keys)
+				},
+			}
+			expect(await during.advance(second, { files: landing })).toBe('waiting')
+			expect([...during.f.files.held.get(OUTSIDE) ?? []]).toEqual(['late.txt'])
+			expect(await during.advance(second)).toBe('failed')
+			expect([...during.f.files.held.get(OUTSIDE) ?? []]).toEqual(['late.txt'])
+		})
+
+		test('a recorded plan that is not the approved one deletes nothing, says so, and holds up no other erasure', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			const plan = (await m.row(erasure)).plan
+			for (const damaged of [plan.replace('"application"', '"rehearsal"'), plan.replace(OUTSIDE, `${OUTSIDE}-weur`), '{}', 'x']) {
+				await m.f.b.db.prepare('UPDATE app_env_original_erasures SET plan = ?, updated_at = 1 WHERE id = ?').bind(damaged, erasure).run()
+				await runOriginalErasures({ ...m.deps(), clock: Date.now })
+				const row = await m.row(erasure)
+				expect({ damaged, state: row.state, waiting: row.waiting_code }).toEqual({ damaged, state: 'running', waiting: 'pass_failed' })
+				// It goes behind every other one.
+				expect(row.updated_at).toBeGreaterThan(1)
+				expect(m.deletions()).toEqual([])
+			}
+			await m.f.b.db.prepare('UPDATE app_env_original_erasures SET plan = ? WHERE id = ?').bind(plan, erasure).run()
+			await runOriginalErasures({ ...m.deps(), clock: Date.now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
+		})
+
+		test('a pass whose checks took longer than its time still deletes', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			let now = 0
+			const slow: ProviderFilesRelocation = {
+				...withoutErasure(m.f.files),
+				list: async (bucket, after) => {
+					now += ERASURE_PASS_MS
+					return await m.f.files.list(bucket, after)
+				},
+				eraseOutside: (target, bucket, keys) => m.f.files.eraseOutside(target, bucket, keys),
+			}
+			await runOriginalErasures({ ...m.deps({ files: slow }), clock: () => now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
+		})
+
+		test('an erasure goes with its environment, so its approval never reaches a later one of the same name', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			expect(await m.f.b.repositories.registry.deleteAppEnv(APP, ENV)).toBe(true)
+			expect(await m.f.b.repositories.originalErasures.get(erasure)).toBeNull()
+			expect(await m.advance(erasure)).toBe('ended')
+			expect(m.deletions()).toEqual([])
+		})
+
+		/** The console's API and its approvals over a moved, protected environment. */
+		async function approvals() {
+			const m = await moved()
+			const { f } = m
+			await fixtureProtect(f.b.repositories.registry, f.locks, TARGET, true)
+			const audits: DomainEvent[] = []
+			const scope = { type: 'app', value: APP }
+			const who = (label: string, ...actions: string[]): AuthContext => ({
+				...authWithPermissions(actions.map((action) => ({ action, scope })), label),
+				audit: (event) => {
+					audits.push(event)
+					return Promise.resolve()
+				},
+			})
+			const people = {
+				reader: who('reader', 'data.read'),
+				agent: who('agent', 'data.read', 'data.manage', 'access.request'),
+				person: who('person', 'data.read', 'data.manage', 'access.approve'),
+				second: who('second', 'data.read', 'data.manage', 'access.approve'),
+			}
+			/** A call by key, what the command-line client and an agent are, or from the console. */
+			const call = async (auth: AuthContext, method: string, input: Record<string, unknown> = {}, from: 'key' | 'console' = 'key') => {
+				const request = rpcRequest(method, { ...TARGET, ...input })
+				if (from === 'key') request.headers.set('Authorization', 'Bearer px_test')
+				const response = await rpcResult(request, {
+					repositories: f.b.repositories,
+					auth,
+					queue: { send: () => Promise.resolve() },
+					logs: { get: () => Promise.resolve(null) },
+					provider: f.provider,
+					lock: f.locks,
+					cancelRun: () => Promise.resolve(),
+					opsTransport: m.deps().ops,
+				}, { consoleOrigin: 'https://console.example.test' })
+				const body: unknown = await response.json()
+				return { status: response.status, body }
+			}
+			const iam = fakePasskeyIam(['p-person', 'p-second'])
+			const context = (auth: AuthContext, headers: Record<string, string>): ApprovalRequestContext => {
+				const request = new Request('https://console.example.test/api/rpc', { method: 'POST', headers })
+				const stepUp = iamPasskeyStepUp(iam.gateway, request)
+				return {
+					...(stepUp === null ? {} : { stepUp }),
+					repositories: f.b.repositories,
+					reservedHosts: [],
+					provider: f.provider,
+					vault: () => Promise.resolve(vault),
+					auth,
+					admission: { request },
+					lock: f.locks,
+					maintenance: { lock: f.locks, ops: m.deps().ops },
+					consoleOrigin: 'https://console.example.test',
+				}
+			}
+			const asAgent = context(people.agent, { Authorization: 'Bearer px_test' })
+			const inConsole = (auth: AuthContext) => context(auth, { ...consoleTokenHeaders(auth.principal?.id ?? ''), 'Sec-Fetch-Site': 'same-origin' })
+			const asPerson = inConsole(people.person)
+			const ask = async (digest: string) => await createApprovalRequestUseCase(asAgent, { kind: 'data.originals.erase', input: { ...TARGET, digest } })
+			const read = async (id: string) => await getApprovalRequestUseCase(asPerson, id)
+			const approve = async (id: string, who: AuthContext = people.person, passkey = true) => {
+				const c = inConsole(who)
+				const input = { id, decision: 'approve' as const, inputDigest: (await getApprovalRequestUseCase(c, id)).inputDigest }
+				const stepUp = passkey ? answerChallenge(await challengeApprovalRequestUseCase(c, input), who.principal?.id ?? '') : undefined
+				return await decideApprovalRequestUseCase(c, { ...input, ...(stepUp === undefined ? {} : { stepUp }) })
+			}
+			/** The console's own call, which every caller gets a request from; the request it made. */
+			const askInConsole = async (digest: string, who: AuthContext = people.person) => {
+				const { status, body } = await call(who, 'data.originals.erase', { digest }, 'console')
+				const message = z.object({ error: z.string() }).parse(body).error
+				expect({ status, message }).toEqual({ status: 409, message: expect.stringContaining('the change was not made') })
+				return message.match(/\/approvals\/requests\/([0-9a-f-]+)/)?.[1] ?? ''
+			}
+			return { ...m, iam, audits, people, call, ask, askInConsole, read, approve }
+		}
+
+		test('over the API: a key reads the dry run, its erasure waits for a person, and a stop needs none', async () => {
+			const m = await approvals()
+			const { agent, reader } = m.people
+			expect((await m.call(authWithPermissions([]), 'data.originals.plan')).status).toBe(404)
+			const digest = await m.digest()
+			expect(await m.call(reader, 'data.originals.plan')).toMatchObject({
+				status: 200,
+				body: { ...TARGET, plan: { digest, bucket: { name: OUTSIDE } }, refusal: null, erasure: null },
+			})
+			expect((await m.call(reader, 'data.originals.erase', { digest })).status).toBe(404)
+			expect((await m.call(agent, 'data.originals.erase', { digest: 'nonsense' })).status).toBe(400)
+			expect(await m.call(agent, 'data.originals.erase', { digest: '0'.repeat(64) })).toMatchObject({
+				status: 409,
+				body: { error: expect.stringContaining('not what that digest names') },
+			})
+			expect(await m.call(agent, 'data.originals.erase', { digest })).toMatchObject({
+				status: 409,
+				body: { error: expect.stringContaining('/approvals/requests/') },
+			})
+			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+			expect(m.deletions()).toEqual([])
+
+			expect((await m.call(agent, 'data.originals.stop')).status).toBe(409)
+			await m.begin()
+			expect(await m.call(reader, 'data.originals.plan')).toMatchObject({
+				body: { plan: null, refusal: { code: 'erasure_running' }, erasure: { state: 'running', step: 'objects' } },
+			})
+			expect((await m.call(reader, 'data.originals.stop')).status).toBe(404)
+			expect(await m.call(agent, 'data.originals.stop')).toMatchObject({ status: 200, body: { state: 'failed', errorCode: 'stopped' } })
+			expect(m.audits.map(({ action }) => action)).toContain('data.originals.stop')
+		})
+
+		test('an approved request starts the erasure it showed, under its own operation', async () => {
+			const m = await approvals()
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			m.f.outside.outside.set('rehearsal', { ...m.f.outside.heldOutside('application') })
+			const { id } = await m.ask(await m.digest())
+			const { description } = await m.read(id)
+			expect(description.summary.map(({ text }) => text).join('')).toBe(
+				`Delete for good what the move of ${APP}@${ENV} left outside the data jurisdiction`,
+			)
+			expect(description.facts.map(({ label }) => label)).toEqual(['Object application', 'Object rehearsal', 'Bucket', 'Kept', 'Plan'])
+			expect(description.warnings?.map(({ text }) => text)).toEqual([
+				'nothing in Fabrika brings back what this deletes, and no later step undoes the move',
+				expect.stringContaining('the move did not copy rehearsal'),
+				expect.stringMatching(/^1 files of the old bucket are not in the new one.*\(b\.txt\)$/),
+			])
+			expect(description.facts[0]?.value).toMatchObject({ text: expect.stringContaining('9 rows in 3 tables (t1 3, t2 3, t3 3)') })
+			expect(m.deletions()).toEqual([])
+			// A backup of the next day changes nothing of what was shown.
+			await m.backup()
+			const decided = await m.approve(id)
+			expect(decided.state).toBe('executed')
+			const erasure = await m.f.b.repositories.originalErasures.latest(APP, ENV)
+			expect(erasure).toMatchObject({ id: decided.operationId, state: 'running', actor: 'user:p-person' })
+			expect(m.audits.map(({ action }) => action)).toContain('data.originals.erase')
+			expect(await m.advance(erasure?.id ?? '')).toBe('succeeded')
+			expect(m.f.outside.heldOutside('rehearsal').tables).toEqual([])
+		})
+
+		// A case each: a moved environment takes a database of its own.
+		for (
+			const protection of [
+				{ name: 'protected, `data: person`', on: true, policy: STRICT_POLICY },
+				{ name: 'protected, `data: off`', on: true, policy: { ...STRICT_POLICY, data: 'off' as const } },
+				{ name: 'protected, `data: refuse`', on: true, policy: { ...STRICT_POLICY, data: 'refuse' as const } },
+				{ name: 'not protected', on: false, policy: STRICT_POLICY },
+			]
+		) {
+			test(`a person in the console gets a request too, and only a passkey starts the erasure: ${protection.name}`, async () => {
+				const m = await approvals()
+				await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, protection.on, Date.now, storedPolicy(protection.policy))
+				const nothing = async () => {
+					expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+					expect(m.deletions()).toEqual([])
+				}
+				const digest = await m.digest()
+				if (protection.policy.data === 'refuse') {
+					expect(await m.call(m.people.agent, 'data.originals.erase', { digest })).toMatchObject({
+						status: 403,
+						body: { error: expect.stringContaining('first sets `data` to `person`') },
+					})
+				}
+				const id = await m.askInConsole(digest)
+				await nothing()
+				expect(await m.read(id)).toMatchObject({ state: 'pending', stepUp: 'webauthn', requester: { credential: 'console', personId: 'p-person' } })
+				await expect(m.approve(id, m.people.person, false)).rejects.toThrow('takes a passkey')
+				m.iam.people.clear()
+				await expect(m.approve(id)).rejects.toThrow('no passkey')
+				await nothing()
+				expect((await m.read(id)).state).toBe('pending')
+				// One administrator is enough under the defaults: the person who asked, with their passkey.
+				m.iam.people.add('p-person')
+				const decided = await m.approve(id)
+				expect(decided.state).toBe('executed')
+				expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toMatchObject({ id: decided.operationId, actor: 'user:p-person' })
+			})
+		}
+
+		for (const way of ['second person', 'setting'] as const) {
+			test(`where the requester may not approve, one administrator alone erases nothing, until the way out: ${way}`, async () => {
+				const settings = { ...STRICT_SETTINGS, requesterMayApprove: { ...STRICT_SETTINGS.requesterMayApprove, data: false } }
+				const protect = async (m: Awaited<ReturnType<typeof approvals>>, held: typeof STRICT_SETTINGS) =>
+					await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY), storedSettings(held))
+				const m = await approvals()
+				await protect(m, settings)
+				const id = await m.askInConsole(await m.digest())
+				await expect(m.approve(id)).rejects.toThrow('another person with access.approve decides it')
+				expect(m.iam.bindings).toEqual([])
+				expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+				// The settings are read at the decision, so the waiting request need not be asked for again.
+				if (way === 'setting') await protect(m, STRICT_SETTINGS)
+				expect((await m.approve(id, way === 'setting' ? m.people.person : m.people.second)).state).toBe('executed')
+			})
+		}
+
+		test('a request whose plan changed before its approval starts nothing', async () => {
+			const m = await approvals()
+			const { id } = await m.ask(await m.digest())
+			m.f.files.held.get(OUTSIDE)?.add('late.txt')
+			expect((await m.approve(id)).state).toBe('failed')
+			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+			expect(m.deletions()).toEqual([])
+		})
+
+		test('the page names the fullest tables, and no name of the application can pass for its words or reorder them', async () => {
+			const m = await approvals()
+			const held = m.f.outside.heldOutside('application')
+			const odd = `a\u202e, nothing 0)`
+			m.f.outside.outside.set('rehearsal', {
+				...held,
+				tables: [...Array.from({ length: 60 }, (_, index) => ({ name: `small${index}`, rows: 1 })), { name: odd, rows: 7 }],
+			})
+			const { id } = await m.ask(await m.digest())
+			const text = (await m.read(id)).description.facts[1]?.value.text
+			expect(text).toContain('67 rows in 61 tables ("a\\u{202e}, nothing 0)" 7, small0 1')
+			expect(text).toContain('11 more, which the dry run names')
+			// A size SQLite changed alone is no other plan.
+			m.f.outside.outside.set('application', { ...held, sizeBytes: held.sizeBytes + 4096 })
+			expect((await m.approve(id)).state).toBe('executed')
+		})
+
+		test('no request is made whose page would show another plan than its digest, or none', async () => {
+			const m = await approvals()
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			const digest = await m.digest()
+			// The file is back while the page is read, and gone again later: another plan, then the one the digest names.
+			m.f.files.held.get(INSIDE)?.add('b.txt')
+			await expect(m.ask(digest)).rejects.toThrow('not what that digest names')
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			const { id } = await m.ask(digest)
+			expect((await m.read(id)).description.facts.at(-1)).toMatchObject({ label: 'Plan', value: { text: digest } })
+			m.f.state.fault = () => 'down'
+			await expect(m.ask(digest)).rejects.toThrow('gave no usable answer')
+			expect((await m.approve(id)).state).toBe('failed')
+			m.f.state.fault = () => undefined
+			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+			expect(m.deletions()).toEqual([])
+		})
+
+		sweep('Control dying before or after any step of an erasure: the next pass ends it, and nothing that serves changes', async () => {
+			const whole = await moved()
+			const wholeId = await whole.begin()
+			whole.f.state.timeline.length = 0
+			await whole.advance(wholeId)
+			const lines = [...whole.f.state.timeline]
+			expect(lines.length).toBeGreaterThan(8)
+			for (const when of ['before', 'lose'] as const) {
+				for (let at = 0; at < lines.length; at++) {
+					const m = await moved()
+					const kept = m.kept()
+					const erasure = await m.begin()
+					let count = 0
+					m.f.state.before = (line) => {
+						const now = count++
+						// A lost answer: the call took effect, and Control died before it heard so.
+						if (now === (when === 'lose' ? at + 1 : at)) throw new Crash(line)
+					}
+					await m.advance(erasure).catch((error: unknown) => {
+						if (!(error instanceof Crash)) throw error
+					})
+					m.f.state.before = () => {}
+					// A files call that throws reads as unavailable, so the pass may have gone on or waited.
+					if ((await m.row(erasure)).state === 'running') await m.advance(erasure)
+					expect({ when, line: lines[at], state: (await m.row(erasure)).state }).toEqual({ when, line: lines[at], state: 'succeeded' })
+					expect(m.f.files.held.has(OUTSIDE)).toBe(false)
+					expect(m.kept()).toBe(kept)
+				}
+			}
+		}, 120_000)
 	})
+}
+
+/** The provider double of a release before the erasure. */
+function withoutErasure(files: Buckets): ProviderFilesRelocation {
+	return {
+		locationHint: files.locationHint,
+		jurisdiction: files.jurisdiction,
+		refusal: () => files.refusal(),
+		bucketName: (target, location) => files.bucketName(target, location),
+		location: (bucket) => files.location(bucket),
+		create: (bucket) => files.create(bucket),
+		list: (bucket, after) => files.list(bucket, after),
+		copy: (source, target, name) => files.copy(source, target, name),
+		head: (bucket, name) => files.head(bucket, name),
+		copyStep: (source, target, name, state) => files.copyStep(source, target, name, state),
+		digest: (bucket, name) => files.digest(bucket, name),
+		seal: (bucket, object, generation) => files.seal(bucket, object, generation),
+		bound: () => files.bound(),
+	}
 }

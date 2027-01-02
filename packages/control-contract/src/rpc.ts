@@ -31,6 +31,7 @@ import type {
 	RevokeBuilderPairingRequest,
 	RevokeKeyResult,
 } from './builder-pairing.js'
+import type { DataOriginalsDto, DataOriginalsErasureDto, EraseDataOriginalsInput } from './data-originals.js'
 import type {
 	CompleteGitHubAccountLinkInput,
 	GitHubAccountLinkDto,
@@ -465,6 +466,16 @@ export interface ControlRpcContract {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataBackupDto>>
 			schedule: RpcProcedure<AppEnvironmentInput, DataBackupScheduleDto>
 			setSchedule: RpcProcedure<SetDataBackupScheduleInput, DataBackupScheduleDto>
+		}
+		/**
+		 * What a move left outside the data jurisdiction (ADR-0113 §5): the dry run and the newest erasure under `data.read`;
+		 * its erasure for good, and a stop before the next step, under `data.manage`.
+		 */
+		originals: {
+			plan: RpcProcedure<AppEnvironmentInput, DataOriginalsDto>
+			/** Never applies: every caller gets `approval_requested`, a person in the console too. */
+			erase: RpcProcedure<EraseDataOriginalsInput, never>
+			stop: RpcProcedure<AppEnvironmentInput, DataOriginalsErasureDto>
 		}
 	}
 }

@@ -130,4 +130,4 @@ a commit message suffices.
 | [0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)                             | An open page learns of a change over a live connection (proposed)                                                        |
 | [0106](0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)                                   | A change is told only to whoever reads all of it: triggers from the table policies write topics (proposed)               |
 | [0109](0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)                                 | An application's declared procedures are MCP tools the proxy serves; who decides what reaches a model                    |
-| [0113](0113-an-installation-holds-every-application-to-its-data-jurisdiction.md)                   | An installation holds every application to its data jurisdiction: storage inside it, or a written exception (proposed)   |
+| [0113](0113-an-installation-holds-every-application-to-its-data-jurisdiction.md)                   | An installation holds every application to its data jurisdiction: storage inside it, or a written exception              |

@@ -305,11 +305,13 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   shortest deadline, `requesterMayApprove` only where every one allows it, and a passkey on deciding (`stepUp`) where
   any asks for one. Deciding needs `access.approve` at every protected environment (at the application when none is),
   and the page names them all. An `apps.update` patch acts on the same coordinates.
-- **Only a non-person asks.** `approvals.requests.create` takes a bearer (an agent's OAuth token or a key); a person in
-  the console gets 409 and makes the change directly. The requester must hold the kind's action where its procedure
+- **Only a non-person asks, with one exception.** `approvals.requests.create` takes a bearer (an agent's OAuth token or a key); a person in
+  the console gets 409 and makes the change directly. One kind is asked for by everybody, a person in the console too,
+  because nobody makes it directly: the erasure of what a move left outside (`data.originals.erase`, ADR-0113 §5), which
+  always takes a passkey. The requester must hold the kind's action where its procedure
   takes it (at the application for secrets, variables and registry writes), or `access.request` where the kind is
   one the requester cannot execute itself (only `admin` holds it, and no command-line preset carries it). The
-  environment's mode for the kind's category is checked when the request is created: `refuse` answers 403.
+  environment's mode for the kind's category is checked when the request is created: `refuse` answers 403, but not to a person in the console.
 - **Inert and exact.** The row holds the kind, the canonical input and its SHA-256, the coordinates, the requester
   (principal, credential, OAuth client and grant id from the verified token), the before-state the action depends on
   with its digest, and an absolute deadline `requestTtlHours` after creation. Nothing reads a pending row as authority.

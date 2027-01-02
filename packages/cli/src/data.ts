@@ -20,7 +20,11 @@ import {
 	type DataBackupScheduleDto,
 	type DataImportUploadDto,
 	type DataOperationDto,
+	type DataOriginalsDto,
+	type DataOriginalsErasureDto,
+	eraseDataOriginalsInputSchema,
 	IMPORT_FILES_KEYS_MAX_BYTES,
+	ORIGINALS_DIGEST_PATTERN,
 	startDataOperationInputSchema,
 } from '@fabrika/control-contract'
 import { stat } from 'node:fs/promises'
@@ -41,6 +45,7 @@ Usage:
   fabrika env restore <app> <env> --backup=<id> [--wait] [--json]
   fabrika env relocate-files <app> <env> [--wait] [--json]
   fabrika env move-into-jurisdiction <app> <env> [--wait] [--json]
+  fabrika env erase-originals <app> <env> [--confirm=<digest> | --stop] [--wait] [--json]
   fabrika env import <app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
@@ -110,9 +115,25 @@ one when the move fails, and a later move needs it deleted first. It starts a da
 (ADR-0113): its files are copied into a new bucket there and verified, and a dump of its database is loaded into a new
 object there, which then serves. The environment is read-only from the freeze through the copy, then closed until the
 new object serves. A move that fails before that opens the environment where it was. The old database and bucket are
-kept outside, serving nothing, until a person deletes them. It starts only while exceptions in
+kept outside, serving nothing, until \`erase-originals\` deletes them. It starts only while exceptions in
 \`data-jurisdiction.json\` let both lie outside, since a way back needs them. It starts a data operation and prints it;
 \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
+
+\`erase-originals\` deletes for good what \`move-into-jurisdiction\` left outside: the rows of the old objects, and the old
+files bucket with every file in it. Nothing in Fabrika brings them back. Alone it is a dry run that changes nothing: it
+prints each object with its rows, the bucket with its files, what stays and serves, and the plan's digest, or why nothing
+can be erased now; then the newest erasure. Control answers a plan only while the environment is open and serves from the
+moved copy, a backup of that copy succeeded since the move, and the old object still holds the rows the move recorded.
+\`--confirm=<digest>\` asks for the erasure of exactly that plan. A person decides it in the console, always with a
+passkey, on every environment, protected or not, and a plan that changed meanwhile deletes nothing. Control then deletes in passes and
+checks all of it again before each; an interrupted one goes on by itself, and one whose check fails waits and says why.
+An old copy that changed, or a file the new bucket lost since the plan, ends it: read the plan and ask again.
+\`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
+needs \`data.read\`, the other two \`data.manage\`. It prints one row per fact:
+object <name> <rows> <tables> <other entries> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·
+bucket <name> <location> <files> <bytes> <files the new bucket lacks> · missing <one such file> · kept <object> <bucket> <jurisdiction> ·
+backup <id> <created at> <rows> · digest <digest> · refused <code> ·
+erasure <id> <state> <step> <files deleted> <error code> <waiting code> <created at> <finished at>.
 
 \`import\` replaces the environment's data with the rows of a SQLite file, such as the database a local run of the
 application left on disk (ADR-0099). The file is dumped in one read transaction, so it may be open meanwhile; the dump
@@ -169,6 +190,10 @@ interface EnvArgs {
 	readonly backup: string | undefined
 	/** The environment an import copies its stored files from. */
 	readonly filesFrom: string | undefined
+	/** The digest of the plan an erasure deletes; `''` when `--confirm` closes the arguments. */
+	readonly confirm: string | undefined
+	/** End the running erasure. */
+	readonly stop: boolean
 }
 
 const COMMAND_FORMS: Readonly<Record<string, string>> = {
@@ -181,6 +206,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	restore: '<app> <env> --at=<time> | --backup=<id> [--wait] [--json]',
 	'relocate-files': '<app> <env> [--wait] [--json]',
 	'move-into-jurisdiction': '<app> <env> [--wait] [--json]',
+	'erase-originals': '<app> <env> [--confirm=<digest> | --stop] [--wait] [--json]',
 	import: '<app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]',
 }
 
@@ -193,6 +219,8 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 	let at: string | undefined
 	let backup: string | undefined
 	let filesFrom: string | undefined
+	let confirm: string | undefined
+	let stop = false
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index] ?? ''
 		if (arg === '--json') json = true
@@ -205,10 +233,13 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 		else if (arg === '--backup') backup = argv[++index] ?? ''
 		else if (arg.startsWith('--files-from=')) filesFrom = arg.slice('--files-from='.length)
 		else if (arg === '--files-from') filesFrom = argv[++index] ?? ''
+		else if (arg.startsWith('--confirm=')) confirm = arg.slice('--confirm='.length)
+		else if (arg === '--confirm') confirm = argv[++index] ?? ''
+		else if (arg === '--stop') stop = true
 		else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`)
 		else positional.push(arg)
 	}
-	return { positional, json, content, wait, url, at, backup, filesFrom }
+	return { positional, json, content, wait, url, at, backup, filesFrom, confirm, stop }
 }
 
 /** The positional words of `command`, exactly `count` of them. */
@@ -610,6 +641,138 @@ const runRelocation = (command: string, kind: 'relocate' | 'move') => async (arg
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
 }
 
+const erasureSchema: z.ZodType<DataOriginalsErasureDto, z.ZodTypeDef, unknown> = z.object({
+	id: z.string().uuid(),
+	moveId: z.string().uuid(),
+	digest: z.string().regex(ORIGINALS_DIGEST_PATTERN),
+	state: z.enum(['running', 'succeeded', 'failed']),
+	step: z.enum(['objects', 'bucket']),
+	errorCode: z.string().regex(ERROR_CODE).nullable(),
+	waitingCode: z.string().regex(ERROR_CODE).nullable(),
+	filesDeleted: z.number().int().nonnegative(),
+	actor: z.string(),
+	createdAt: z.number().int().nonnegative(),
+	updatedAt: z.number().int().nonnegative(),
+	finishedAt: z.number().int().nonnegative().nullable(),
+})
+
+const originalsSchema: z.ZodType<DataOriginalsDto, z.ZodTypeDef, unknown> = z.object({
+	appId: z.string(),
+	env: z.string(),
+	plan: z.object({
+		digest: z.string().regex(ORIGINALS_DIGEST_PATTERN),
+		moveId: z.string().uuid(),
+		jurisdiction: z.string(),
+		objects: z.array(z.object({
+			name: z.string(),
+			copied: z.boolean(),
+			empty: z.boolean(),
+			sizeBytes: z.number().int().nonnegative(),
+			rows: z.number().int().nonnegative(),
+			tables: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })),
+			entries: z.number().int().nonnegative(),
+		})),
+		bucket: z.object({
+			name: z.string(),
+			location: z.string(),
+			files: z.number().int().nonnegative(),
+			bytes: z.number().int().nonnegative(),
+			missing: z.number().int().nonnegative(),
+			missingKeys: z.array(z.string()),
+		}).nullable(),
+		serving: z.object({
+			object: z.string(),
+			bucket: z.string(),
+			backupId: z.string().uuid(),
+			backupAt: z.number().int().nonnegative(),
+			rows: z.number().int().nonnegative().nullable(),
+		}),
+	}).nullable(),
+	refusal: z.object({ code: z.string().regex(ERROR_CODE), message: z.string() }).nullable(),
+	erasure: erasureSchema.nullable(),
+})
+
+const erasureLine = (erasure: DataOriginalsErasureDto): string =>
+	[
+		'erasure',
+		erasure.id,
+		erasure.state,
+		erasure.step,
+		String(erasure.filesDeleted),
+		erasure.errorCode ?? '-',
+		erasure.waitingCode ?? '-',
+		isoSeconds(erasure.createdAt),
+		erasure.finishedAt === null ? '-' : isoSeconds(erasure.finishedAt),
+	].join('\t')
+
+/** A name the application chose, on one field of one line. */
+const field = (text: string): string => text.replace(/[\p{C}\u2028\u2029]+/gu, ' ')
+
+const originalsLines = ({ plan, refusal, erasure }: DataOriginalsDto): string =>
+	[
+		...(plan === null ? [] : [
+			...plan.objects.flatMap(({ name, rows, tables, entries, sizeBytes, copied, empty }) => [
+				`object\t${name}\t${rows}\t${tables.length}\t${entries}\t${sizeBytes}\t${empty ? 'empty' : copied ? 'copied' : 'not-copied'}`,
+				...tables.map((table) => `table\t${name}\t${field(table.name)}\t${table.rows}`),
+			]),
+			...(plan.bucket === null
+				? []
+				: [
+					`bucket\t${plan.bucket.name}\t${plan.bucket.location}\t${plan.bucket.files}\t${plan.bucket.bytes}\t${plan.bucket.missing}`,
+					...plan.bucket.missingKeys.map((key) => `missing\t${field(key)}`),
+				]),
+			`kept\t${plan.serving.object}\t${plan.serving.bucket}\t${plan.jurisdiction}`,
+			`backup\t${plan.serving.backupId}\t${isoSeconds(plan.serving.backupAt)}\t${plan.serving.rows ?? '-'}`,
+			`digest\t${plan.digest}`,
+		]),
+		...(refusal === null ? [] : [`refused\t${refusal.code}`]),
+		...(erasure === null ? [] : [erasureLine(erasure)]),
+	].join('\n')
+
+const emitErasure = (args: EnvArgs, erasure: DataOriginalsErasureDto, target: Target): void => {
+	if (erasure.state === 'running') note(`follow it: fabrika env erase-originals ${target.appId} ${target.env}`)
+	emit(args, erasure, () => erasureLine(erasure))
+}
+
+const parseErasure = (value: unknown): DataOriginalsErasureDto => {
+	const parsed = erasureSchema.safeParse(value)
+	if (!parsed.success) throw new Error('Control returned an unreadable erasure')
+	return parsed.data
+}
+
+const runEraseOriginals = async (args: EnvArgs, env: Environment): Promise<void> => {
+	const [appId = '', environment = ''] = words('erase-originals', args, 2)
+	const target = { appId, env: environment }
+	if (args.stop && args.confirm !== undefined) throw new Error('--stop and --confirm exclude each other')
+	if (args.wait && args.confirm === undefined) throw new Error('--wait applies to a write only')
+	if (args.stop) {
+		emitErasure(args, parseErasure(await controlClient(args, env).data.originals.stop(target)), target)
+		return
+	}
+	if (args.confirm !== undefined) {
+		const input = eraseDataOriginalsInputSchema.safeParse({ ...target, digest: args.confirm })
+		if (!input.success) throw new Error("--confirm takes the plan's digest as the dry run prints it")
+		const client = controlClient(args, env)
+		await directWrite(client, args, () => client.data.originals.erase(input.data))
+		// Only `--wait` gets here, once a person approved it: Control then deletes in passes of its own.
+		note(`follow it: fabrika env erase-originals ${appId} ${environment}`)
+		return
+	}
+	const parsed = originalsSchema.safeParse(await controlClient(args, env).data.originals.plan(target))
+	if (!parsed.success || !ofTarget(parsed.data, target)) throw new Error('Control returned an unreadable plan of an erasure')
+	const { plan, refusal } = parsed.data
+	if (refusal !== null) note(refusal.message)
+	if (plan !== null) {
+		const uncopied = plan.objects.filter(({ copied, empty }) => !copied && !empty).map(({ name }) => name)
+		if (uncopied.length > 0) note(`the move did not copy ${uncopied.join(', ')}: Fabrika knows of no other copy of its rows`)
+		if (plan.bucket !== null && plan.bucket.missing > 0) {
+			note(`${plan.bucket.missing} files of the old bucket are not in the new one: this would delete their last copy`)
+		}
+		note(`nothing was deleted; to delete this for good: fabrika env erase-originals ${appId} ${environment} --confirm=${plan.digest}`)
+	}
+	emit(args, parsed.data, () => originalsLines(parsed.data))
+}
+
 /** A link a dump is uploaded to: https, or http to a loopback host (a local stack). */
 const uploadUrl = z.string().refine((raw) => {
 	try {
@@ -726,6 +889,8 @@ const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Prom
 			return runRelocation(command, 'relocate')
 		case 'move-into-jurisdiction':
 			return runRelocation(command, 'move')
+		case 'erase-originals':
+			return runEraseOriginals
 		case 'import':
 			return runImport
 		default:
@@ -754,6 +919,9 @@ export const runEnvCli = async (command: string | undefined, argv: readonly stri
 		if (args.at !== undefined && command !== 'restore') throw new Error('--at applies to `env restore` only')
 		if (args.backup !== undefined && command !== 'restore') throw new Error('--backup applies to `env restore` only')
 		if (args.filesFrom !== undefined && command !== 'import') throw new Error('--files-from applies to `env import` only')
+		if ((args.confirm !== undefined || args.stop) && command !== 'erase-originals') {
+			throw new Error('--confirm and --stop apply to `env erase-originals` only')
+		}
 		if (args.wait && (command === 'inspect' || command === 'operations')) throw new Error('--wait applies to a write only')
 		await run(args, env)
 	} catch (error) {

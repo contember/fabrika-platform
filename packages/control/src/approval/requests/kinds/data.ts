@@ -393,7 +393,7 @@ function backupFacts(before: OperationBefore | null): ApprovalRequestDescription
 	]
 }
 
-function dataContext(c: RequestExecutionContext, execution: RequestExecution): DataUseCaseContext {
+export function dataContext(c: RequestExecutionContext, execution: RequestExecution): DataUseCaseContext {
 	return {
 		repositories: c.repositories,
 		auth: c.auth,

@@ -30,8 +30,8 @@ export interface WorkerSecretsOptions {
 	 * asked for, so a caller that finds a bucket by name asks each. Absent on an installation that never stated one.
 	 */
 	readonly bucketJurisdictions?: readonly DataJurisdiction[]
-	/** The jurisdiction the caller already knows its bucket lies in: nothing is looked up. */
-	readonly bucketJurisdiction?: DataJurisdiction
+	/** The jurisdiction the caller already knows its bucket lies in, `null` for outside every one: nothing is looked up. */
+	readonly bucketJurisdiction?: DataJurisdiction | null
 }
 
 /** The binding the platform's proxy Worker reaches its application Worker through (`createCloudflareProxyWorker`). */

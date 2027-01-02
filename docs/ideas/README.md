@@ -27,3 +27,5 @@ decided work or status.
   namespace, Tigris over S3, and Managed Postgres, which refuses the `CREATEROLE` application roles need.
 - [A dev environment for MCP authoring](mcp-dev-containers.md) — a `dev` environment that takes each workspace
   commit in about two seconds through an in-container launcher that pulls from Control; measured on Zerops.
+- [The platform's own stores into the data jurisdiction](platform-stores-into-the-jurisdiction.md): one plane at a time,
+  buckets while everything runs, the database behind a stop of writes of a few minutes; the way back, and what happens when nothing is done.

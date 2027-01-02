@@ -883,6 +883,8 @@ export interface ProviderFilesObject {
 	readonly etag: string
 	/** Uploaded in parts: its etag is not a digest of its bytes, so only reading them proves a copy equal. */
 	readonly multipart: boolean
+	/** When it was last written, in Unix milliseconds; a listing states it where the store does. */
+	readonly modifiedAt?: number
 }
 
 /** One object's metadata, which a copy must carry over exactly. */
@@ -968,6 +970,18 @@ export interface ProviderFilesRelocation {
 	}): 'framework_without_jurisdiction' | 'no_way_back' | null
 	/** The bucket the environment's application binds as its files bucket now; null when it binds none. */
 	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
+	/**
+	 * One step of deleting for good `bucket`, which a move into the jurisdiction left outside it: exactly the objects
+	 * `keys`, or without any, some unfinished uploads, and once none is left the empty bucket (`gone`). It reaches only
+	 * buckets outside every jurisdiction, and throws `ProviderFilesRefusedError` for one that is not the environment's own,
+	 * that its application binds, or that still holds an object when it should be empty.
+	 */
+	eraseOutside?(
+		target: { readonly appId: string; readonly env: string },
+		bucket: string,
+		keys: readonly string[],
+		signal: AbortSignal,
+	): Promise<{ readonly gone: boolean }>
 }
 
 /**

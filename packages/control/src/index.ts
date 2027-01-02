@@ -9,6 +9,7 @@ import { createSourceConnections } from './github/connections/port'
 import { dispatchMail } from './mail-relay/dispatch'
 import { decodeMailDispatchMessage, type MailDispatchMessage } from './mail-relay/queue'
 import { workerMcpRoute } from './mcp/worker'
+import { runOriginalErasures } from './original-erasure'
 import { cloudflareControlProvider, controlEnv, type WorkerBindings } from './platform-cf'
 import { reconcileProviderRuns } from './provider-reconcile'
 import { type ControlJobMessage, operationDeploys } from './run-lifecycle'
@@ -162,6 +163,16 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 						...(provider.dumpUploads === undefined ? {} : { dumpUploads: provider.dumpUploads }),
 						...(provider.databaseExports === undefined ? {} : { databaseExports: provider.databaseExports }),
 						...(operations === undefined ? {} : { ingest: (request: Request) => operations.fetch(request) }),
+					})
+				},
+				erasures: async () => {
+					const files = cloudflareControlProvider(this.env, env).filesRelocation
+					await runOriginalErasures({
+						repositories: env.REPOSITORIES,
+						lock: locks(env),
+						ops: opsTransport,
+						...(files === undefined ? {} : { files }),
+						clock: Date.now,
 					})
 				},
 			}),

@@ -17,6 +17,7 @@ import { OpenPullRequestRepository } from './open-pull-requests'
 import { OperationsCatalogRepository } from './operations-catalog'
 import { OperationsReleaseRepository } from './operations-releases'
 import { OpsKeyRepository } from './ops-keys'
+import { OriginalErasureRepository } from './original-erasures'
 import { PlatformTransportKeyRepository } from './platform-transport-keys'
 import { RepoPollingRepository } from './polling'
 import { PullRequestAccessCheckRepository } from './pull-request-checks'
@@ -62,6 +63,7 @@ export interface ControlRepositories {
 	applicationObjects: ApplicationObjectsRepository
 	restores: RestoreRepository
 	relocations: RelocationRepository
+	originalErasures: OriginalErasureRepository
 }
 
 export interface ControlRepositoryOptions {
@@ -109,5 +111,6 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		applicationObjects: new ApplicationObjectsRepository(db, now),
 		restores: new RestoreRepository(db, now),
 		relocations: new RelocationRepository(db),
+		originalErasures: new OriginalErasureRepository(db, now),
 	}
 }

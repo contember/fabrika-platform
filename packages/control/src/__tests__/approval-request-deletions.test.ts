@@ -835,6 +835,34 @@ for (const backend of backends) {
 					expect(warnings).not.toContain('notes@stage')
 				}
 			})
+
+			test('only an erasure that succeeded ends the warning about what the move left outside', async () => {
+				const w = await world()
+				await moved(w, 'prod')
+				const warned = async () =>
+					JSON.stringify((await read(w, (await ask(w, ENV, prod)).id)).description.warnings).includes('left its original data outside')
+				await w.run(
+					`INSERT INTO app_env_original_erasures (id, app_id, env, operation_id, plan, digest, state, actor, created_at, updated_at)
+						SELECT 'erasure-1', app_id, env, operation_id, '{}', 'd', 'running', 'user:test', ?, ? FROM app_env_relocations WHERE env = 'prod'`,
+					T0,
+					T0,
+				)
+				expect(await warned()).toBe(true)
+				await w.run("UPDATE app_env_original_erasures SET state = 'failed', error_code = 'stopped' WHERE id = 'erasure-1'")
+				expect(await warned()).toBe(true)
+				await w.run("UPDATE app_env_original_erasures SET state = 'succeeded', error_code = NULL WHERE id = 'erasure-1'")
+				expect(await warned()).toBe(false)
+				// An erasure of an earlier move says nothing of what the newest one left.
+				await w.run(
+					`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at, finished_at)
+						VALUES ('op-earlier', 'notes', 'prod', 'relocate', 'seal', 'open', 1, 'succeeded', 'user:test', ?, ?, ?)`,
+					T0,
+					T0,
+					T0,
+				)
+				await w.run("UPDATE app_env_original_erasures SET operation_id = 'op-earlier' WHERE id = 'erasure-1'")
+				expect(await warned()).toBe(true)
+			})
 		})
 	})
 }

@@ -28,7 +28,7 @@ export const OPS_METHOD = 'POST'
 export const OPS_CONTENT_TYPE = 'application/json'
 
 /** The operations the object serves, each at `opsPath(operation)`. */
-export const OPS_OPERATIONS = ['inspect', 'state', 'migrate', 'export', 'import', 'restore', 'timers'] as const
+export const OPS_OPERATIONS = ['inspect', 'state', 'migrate', 'export', 'import', 'restore', 'timers', 'erase'] as const
 
 export type OpsOperation = (typeof OPS_OPERATIONS)[number]
 
@@ -1474,6 +1474,79 @@ export function parseOpsTimersView(body: unknown): OpsTimersView | null {
 	return typeof tracking !== 'boolean' || timers === null || omitted === null ? null : { tracking, timers, omitted }
 }
 
+/**
+ * What an object outside the environment's data jurisdiction still holds (ADR-0113 §5): every table with its full row
+ * count, the migration ledger, and the number of its KV entries. An object without a table and an entry is empty.
+ */
+export interface OpsEraseContents {
+	readonly sizeBytes: number
+	readonly tables: readonly OpsTableCount[]
+	readonly migrations: readonly OpsMigration[]
+	readonly entries: number
+}
+
+/**
+ * `POST /__fabrika/ops/erase`: reads (`look`) or empties for good (`erase`) the object `object` outside the data
+ * jurisdiction. The Worker sends it only to the namespace without a jurisdiction, and the object serves it only while
+ * its own id lies outside the one the platform wrote, so it never reaches an object of ordinary traffic.
+ */
+export type OpsEraseRequest =
+	| { readonly object: string; readonly step: 'look' }
+	/** `contents` is the `opsEraseDigest` of what was approved; an object that holds anything else refuses. */
+	| { readonly object: string; readonly step: 'erase'; readonly contents: string }
+
+/** What the object holds after the step: an erased object holds nothing, and a repeated `erase` answers the same. */
+export interface OpsEraseAck {
+	readonly step: 'look' | 'erase'
+	readonly contents: OpsEraseContents
+}
+
+export function opsEraseEmpty(contents: OpsEraseContents): boolean {
+	return contents.tables.length === 0 && contents.entries === 0
+}
+
+/** The SHA-256 of what the object holds, its size aside: what a person approved and what the object compares. */
+export function opsEraseDigest(contents: OpsEraseContents): string {
+	return sha256Hex(JSON.stringify({
+		tables: contents.tables.map(({ name, rows }) => [name, rows]),
+		migrations: contents.migrations.map(({ bundle, name, checksum }) => [bundle, name, checksum]),
+		entries: contents.entries,
+	}))
+}
+
+export function parseOpsEraseRequest(body: unknown): OpsEraseRequest | null {
+	const object = parseApplicationObjectName(prop(body, 'object'))
+	if (object === null) return null
+	if (exactKeys(body, ['object', 'step']) && prop(body, 'step') === 'look') return { object, step: 'look' }
+	const contents = readMatch(prop(body, 'contents'), SHA256_HEX)
+	return exactKeys(body, ['object', 'step', 'contents']) && prop(body, 'step') === 'erase' && contents !== null
+		? { object, step: 'erase', contents }
+		: null
+}
+
+export function parseOpsEraseAck(body: unknown): OpsEraseAck | null {
+	const step = readEnum(prop(body, 'step'), ERASE_STEPS)
+	const contents = parseOpsEraseContents(prop(body, 'contents'))
+	return exactKeys(body, ['step', 'contents']) && step !== null && contents !== null ? { step, contents } : null
+}
+
+export function parseOpsEraseContents(value: unknown): OpsEraseContents | null {
+	if (!exactKeys(value, ['sizeBytes', 'tables', 'migrations', 'entries'])) return null
+	const sizeBytes = readCount(prop(value, 'sizeBytes'))
+	const tables = readList(prop(value, 'tables'), readErasedTable)
+	const migrations = readList(prop(value, 'migrations'), readMigration)
+	const entries = readCount(prop(value, 'entries'))
+	return sizeBytes === null || tables === null || migrations === null || entries === null ? null : { sizeBytes, tables, migrations, entries }
+}
+
+/** Any table name SQLite allows: a table the other views leave out must still be counted before it is erased. */
+function readErasedTable(value: unknown): OpsTableCount | null {
+	if (!exactKeys(value, ['name', 'rows'])) return null
+	const name = prop(value, 'name')
+	const rows = readCount(prop(value, 'rows'))
+	return typeof name !== 'string' || name === '' || name.length > ERASED_TABLE_NAME_MAX || rows === null ? null : { name, rows }
+}
+
 /** The status of a data operation's refusal. It is answered only after authentication. */
 export const OPS_DATA_REFUSED_STATUS = 422
 
@@ -1499,6 +1572,8 @@ export const OPS_DATA_REFUSALS = [
 	'wrong_target',
 	// An import step that names an approved digest found a manifest with another one (ADR-0099).
 	'digest_mismatch',
+	// The object outside holds something else than the erasure a person approved (ADR-0113).
+	'contents_changed',
 ] as const
 
 export type OpsDataRefusalReason = (typeof OPS_DATA_REFUSALS)[number]
@@ -1564,6 +1639,8 @@ const MANIFEST_KEYS = [
 const EXPORT_SCOPE_KEYS = ['object', 'generation', 'consistent', 'dump']
 const IMPORT_SCOPE_KEYS = ['object', 'generation', 'source']
 const SCHEMA_TYPES = ['table', 'index', 'trigger', 'view'] as const
+const ERASE_STEPS = ['look', 'erase'] as const
+const ERASED_TABLE_NAME_MAX = 1024
 const SENTINEL_STATES = ['present', 'absent'] as const
 const TIMER_KINDS = ['timeout', 'interval', 'waitUntil'] as const
 

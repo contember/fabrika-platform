@@ -93,6 +93,8 @@ export interface MaintenanceOptions {
 	devIdle?: () => Promise<DevMaintenanceSummary>
 	/** A composition root whose provider serves the ops channel injects the data operations' pass (`runBackupSchedule`). */
 	backups?: () => Promise<BackupScheduleSummary>
+	/** The same composition injects the erasures' pass (`runOriginalErasures`), which logs its own outcome. */
+	erasures?: () => Promise<void>
 	/** The installation's provider: an approval request whose effect it keeps (a secret) is settled by reading it back. */
 	provider?: ControlProvider
 	/**
@@ -246,6 +248,8 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 				+ `errored=${backups.errored}`,
 		)
 	}
+	// After the backups, whose newest one an erasure requires.
+	await options.erasures?.()
 	return {
 		poll,
 		pushes,

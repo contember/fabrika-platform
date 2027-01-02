@@ -670,7 +670,7 @@ for (const backend of backends) {
 					expect((await getApprovalRequestUseCase(context(w, ADA), id)).requesterMayApprove).toBe(false)
 					const own = await status(decide(w, id, 'approve', ADA))
 					expect(own.status).toBe(403)
-					expect(own.message).toContain('asked for on your behalf')
+					expect(own.message).toContain('asked for by you or on your behalf')
 					expect((await row(w, id)).state).toBe('pending')
 					expect((await decide(w, id, 'approve', BOB)).state).toBe('executed')
 				})

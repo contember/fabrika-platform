@@ -7,7 +7,7 @@ import { ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrik
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createCloudflareControlProvider } from '../control'
-import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, CROSSING_STEP_PARTS, R2_MAX_COPY_BYTES } from '../files-relocation'
+import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, CROSSING_STEP_PARTS, parseListing, R2_MAX_COPY_BYTES } from '../files-relocation'
 import { OBJECT_JURISDICTION_SINCE } from '../jurisdiction-gate'
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef'
@@ -310,8 +310,8 @@ describe('list', () => {
 		expect(page).toEqual({
 			truncated: true,
 			objects: [
-				{ key: '__fabrika/ops/application.json', size: 52, etag: '0cc175b9c0f1b6a831c399e269772661', multipart: false },
-				{ key: 'attachments/a&b/c', size: 10_485_760, etag: '9b2cf535f27731c974343645a3985328-2', multipart: true },
+				{ key: '__fabrika/ops/application.json', size: 52, etag: '0cc175b9c0f1b6a831c399e269772661', multipart: false, modifiedAt: 1_796_119_200_000 },
+				{ key: 'attachments/a&b/c', size: 10_485_760, etag: '9b2cf535f27731c974343645a3985328-2', multipart: true, modifiedAt: 1_796_119_200_000 },
 			],
 		})
 		const url = new URL(s3Sent()[0]?.url ?? '')
@@ -672,5 +672,126 @@ describe('into a data jurisdiction', () => {
 		)
 		expect(await failure(() => relocation.copy(SOURCE, MOVED, KEY, signal))).toContain('HTTP 412')
 		expect(sent.some((request) => request.method === 'PUT')).toBe(false)
+	})
+})
+
+describe('erasing what a move left outside', () => {
+	const scripts = `${API}/workers/scripts`
+	const ENVIRONMENT = { appId: 'notes', env: 'prod' }
+	const MOVED = 'prod-notes-files-eu'
+
+	/** An account with `SOURCE` outside, holding `keys` and the unfinished uploads `uploads`, while the application binds `bucket`. */
+	function left(
+		keys: readonly string[],
+		options: { readonly uploads?: readonly string[]; readonly bucket?: string | null; readonly answer?: Answer } = {},
+	) {
+		const held = { keys: [...keys], uploads: [...options.uploads ?? []], exists: true }
+		const fake = cloudflare((request) => {
+			const url = new URL(request.url)
+			const override = options.answer?.(request) ?? null
+			if (override !== null) return override
+			if (request.url === `${scripts}/prod-notes-proxy/settings`) {
+				return envelope({ bindings: [{ type: 'service', name: 'APP', service: 'prod-notes' }] })
+			}
+			if (request.url === `${scripts}/prod-notes/settings`) {
+				const bucket = options.bucket === undefined ? MOVED : options.bucket
+				return envelope({ bindings: bucket === null ? [] : [{ type: 'r2_bucket', name: 'FABRIKA_FILES', bucket_name: bucket }] })
+			}
+			if (request.url === `${API}/r2/buckets/${SOURCE}`) {
+				if (!held.exists) return envelope(null, 404)
+				if (request.method === 'GET') return envelope({ name: SOURCE, location: 'WNAM' })
+				if (held.keys.length + held.uploads.length > 0) return envelope(null, 409)
+				held.exists = false
+				return envelope({})
+			}
+			if (url.origin !== S3) return null
+			if (url.searchParams.has('uploads')) {
+				const uploads = held.uploads.map((id) => `<Upload><Key>${KEY}</Key><UploadId>${id}</UploadId></Upload>`).join('')
+				return new Response(`<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>${uploads}</ListMultipartUploadsResult>`)
+			}
+			if (request.method === 'GET') {
+				const page = held.keys.slice(0, Number(url.searchParams.get('max-keys')))
+				return listing(page.map((key) => entry(key, 1, 'a')), page.length < held.keys.length)
+			}
+			const upload = url.searchParams.get('uploadId')
+			if (upload !== null) held.uploads = held.uploads.filter((id) => id !== upload)
+			else held.keys = held.keys.filter((key) => url.pathname !== `/${SOURCE}/${key}`)
+			return new Response(null, { status: 204 })
+		})
+		const erase = async (keys: readonly string[] = [], bucket = SOURCE) => {
+			if (fake.relocation.eraseOutside === undefined) throw new Error('the provider erases no bucket')
+			return await fake.relocation.eraseOutside(ENVIRONMENT, bucket, keys, signal)
+		}
+		return { ...fake, held, erase, deletes: () => fake.sent.filter(({ method }) => method === 'DELETE') }
+	}
+
+	test('exactly the named objects go, then the unfinished uploads, then the empty bucket', async () => {
+		const keys = Array.from({ length: 12 }, (_, index) => `attachments/${index}`)
+		const f = left([...keys, 'attachments/late'], { uploads: ['up-1', 'up-2'] })
+		expect(await f.erase(keys)).toEqual({ gone: false })
+		expect(f.held).toMatchObject({ keys: ['attachments/late'], uploads: ['up-1', 'up-2'], exists: true })
+		// A repeated step finds them gone.
+		expect(await f.erase(keys)).toEqual({ gone: false })
+		expect(await f.erase()).toEqual({ gone: false })
+		expect(f.held).toMatchObject({ uploads: [], exists: true })
+		await expect(f.erase()).rejects.toMatchObject({ name: 'ProviderFilesRefusedError', status: 409 })
+		expect(f.held).toMatchObject({ keys: ['attachments/late'], exists: true })
+		expect(await f.erase(['attachments/late'])).toEqual({ gone: false })
+		expect(await f.erase()).toEqual({ gone: true })
+		expect(f.held.exists).toBe(false)
+		// The answer was lost, or a person deleted it meanwhile: gone is gone.
+		expect(await f.erase(keys)).toEqual({ gone: true })
+	})
+
+	test('only an answer that the bucket is not there reads as gone', async () => {
+		const f = left(['attachments/a'], { answer: (request) => request.url === `${API}/r2/buckets/${SOURCE}` ? envelope(null) : null })
+		expect(await failure(() => f.erase(['attachments/a']))).toContain('no result')
+		expect(await failure(() => f.relocation.location(SOURCE, signal))).toContain('no result')
+		expect(f.deletes()).toEqual([])
+	})
+
+	test('a listing says when each object was written', async () => {
+		const written = '<LastModified>2027-01-02T03:04:05.678Z</LastModified>'
+		const { objects } = parseListing(
+			`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a</Key><Size>1</Size><ETag>"e"</ETag>${written}</Contents></ListBucketResult>`,
+		)
+		expect(objects).toEqual([{ key: 'a', size: 1, etag: 'e', multipart: false, modifiedAt: Date.UTC(2027, 0, 2, 3, 4, 5, 678) }])
+	})
+
+	test('no request of it names a jurisdiction, and none follows a redirect', async () => {
+		const f = left(['attachments/a'])
+		await f.erase(['attachments/a'])
+		expect(await f.erase()).toEqual({ gone: true })
+		expect(f.sent.some((request) => request.headers.has('cf-r2-jurisdiction') || request.url.includes('.eu.r2.'))).toBe(false)
+		expect(f.sent.every(({ redirect }) => redirect === 'manual')).toBe(true)
+		expect(f.deletes().map(({ url }) => url)).toEqual([`${S3}/${SOURCE}/attachments/a`, `${API}/r2/buckets/${SOURCE}`])
+	})
+
+	test('the bucket the application binds, one inside and one of another environment are refused with nothing deleted', async () => {
+		const refusals: readonly (readonly [string, string | null])[] = [
+			[SOURCE, SOURCE],
+			[SOURCE, null],
+			[MOVED, 'prod-notes-files-weur'],
+			['stage-notes-files', MOVED],
+			['prod-notes-assets', MOVED],
+		]
+		for (const [bucket, binds] of refusals) {
+			const f = left(['attachments/a'], { bucket: binds })
+			await expect(f.erase(['attachments/a'], bucket)).rejects.toMatchObject({ name: 'ProviderFilesRefusedError', status: 403 })
+			expect({ bucket, deletes: f.deletes() }).toEqual({ bucket, deletes: [] })
+		}
+	})
+
+	test('a refusal to delete an object or the bucket is one for good; a throttle is not', async () => {
+		const answering = (status: number): Answer => (request) =>
+			request.method === 'DELETE' && request.url.startsWith(S3) ? new Response('<Error><Code>AccessDenied</Code></Error>', { status }) : null
+		await expect(left(['attachments/a'], { answer: answering(403) }).erase(['attachments/a'])).rejects.toMatchObject({
+			status: 403,
+			code: 'AccessDenied',
+		})
+		const throttled = left(['attachments/a'], { answer: answering(429) })
+		expect(await failure(() => throttled.erase(['attachments/a']))).toContain('HTTP 429')
+		const kept = left([], { answer: (request) => request.method === 'DELETE' ? envelope(null, 409) : null })
+		await expect(kept.erase()).rejects.toMatchObject({ name: 'ProviderFilesRefusedError', status: 409 })
 	})
 })

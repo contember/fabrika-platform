@@ -256,6 +256,15 @@ export class BackupRepository {
 		return await this.d1.prepare('SELECT * FROM app_env_backups WHERE operation_id = ? AND rewound = 1').bind(operationId).first<BackupRow>()
 	}
 
+	/** The newest succeeded backup of `object` started at `since` or later, unix seconds. */
+	async newestSucceededSince(appId: string, env: string, object: string, since: number): Promise<BackupRow | null> {
+		return await this.d1
+			.prepare(`SELECT * FROM app_env_backups WHERE app_id = ? AND env = ? AND object = ? AND state = 'succeeded' AND created_at >= ?
+				ORDER BY id DESC LIMIT 1`)
+			.bind(appId, env, object, since)
+			.first<BackupRow>()
+	}
+
 	/** Newest first. `id` is UUIDv7, so `before` is a sound keyset cursor. */
 	async listForEnvironment(appId: string, env: string, page: { before?: string; limit: number }): Promise<BackupRow[]> {
 		const before = page.before === undefined ? '' : ' AND id < ?'
