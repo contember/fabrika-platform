@@ -17,7 +17,7 @@ import type { IamAppContext } from '../app'
 import { logError } from '../log'
 import { stepUpBindingSchema } from '../passkeys'
 import { recordAdminAccess, rpcProcedureOf } from './access'
-import { changeAppRole, grantAppRole,listAdministeredApps, listAppPeople, listRoleHolders, revokeAppRole } from './app-people'
+import { changeAppRole, grantAppRole, listAdministeredApps, listAppPeople, listRoleHolders, revokeAppRole } from './app-people'
 import { listConnections, revokeConnection } from './connections'
 import {
 	deleteExternalAppUseCase,

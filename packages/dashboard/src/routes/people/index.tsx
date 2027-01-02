@@ -51,8 +51,8 @@ export default createPage()
 						<div>
 							<h1>People</h1>
 							<p className="hint">
-								Who uses the applications you look after, and what each person may do there. You can give a role when you hold everything it allows; a
-								change takes effect within five minutes.
+								Who uses the applications you look after, and what each person may do there. You can give a role when you hold everything it allows; a change
+								takes effect within five minutes.
 							</p>
 							{administersIam && (
 								<p className="hint">
@@ -207,9 +207,7 @@ function PeopleList(
 								</>
 							)}
 							{/* The address is said once when it is the label too. */}
-							{member.email !== null && member.email.toLowerCase() !== personName(member).toLowerCase() && (
-								<div className="muted small">{member.email}</div>
-							)}
+							{member.email !== null && member.email.toLowerCase() !== personName(member).toLowerCase() && <div className="muted small">{member.email}</div>}
 						</td>
 						<td>
 							{member.roles.map((held, index) => (
@@ -323,7 +321,9 @@ function AddPersonDialog(
 				<RolePicker roles={app.roles} value={role} onChange={setRole} idPrefix="add-person" />
 				{known !== undefined && (
 					<p className="hint">
-						{`${personName(known)} already has ${listed(known.roles.map((held) => roleName(app, held.role)))}. This role is added; to replace one, use Change role in the list.`}
+						{`${personName(known)} already has ${
+							listed(known.roles.map((held) => roleName(app, held.role)))
+						}. This role is added; to replace one, use Change role in the list.`}
 					</p>
 				)}
 				{error !== null && <p className="error-text" role="alert">{error}</p>}
@@ -378,7 +378,9 @@ function ChangeRoleDialog({ app, member, isSelf, onDone, onClose }: RoleDialogPr
 			onDone(
 				answer.pending === undefined
 					? `${person} now has ${roleName(app, to)} instead of ${roleName(app, from)}.`
-					: `Changing ${roleName(app, from)} to ${roleName(app, to)} for ${person} waits for another administrator's approval. ${roleName(app, from)} stays until then.`,
+					: `Changing ${roleName(app, from)} to ${roleName(app, to)} for ${person} waits for another administrator's approval. ${
+						roleName(app, from)
+					} stays until then.`,
 			)
 			onClose()
 		} catch (cause) {

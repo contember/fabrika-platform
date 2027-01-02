@@ -22,9 +22,7 @@ export function AccessMapView({ map, holders = null }: { map: AccessMapDto; hold
 			{map.ownsDatabase === true && <p className="notice" role="status">This application owns its database; its data reach is not read.</p>}
 			{(map.roles.length > 0 || map.memberEndpoints.length > 0) && (
 				<div className="role-list">
-					{map.roles.map((role) => (
-						<RoleAccess key={role.role} role={role} words={map.roleWords?.[role.role]} actions={actions} holders={holders} />
-					))}
+					{map.roles.map((role) => <RoleAccess key={role.role} role={role} words={map.roleWords?.[role.role]} actions={actions} holders={holders} />)}
 					{map.memberEndpoints.length > 0 && (
 						<details className="surface">
 							<summary>
