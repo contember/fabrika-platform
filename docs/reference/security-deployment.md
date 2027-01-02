@@ -311,7 +311,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   always takes a passkey. The requester must hold the kind's action where its procedure
   takes it (at the application for secrets, variables and registry writes), or `access.request` where the kind is
   one the requester cannot execute itself (only `admin` holds it, and no command-line preset carries it). The
-  environment's mode for the kind's category is checked when the request is created: `refuse` answers 403.
+  environment's mode for the kind's category is checked when the request is created: `refuse` answers 403, but not to a person in the console.
 - **Inert and exact.** The row holds the kind, the canonical input and its SHA-256, the coordinates, the requester
   (principal, credential, OAuth client and grant id from the verified token), the before-state the action depends on
   with its digest, and an absolute deadline `requestTtlHours` after creation. Nothing reads a pending row as authority.

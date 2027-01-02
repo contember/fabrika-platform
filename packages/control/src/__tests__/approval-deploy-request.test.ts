@@ -750,7 +750,7 @@ describe('requesterMayApprove: false on a parked deploy request', () => {
 			expect((await getApprovalUseCase(approvals(w), runId)).requesterMayApprove).toBe(false)
 			const own = await status(decide(w, runId, 'approve', ada()))
 			expect(own.status).toBe(403)
-			expect(own.message).toContain('asked for on your behalf')
+			expect(own.message).toContain('asked for by you or on your behalf')
 			expect(await run(w, runId)).toMatchObject({ status: 'awaiting_approval', approval_json: null })
 			expect((await decide(w, runId, 'approve', bob())).run.status).toBe('pending')
 		})

@@ -428,7 +428,7 @@ export function RequestOutcome({ request }: { request: ApprovalRequestDto }) {
 			)}
 			{(request.state === 'approved' || request.state === 'executing') && <p className="hint">It is being carried out.</p>}
 			{request.state === 'unknown' && <p className="hint">Control did not see how it ended and follows it; this page shows the outcome once known.</p>}
-			{request.state === 'stale' && <p className="hint">It was not carried out; the agent asks again.</p>}
+			{request.state === 'stale' && <p className="hint">It was not carried out; it has to be asked for again.</p>}
 			{request.error !== undefined && <p className={request.state === 'unknown' ? 'muted' : 'error-text'}>{request.error}</p>}
 			{request.result !== undefined && <pre className="request-result">{JSON.stringify(request.result, null, 2)}</pre>}
 			{isFinalApprovalRequestState(request.state) && request.operationId !== undefined && (
@@ -512,7 +512,7 @@ export function RequestDecision({ request, me, now, onDone }: {
 				</div>
 				<p className="hint">
 					{request.described ? 'Approving carries it out now, as you, with the requester recorded beside you. ' : ''}
-					Refusing changes nothing; the agent may ask again.
+					Refusing changes nothing; it may be asked for again.
 				</p>
 				<StepUpHint stepUp={request.stepUp} item="request" />
 				{check !== null

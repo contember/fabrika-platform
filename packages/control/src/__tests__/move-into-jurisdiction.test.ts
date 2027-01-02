@@ -1311,7 +1311,12 @@ for (const backend of backends) {
 					expect(m.deletions()).toEqual([])
 				}
 				const digest = await m.digest()
-				if (protection.policy.data === 'refuse') expect((await m.call(m.people.agent, 'data.originals.erase', { digest })).status).toBe(403)
+				if (protection.policy.data === 'refuse') {
+					expect(await m.call(m.people.agent, 'data.originals.erase', { digest })).toMatchObject({
+						status: 403,
+						body: { error: expect.stringContaining('first sets `data` to `person`') },
+					})
+				}
 				const id = await m.askInConsole(digest)
 				await nothing()
 				expect(await m.read(id)).toMatchObject({ state: 'pending', stepUp: 'webauthn', requester: { credential: 'console', personId: 'p-person' } })

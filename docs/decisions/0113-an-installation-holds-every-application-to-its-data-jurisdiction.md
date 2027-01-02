@@ -282,9 +282,9 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
   itself. What stays is the moved copy, its backups since the move, and the backups from before it, which the move copied
   into the new bucket, until they expire.
 - **A person approves it with a passkey, always.** Nothing brings the deleted data back, so a session alone is not
-  enough. Nobody erases directly: a key, an agent and a person signed in to the console all get an approval request, on
-  every environment, protected or not, whatever its `data` category says (`everyoneAsks`), and deciding it takes a passkey
-  (`alwaysPasskey`, ADR-0083 §8). The digest covers the move, each object's ledger, tables, row counts and number of entries beside
+  enough (what a passkey does not close: ADR-0050 §5). Nobody erases directly: a key, an agent and a person signed in to the console all get an approval request, on
+  every environment, protected or not (`everyoneAsks`), and deciding it takes a passkey (`alwaysPasskey`, ADR-0083 §8).
+  Under `data: refuse` a key's and an agent's request is refused like any other, the command's too. The digest covers the move, each object's ledger, tables, row counts and number of entries beside
   them, the key, size and etag of every object in the bucket, and which files the new bucket does not hold; anything
   that changed since starts nothing. An object's size in bytes is shown and not covered, since SQLite changes it alone.
 - **One administrator can erase alone, unless the environment says otherwise.** By default the person who asked may

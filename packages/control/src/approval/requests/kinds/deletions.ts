@@ -38,14 +38,15 @@ const environmentBefore = z.object({
 type EnvironmentBefore = z.infer<typeof environmentBefore>
 
 async function environmentBeforeOf(c: RequestKindContext, row: AppEnvRow): Promise<EnvironmentBefore> {
-	const { registry, backups, relocations, applicationObjects } = c.repositories
+	const { registry, backups, relocations, originalErasures, applicationObjects } = c.repositories
 	const { app_id: appId, env } = row
-	const [secrets, variables, backup, claims, move, objects] = await Promise.all([
+	const [secrets, variables, backup, claims, move, erasure, objects] = await Promise.all([
 		registry.listAppSecrets(appId),
 		registry.listAppVars(appId),
 		backups.listForEnvironment(appId, env, { limit: 1 }),
 		registry.listNamespaceResourceClaimsForApp(appId, env),
 		relocations.latestMove(appId, env),
+		originalErasures.latest(appId, env),
 		applicationObjects.get(appId, env),
 	])
 	const own = (of: readonly { readonly env: string | null; readonly name: string }[]) =>
@@ -63,7 +64,8 @@ async function environmentBeforeOf(c: RequestKindContext, row: AppEnvRow): Promi
 		variables: own(variables),
 		backups: backup.length > 0,
 		claims: claims.map((claim) => ({ namespaceId: claim.namespace_id, key: claim.resource_key })),
-		moved: move === null || jurisdiction === null
+		// An erasure that succeeded left nothing of its move outside.
+		moved: move === null || jurisdiction === null || (erasure?.state === 'succeeded' && erasure.operation_id === move.operation_id)
 			? null
 			: { jurisdiction, objects: (move.source_objects ?? '').split(',').filter((name) => name !== ''), bucket: move.source_bucket },
 	}

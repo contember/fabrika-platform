@@ -102,6 +102,12 @@ export function refusedToNonPerson(env: string, category: ActionCategory): strin
 	return `environment \`${env}\` refuses this to an agent or a key (${category}: refuse): only a person makes the change, in the console`
 }
 
+/** The same, of a kind a person in the console asks for too: the console has no button that makes the change. */
+function refusedRequestOfEveryone(env: string, category: ActionCategory): string {
+	return `environment \`${env}\` refuses this to an agent or a key (${category}: refuse), and nobody makes it directly: a person with `
+		+ `\`access.approve\` first sets \`${category}\` to \`person\` in the environment's approvals, and back after the decision`
+}
+
 function nowOf(c: ApprovalRequestContext): number {
 	return (c.now ?? (() => Math.floor(Date.now() / 1000)))()
 }
@@ -176,7 +182,7 @@ export async function createApprovalRequestUseCase(
 		fail(
 			403,
 			env !== ALL_ENVIRONMENTS || readsReach(c, kind, appId)
-				? refusedToNonPerson(refusing.env, refusing.category)
+				? (kind.everyoneAsks === true ? refusedRequestOfEveryone : refusedToNonPerson)(refusing.env, refusing.category)
 				: `an environment of \`${appId}\` refuses this to an agent or a key: only a person makes the change, in the console`,
 		)
 	}
@@ -450,7 +456,7 @@ async function lostDecision(c: ApprovalRequestContext, id: string): Promise<neve
 
 function expiredMessage(row: Pick<ApprovalRequestRow, 'deadline'>): string {
 	return `nobody decided this request before its deadline, ${new Date(row.deadline * 1000).toISOString()}, so it expired and changes nothing; `
-		+ 'the agent asks again'
+		+ 'ask again'
 }
 
 async function requireRow(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestRow> {

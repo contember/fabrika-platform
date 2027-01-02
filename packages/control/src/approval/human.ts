@@ -51,7 +51,7 @@ export function requireOtherThanRequester(approver: { readonly id: string }, req
 	if (requester.personId === approver.id) {
 		fail(
 			403,
-			`this ${item} was asked for on your behalf, and the environment lets only someone other than the requester's person approve it `
+			`this ${item} was asked for by you or on your behalf, and the environment lets only someone other than the requester's person approve it `
 				+ '(requesterMayApprove: false); another person with access.approve decides it',
 		)
 	}
