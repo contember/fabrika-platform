@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import type { OperationsAlertKind } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
+import { Clip } from '../../../components/Clip'
 import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
 import { tableFrame } from '../../../lib/table-frame'
@@ -228,6 +229,9 @@ export default createPage()
 											<td>{label(channel.scope)}</td>
 											<td>
 												<code>{channel.targetDisplay}</code>
+												<div className="muted small">
+													ID <Clip code value={channel.id} />
+												</div>
 											</td>
 											<td>{channel.enabled ? 'enabled' : 'disabled'}</td>
 											<td>

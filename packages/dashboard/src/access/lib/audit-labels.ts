@@ -161,6 +161,11 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['mail.rules.remove', 'Approved request: mail rule removed'],
 	['mail.messages.release', 'Approved request: held message released'],
 	['mail.messages.requeue', 'Approved request: message sent again'],
+	['operations.alerts.set', 'Approved request: alert set'],
+	['operations.channels.set', 'Approved request: alert webhook set'],
+	['operations.channels.remove', 'Approved request: alert webhook removed'],
+	['operations.healthChecks.set', 'Approved request: health check set'],
+	['operations.healthChecks.remove', 'Approved request: health check removed'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

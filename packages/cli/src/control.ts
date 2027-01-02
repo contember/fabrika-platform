@@ -156,6 +156,13 @@ Usage:
   fabrika control access request-mail-rule --app=<id> --env=<name> --domain=<domain|*> --action=<pass|hold|drop|remove>
                            [--scope=*] [--wait]
   fabrika control access request-mail --app=<id> --env=<name> --message=<id> --action=<release|requeue> [--wait]
+  fabrika control access request-alert --app=<id> --env=<name> --alert=<alert> --action=<on|off>
+                           [--threshold=<events a minute>] [--wait]
+  fabrika control access request-webhook --app=<id> --env=<name> [--webhook=<id>] [--alert=<alert>]
+                           [--action=<on|off|remove>] [--address-stdin] [--wait]
+  fabrika control access request-health-check --app=<id> --env=<name> [--check=<id>] [--path=<path>]
+                           [--action=<on|off|remove>] [--interval=<seconds>] [--timeout=<seconds>] [--status=<code>]
+                           [--failures=<n>] [--recoveries=<n>] [--stale-after=<seconds>] [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -337,6 +344,17 @@ started; creating takes minutes.
 of the installation and takes a global \`access.request\` or \`mail.manage\`. \`access request-mail\` asks that one held message of the environment
 be sent, or one that failed, or whose outcome is unknown where the transport recognises a repeat, be sent again. A person
 with \`access.approve\` and a global \`mail.manage\` approves, and about a message one who holds \`mail.read\` at the app too.
+\`access request-alert\` asks that Operations report one thing about an environment or stop reporting it: \`new_issue\`,
+\`regression\`, \`spike\` (with \`--threshold\`, the events a minute that count as one), \`failed_check\`, \`recovery\` (of a health
+check) or \`unhealthy_telemetry\`. \`access request-webhook\` asks where one of these is sent: without
+\`--webhook\` a new webhook, which needs \`--alert\` and \`--address-stdin\`; with it a change of the one of that id, or its removal, which
+Operations refuses once something was sent there (turn it off instead). \`--address-stdin\` reads the address from stdin and it has no
+flag, since it often holds a token: the person sees its host, length and fingerprint, and the command prints the same fingerprint.
+\`access request-health-check\` asks for an HTTP check of a path of the environment: without \`--check\` a new one, which needs
+\`--path\` (every 60 s, 5 s to answer, status 200, unless told otherwise); with it a change or removal of the one of that id. What a change does
+not name stays as it is. The console's Operations pages show the ids of webhooks and checks, and \`fabrika operations health
+--json\` those of checks. All three need \`access.request\` at the app, and a person with \`access.approve\` and
+\`operations.manage\` approves.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
@@ -398,7 +416,8 @@ actions at one application, never more than that person may:
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
   request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\`,
-            \`request-tools\`, \`request-namespace\`, \`request-namespace-update\`, \`request-mail-rule\`, \`request-mail\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
+            \`request-tools\`, \`request-namespace\`, \`request-namespace-update\`, \`request-mail-rule\`, \`request-mail\`, \`request-alert\`, \`request-webhook\`,
+            \`request-health-check\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
             \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
@@ -467,6 +486,8 @@ interface Flags {
 	/** `--not-secret`: `apps variables put` stores a value that looks like a credential. */
 	readonly notSecret: boolean
 	readonly secretsStdin: boolean
+	/** `--address-stdin`: `access request-webhook` reads the webhook's address from stdin. */
+	readonly addressStdin: boolean
 	/**
 	 * `--wait`: `deploy` follows the run until it succeeds or fails; `requests get`, `--request` and a write Control stores as
 	 * a request follow the request until it settles.
@@ -492,6 +513,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 	let json = false
 	let notSecret = false
 	let secretsStdin = false
+	let addressStdin = false
 	let wait = false
 	let request = false
 	let fresh = false
@@ -502,6 +524,8 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			notSecret = true
 		} else if (arg === '--secrets-stdin') {
 			secretsStdin = true
+		} else if (arg === '--address-stdin') {
+			addressStdin = true
 		} else if (arg === '--wait') {
 			wait = true
 		} else if (arg === '--request') {
@@ -516,6 +540,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			const name = arg.slice(2, eq)
 			const value = arg.slice(eq + 1)
 			if (name === 'secrets-stdin') throw new Error('Option --secrets-stdin takes no value: the secrets are read from stdin')
+			if (name === 'address-stdin') throw new Error('Option --address-stdin takes no value: the address is read from stdin')
 			// Passed over, `--request=true` would make the change directly.
 			if (BARE_FLAGS.has(name)) throw new Error(`Option --${name} takes no value`)
 			values.set(name, value)
@@ -524,7 +549,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			positional.push(arg)
 		}
 	}
-	return { values, repeated, json, notSecret, secretsStdin, wait, request, fresh, positional }
+	return { values, repeated, json, notSecret, secretsStdin, addressStdin, wait, request, fresh, positional }
 }
 
 const required = (flags: Flags, name: string): string => {
@@ -1275,18 +1300,28 @@ const processStdin: SecretValueInput = {
 	text: () => Bun.stdin.text(),
 }
 
+/** What a command says when nothing usable comes in on stdin. */
+interface PipedValue {
+	readonly terminal: string
+	readonly empty: string
+}
+
+const secretInput = (appId: string, name: string): PipedValue => ({
+	terminal: '`apps secrets put` reads the value from stdin, and stdin is a terminal. Pipe the value in, for example: '
+		+ `openssl rand -base64 32 | fabrika control apps secrets put --app=${appId} --name=${name}`,
+	empty: '`apps secrets put` read an empty value from stdin; nothing was stored',
+})
+
+const WEBHOOK_ADDRESS: PipedValue = {
+	terminal: '`--address-stdin` reads the address from stdin, and stdin is a terminal. Pipe the address in',
+	empty: '`--address-stdin` read an empty address from stdin; nothing was asked',
+}
+
 /** The value piped in, without the one newline `echo` or a heredoc ends it with. */
-const readSecretValue = async (input: SecretValueInput, appId: string, name: string): Promise<string> => {
-	if (input.isTerminal()) {
-		throw new Error(
-			'`apps secrets put` reads the value from stdin, and stdin is a terminal. Pipe the value in, for example: '
-				+ `openssl rand -base64 32 | fabrika control apps secrets put --app=${appId} --name=${name}`,
-		)
-	}
+const readPipedValue = async (input: SecretValueInput, says: PipedValue): Promise<string> => {
+	if (input.isTerminal()) throw new Error(says.terminal)
 	const value = (await input.text()).replace(/\r?\n$/, '')
-	if (value === '') {
-		throw new Error('`apps secrets put` read an empty value from stdin; nothing was stored')
-	}
+	if (value === '') throw new Error(says.empty)
 	return value
 }
 
@@ -1313,7 +1348,7 @@ const runSecrets = async (
 			throw new Error('`apps secrets put` takes no --value: pipe the value in on stdin, so it stays out of shell history and process listings')
 		}
 		const name = required(flags, 'name')
-		const value = await readSecretValue(input, appId, name)
+		const value = await readPipedValue(input, secretInput(appId, name))
 		const secret: PutAppSecretRequest = { name, value, ...(scope === undefined ? {} : { env: scope }) }
 		if (flags.request) {
 			await requestChange(client, flags, 'apps.secrets.put', { appId, secret: { ...secret } }, value)
@@ -2027,9 +2062,16 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
  * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion;
  * `access request-tools`: ask whether it serves its MCP tools; `access request-namespace` and `request-namespace-update`:
  * ask for its deployment namespace, or for a change of it; `access request-mail-rule` and `request-mail`: ask for a rule of
- * its outgoing mail, or for one of its messages to be sent (ADR-0083 §8).
+ * its outgoing mail, or for one of its messages to be sent; `access request-alert`, `request-webhook` and
+ * `request-health-check`: ask what Operations reports of it, where to, and what it checks (ADR-0083 §8).
  */
-const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+const runAccess = async (
+	verb: string | undefined,
+	flags: Flags,
+	env: Readonly<Record<string, string | undefined>>,
+	input: SecretValueInput,
+): Promise<void> => {
+	if (flags.addressStdin && verb !== 'request-webhook') throw new Error('--address-stdin is taken only by access request-webhook')
 	if (verb === 'request-key') return requestKey(flags, env)
 	if (verb === 'request-people') return requestPeople(flags, env)
 	if (verb === 'request-policy') return requestPolicy(flags, env)
@@ -2043,6 +2085,9 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 	}
 	if (verb === 'request-mail-rule') return requestMailRule(flags, env)
 	if (verb === 'request-mail') return requestMail(flags, env)
+	if (verb === 'request-alert') return requestAlert(flags, env)
+	if (verb === 'request-webhook') return requestWebhook(flags, env, input)
+	if (verb === 'request-health-check') return requestHealthCheck(flags, env)
 	if (verb === 'request-namespace') return requestNamespace(flags, env)
 	if (verb === 'request-namespace-update') return requestNamespaceUpdate(flags, env)
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
@@ -2053,7 +2098,7 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 	if (scope !== undefined && (separator <= 0 || separator === scope.length - 1)) {
 		throw new Error("--scope names a value of the role's dimension: --scope=<dimension>:<value>")
 	}
-	const input: JsonValue = {
+	const grant: JsonValue = {
 		appId: required(flags, 'app'),
 		env: required(flags, 'env'),
 		principalId: required(flags, 'principal'),
@@ -2061,7 +2106,7 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		scope: scope === undefined ? null : { type: scope.slice(0, separator), value: scope.slice(separator + 1) },
 		expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
 	}
-	await requestChange(controlClient(flags, env), flags, 'iam.grants.create', input)
+	await requestChange(controlClient(flags, env), flags, 'iam.grants.create', grant)
 }
 
 const requestMailRule = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
@@ -2083,6 +2128,102 @@ const requestMail = async (flags: Flags, env: Readonly<Record<string, string | u
 	const action = oneOf(flags, 'action', ['release', 'requeue'])
 	const input = { appId: required(flags, 'app'), env: required(flags, 'env'), messageId: required(flags, 'message') }
 	await requestChange(controlClient(flags, env), flags, `mail.messages.${action}`, input)
+}
+
+const requestAlert = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const threshold = givenInteger(flags, 'threshold')
+	await requestChange(controlClient(flags, env), flags, 'operations.alerts.set', {
+		appId: required(flags, 'app'),
+		env: required(flags, 'env'),
+		alert: required(flags, 'alert'),
+		enabled: oneOf(flags, 'action', ['on', 'off']) === 'on',
+		...(threshold === undefined ? {} : { threshold }),
+	})
+}
+
+/** The address is write-only, as a secret is: it comes in on stdin and nothing prints it. */
+const requestWebhook = async (
+	flags: Flags,
+	env: Readonly<Record<string, string | undefined>>,
+	input: SecretValueInput,
+): Promise<void> => {
+	for (const name of ['address', 'target']) {
+		if (flags.values.has(name)) throw new Error(`\`access request-webhook\` takes no --${name}: pipe the address in on stdin with --address-stdin`)
+	}
+	const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
+	const channelId = given(flags, 'webhook')
+	const alert = given(flags, 'alert')
+	const action = flags.values.has('action') ? oneOf(flags, 'action', ['on', 'off', 'remove']) : undefined
+	const control = controlClient(flags, env)
+	if (action === 'remove') {
+		if (alert !== undefined || flags.addressStdin) {
+			throw new Error('--action=remove removes the whole webhook: it takes no --alert and no --address-stdin')
+		}
+		return requestChange(control, flags, 'operations.channels.remove', { ...target, channelId: required(flags, 'webhook') })
+	}
+	if (channelId === undefined && (alert === undefined || !flags.addressStdin)) {
+		throw new Error('a new webhook needs --alert and --address-stdin; to change one, name it with --webhook')
+	}
+	if (channelId !== undefined && alert === undefined && action === undefined && !flags.addressStdin) {
+		throw new Error('name what to change: --alert, --action or --address-stdin')
+	}
+	const address = flags.addressStdin ? await readPipedValue(input, WEBHOOK_ADDRESS) : undefined
+	await requestChange(control, flags, 'operations.channels.set', {
+		...target,
+		...(channelId === undefined ? {} : { channelId }),
+		...(alert === undefined ? {} : { alert }),
+		...(action === undefined ? {} : { enabled: action === 'on' }),
+		...(address === undefined ? {} : { target: address }),
+	}, address)
+}
+
+/** The flags of a health check's numbers, by the field each sets. */
+const HEALTH_CHECK_NUMBERS = {
+	intervalSeconds: 'interval',
+	timeoutSeconds: 'timeout',
+	expectedStatus: 'status',
+	failureThreshold: 'failures',
+	recoveryThreshold: 'recoveries',
+	staleAfterSeconds: 'stale-after',
+} as const
+
+const requestHealthCheck = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
+	const checkId = given(flags, 'check')
+	const path = given(flags, 'path')
+	const action = flags.values.has('action') ? oneOf(flags, 'action', ['on', 'off', 'remove']) : undefined
+	const numbers: Record<string, number> = {}
+	for (const [field, name] of Object.entries(HEALTH_CHECK_NUMBERS)) {
+		const value = givenInteger(flags, name)
+		if (value !== undefined) numbers[field] = value
+	}
+	const changes = {
+		...(path === undefined ? {} : { path }),
+		...numbers,
+	}
+	const control = controlClient(flags, env)
+	if (action === 'remove') {
+		if (Object.keys(changes).length > 0) throw new Error('--action=remove removes the whole check: it takes no setting of it')
+		return requestChange(control, flags, 'operations.healthChecks.remove', { ...target, checkId: required(flags, 'check') })
+	}
+	if (checkId === undefined && path === undefined) throw new Error('a new health check needs --path; to change one, name it with --check')
+	if (checkId !== undefined && action === undefined && Object.keys(changes).length === 0) {
+		throw new Error('name what to change: --path, --action or one of its numbers')
+	}
+	await requestChange(control, flags, 'operations.healthChecks.set', {
+		...target,
+		...(checkId === undefined ? {} : { checkId }),
+		...changes,
+		...(action === undefined ? {} : { enabled: action === 'on' }),
+	})
+}
+
+/** A flag that may be left out; given empty (an unset shell variable), it is refused instead of passed over. */
+const given = (flags: Flags, name: string): string | undefined => flags.values.has(name) ? required(flags, name) : undefined
+
+const givenInteger = (flags: Flags, name: string): number | undefined => {
+	const value = given(flags, name)
+	return value === undefined ? undefined : positiveInteger(value, name)
 }
 
 const oneOf = (flags: Flags, name: string, values: readonly string[]): string => {
@@ -2333,7 +2474,7 @@ export const runControlCli = async (
 				await runRequests(verb, flags, env)
 				return
 			case 'access':
-				await runAccess(verb, flags, env)
+				await runAccess(verb, flags, env, input)
 				return
 			case 'register':
 				await runRegister(flags, provider, env, input)

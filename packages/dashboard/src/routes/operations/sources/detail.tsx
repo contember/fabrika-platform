@@ -109,6 +109,9 @@ export default createPage()
 											<tr key={check.id}>
 												<td>
 													<Clip code value={check.path} />
+													<div className="muted small">
+														ID <Clip code value={check.id} />
+													</div>
 												</td>
 												<td>
 													<Status lamp={healthLamp(state)}>{state}</Status>
