@@ -615,22 +615,43 @@ export async function runNamespaceJob(deps: NamespaceJobDeps, message: Namespace
 }
 
 /**
- * Two namespaces over one provider resource would rebuild one proxy in turn, so the earlier one keeps it. A creation
- * learns its resource only here: the provider finds again what a removed namespace of the same id left, which another
- * namespace may have taken over since.
+ * Whether a stored namespace or environment of this provider lives in the resource. One broken record must not stop every
+ * other namespace, so a target that cannot be read holds only what its text names.
  */
-async function assertResourceNotHeld(deps: NamespaceJobDeps, row: DeploymentNamespaceRow, namespace: ProviderDeploymentNamespace): Promise<void> {
+export function holdsResource(provider: ControlProvider, row: { readonly provider_target_json: string }, resource: string): boolean {
+	let target: ProviderEnvelope
+	try {
+		target = parseStoredEnvelope(row.provider_target_json, 'a stored provider target')
+	} catch {
+		return row.provider_target_json.includes(resource)
+	}
+	return target.provider === provider.id && provider.namespaces?.operator?.adoption?.resourceOf(target) === resource
+}
+
+/**
+ * Two namespaces over one provider resource would rebuild one proxy in turn. A creation learns its resource only in its
+ * job: the provider finds again what a removed namespace of the same id left, which another one may hold since. So a
+ * resource found now (`stored` does not name it) must have no other holder, and of two that both name it already, the
+ * later one stops.
+ */
+async function assertResourceNotHeld(
+	deps: NamespaceJobDeps,
+	row: DeploymentNamespaceRow,
+	stored: ProviderDeploymentNamespace,
+	next: ProviderDeploymentNamespace,
+): Promise<void> {
 	const adoption = deps.provider.namespaces?.operator?.adoption
-	const resource = adoption?.resourceOf(namespace.target)
+	const resource = adoption?.resourceOf(next.target)
 	if (adoption === undefined || resource === undefined) return
+	const found = adoption.resourceOf(stored.target) !== resource
 	const holder = (await deps.repositories.registry.listDeploymentNamespaces()).find((other) =>
 		other.id !== row.id
-		&& (other.created_at < row.created_at || (other.created_at === row.created_at && other.id < row.id))
-		&& adoption.resourceOf(parseStoredEnvelope(other.provider_target_json, `target for namespace ${other.id}`)) === resource
+		&& (found || other.created_at < row.created_at || (other.created_at === row.created_at && other.id < row.id))
+		&& holdsResource(deps.provider, other, resource)
 	)
 	if (holder === undefined) return
 	throw new ProviderNamespaceError(
-		`deployment namespace ${holder.id} holds ${resource} already; remove this one and create it under another id`,
+		`deployment namespace ${holder.id} holds ${resource} already; move the applications of this one to a namespace under another id, then remove it`,
 		'resourceClaimConflict',
 		false,
 	)
@@ -665,7 +686,7 @@ async function mutateNamespace(
 				if (!sameCoordinates(namespace, current, deps.provider.id)) {
 					throw namespaceCheckpointInvariant('provider checkpoint changed namespace coordinates')
 				}
-				await assertResourceNotHeld(deps, row, namespace)
+				await assertResourceNotHeld(deps, row, current, namespace)
 				// `current` is always the stored target: the failure write below records it again.
 				await writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities })
 				current = namespace
@@ -674,7 +695,7 @@ async function mutateNamespace(
 		},
 	}
 	try {
-		await assertResourceNotHeld(deps, row, current)
+		await assertResourceNotHeld(deps, row, current, current)
 		const input = { ...providerInput, brand: await installationBrand(deps, row.id) }
 		const result = mutation === 'provision' ? await capabilities.provision(input) : await capabilities.reconcile(input)
 		if (!sameCoordinates(result, current, deps.provider.id)) throw new Error('provider result changed namespace coordinates')

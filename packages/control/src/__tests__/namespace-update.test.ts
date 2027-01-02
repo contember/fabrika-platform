@@ -835,35 +835,78 @@ describe('a PostgreSQL type change', () => {
 })
 
 describe('one Zerops project serves one namespace', () => {
-	test('a removed namespace created again does not take back the project another one adopted since', async () => {
-		const zerops = fakeZerops()
-		const harness = makeHarness(zeropsProvider(zerops))
-		const { registry } = harness.deps.repositories
-		await createDefaultNamespace(harness)
-		expect((await rpcResult(rpcRequest('namespaces.remove', { namespaceId: 'apps-prod' }), harness.deps)).status).toBe(200)
-		// What Zerops answers of a service nobody published.
-		for (const service of zerops.services) service.subdomainAccess = false
-		const operator = harness.deps.provider.namespaces?.operator
-		const plan = { id: 'apps-two', env: 'prod', preset: 'cheap', options: { projectName: 'fabrika-prod-apps-prod' } }
-		const adopted = operator?.adoption?.plan(plan, 'project-1').namespace
-		if (adopted === undefined) throw new Error('Zerops plans no adoption')
-		expect((await rpcResult(rpcRequest('namespaces.adopt', { namespaceId: 'apps-two', namespace: adopted }), harness.deps)).status).toBe(200)
-		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+	for (const adoptedFirst of [true, false]) {
+		test(`a removed namespace created again ${adoptedFirst ? 'after' : 'before'} another one adopted its project does not take it back`, async () => {
+			const zerops = fakeZerops()
+			const harness = makeHarness(zeropsProvider(zerops))
+			const { registry } = harness.deps.repositories
+			await createDefaultNamespace(harness)
+			expect((await rpcResult(rpcRequest('namespaces.remove', { namespaceId: 'apps-prod' }), harness.deps)).status).toBe(200)
+			// What Zerops answers of a service nobody published.
+			for (const service of zerops.services) service.subdomainAccess = false
+			const operator = harness.deps.provider.namespaces?.operator
+			const plan = { id: 'apps-two', env: 'prod', preset: 'cheap', options: { projectName: 'fabrika-prod-apps-prod' } }
+			const adopted = operator?.adoption?.plan(plan, 'project-1').namespace
+			const again = operator?.plan({ id: 'apps-prod', env: 'prod', preset: 'cheap' }).namespace
+			if (adopted === undefined || again === undefined) throw new Error('Zerops planned nothing')
 
-		const again = operator?.plan({ id: 'apps-prod', env: 'prod', preset: 'cheap' }).namespace
-		const builds = () => zerops.calls.filter((call) => call.startsWith('createAppVersion')).length
-		const before = builds()
-		expect((await rpcResult(rpcRequest('namespaces.create', again), harness.deps)).status).toBe(200)
-		await harnessDatabase(harness.deps.repositories)
-			.prepare(`UPDATE deployment_namespaces SET created_at = created_at - 60 WHERE id = 'apps-two'`).run()
-		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-prod', status: 'failed' }])
-		const row = await registry.getDeploymentNamespace('apps-prod')
-		expect(row?.last_error).toContain('resourceClaimConflict: deployment namespace apps-two holds project-1 already')
-		expect(builds()).toBe(before)
+			const earlier = async (id: string) => {
+				await harnessDatabase(harness.deps.repositories)
+					.prepare('UPDATE deployment_namespaces SET created_at = created_at - 60 WHERE id = ?').bind(id).run()
+			}
+			const take = async () => {
+				expect((await rpcResult(rpcRequest('namespaces.adopt', { namespaceId: 'apps-two', namespace: adopted }), harness.deps)).status).toBe(200)
+			}
+			if (!adoptedFirst) {
+				// Created again, but stopped before it found the project: nothing tells yet which one it will be.
+				await registry.createDeploymentNamespace({
+					id: 'apps-prod',
+					env: 'prod',
+					provider: 'zerops',
+					exclusiveAppId: null,
+					providerTargetJson: JSON.stringify(again.target),
+				})
+				await earlier('apps-prod')
+			}
+			await take()
+			expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+			const builds = () => zerops.calls.filter((call) => call.startsWith('createAppVersion')).length
+			const before = builds()
+			if (adoptedFirst) {
+				await earlier('apps-two')
+				expect((await rpcResult(rpcRequest('namespaces.create', again), harness.deps)).status).toBe(200)
+			} else {
+				expect((await rpcResult(rpcRequest('namespaces.reconcile', { namespaceId: 'apps-prod' }), harness.deps)).status).toBe(200)
+			}
+			expect(await harness.drain()).toEqual([{ namespaceId: 'apps-prod', status: 'failed' }])
+			const row = await registry.getDeploymentNamespace('apps-prod')
+			expect(row?.last_error).toContain('resourceClaimConflict: deployment namespace apps-two holds project-1 already')
+			expect(row?.provider_target_json).not.toContain('project-1')
+			expect(builds()).toBe(before)
 
-		// The one that holds it is not stopped by the later one.
-		expect((await rpcResult(rpcRequest('namespaces.reconcile', { namespaceId: 'apps-two' }), harness.deps)).status).toBe(200)
-		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+			// The one that holds it goes on.
+			expect((await rpcResult(rpcRequest('namespaces.reconcile', { namespaceId: 'apps-two' }), harness.deps)).status).toBe(200)
+			expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+		})
+	}
+})
+
+describe('a namespace whose stored target cannot be read', () => {
+	test('does not stop another one, unless its text names the same project', async () => {
+		for (const [target, status] of [['{}', 'ready'], ['{"projectId":"project-1"}', 'failed']] as const) {
+			const harness = makeHarness(zeropsProvider(fakeZerops()))
+			await harness.deps.repositories.registry.createDeploymentNamespace({
+				id: 'broken',
+				env: 'stage',
+				provider: 'zerops',
+				exclusiveAppId: null,
+				providerTargetJson: target,
+			})
+			const planned = harness.deps.provider.namespaces?.operator?.plan({ id: 'apps-prod', env: 'prod', preset: 'cheap' }).namespace
+			if (planned === undefined) throw new Error('Zerops planned nothing')
+			expect((await rpcResult(rpcRequest('namespaces.create', planned), harness.deps)).status).toBe(200)
+			expect(await harness.drain()).toEqual([{ namespaceId: 'apps-prod', status }])
+		}
 	})
 })
 

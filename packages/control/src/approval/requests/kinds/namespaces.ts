@@ -11,6 +11,7 @@ import { fail } from '../../../api/domain'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
+	holdsResource,
 	namespaceAppIds,
 	type NamespaceUseCaseContext,
 	planNamespaceUseCase,
@@ -74,9 +75,8 @@ const planOf = (c: RequestActionContext, input: CreateInput, resource?: string):
 /** Whether a namespace or an environment here lives in the resource: a second one over it would take its proxy and databases. */
 async function isTaken(c: RequestActionContext, resource: string): Promise<boolean> {
 	const { registry } = c.repositories
-	const adoption = c.provider.namespaces?.operator?.adoption
 	const holders = [...(await registry.listDeploymentNamespaces()), ...(await registry.listAppEnvsByProvider(c.provider.id))]
-	return holders.some((row) => adoption?.resourceOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target')) === resource)
+	return holders.some((row) => holdsResource(c.provider, row, resource))
 }
 
 async function admitNew(c: RequestActionContext, input: CreateInput, requester: AuthContext, resource?: string): Promise<void> {
@@ -125,16 +125,20 @@ const started = (row: { readonly id: string; readonly env: string }): { [key: st
 	started: 'the provider prepares it now, which takes minutes; an application can be registered in it once it is ready',
 })
 
+/** A fact without what provisioning adds in brackets: the id of a live resource, or its state. */
+const nameIn = (value: string) => value.split(' (')[0]
+
 /** The id is unique, so what stands under it is this request's namespace, or one somebody created in the same moment. */
 async function followNew(c: RequestKindContext, input: CreateInput, before: PlannedBefore, resource?: string) {
 	const row = await c.repositories.registry.getDeploymentNamespace(input.namespaceId)
 	const operator = c.provider?.namespaces?.operator
 	const adoption = operator?.adoption
-	// A fact that names a live resource is known only once the provider made it.
-	const other = row !== null && 'facts' in before && operator !== undefined
-		&& operator.present(toProviderNamespace(row)).facts.some((fact) =>
-			fact.resource !== true && !before.facts.some((was) => was.label === fact.label && was.value === fact.value)
-		)
+	// Only what the page said is compared: the hosts of its applications are known later.
+	const now = row === null || operator === undefined ? [] : operator.present(toProviderNamespace(row)).facts
+	const other = 'facts' in before && before.facts.some((was) => {
+		const same = now.filter((fact) => fact.label === was.label)
+		return same.length > 0 && !same.some((fact) => fact.resource === true ? nameIn(fact.value) === nameIn(was.value) : fact.value === was.value)
+	})
 	if (
 		row === null || other || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)
 		|| (resource !== undefined && adoption?.resourceOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target')) !== resource)
@@ -371,8 +375,7 @@ export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
 					...(row.state === 'ready'
 						? {}
 						: {
-							warning:
-								`The change is stored and the proxy is not rebuilt from it yet. Reconcile the namespace ${row.id} on its page if it stays ${row.state}`,
+							warning: `The change is stored, and the namespace is ${row.state}, not ready yet. Reconcile ${row.id} on its page if it stays so`,
 						}),
 				},
 			}

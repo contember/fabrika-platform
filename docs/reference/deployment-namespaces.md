@@ -555,8 +555,9 @@ and `request-namespace-update` store a request, and a person with
 never a target.
 
 One provider resource serves one namespace. A provisioning job that finds its
-resource (on Zerops the project) held by an earlier namespace fails with
-`resourceClaimConflict` before it touches it: a creation under the id of a
+resource (on Zerops the project) held by another namespace fails with
+`resourceClaimConflict` before it touches it, and of two that both recorded it
+the later one stops: a creation under the id of a
 removed namespace finds that namespace's project again, and another namespace
 may have adopted it since.
 

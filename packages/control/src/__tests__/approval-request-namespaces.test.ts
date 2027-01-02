@@ -11,6 +11,7 @@ import {
 	PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED,
 	type ProviderDeploymentNamespace,
 	ProviderNamespaceError,
+	type ProviderNamespaceFact,
 	type ProviderNamespacePlan,
 	type ProviderNamespacePlanInput,
 	type ProviderNamespacePresentation,
@@ -60,10 +61,18 @@ interface Installation {
 /** A provider that plans as the shipped ones do: the proxy source is the installation's, and an option it does not know is refused. */
 function providerOf(state: Installation): ControlProvider {
 	const sourceOf = (namespace: ProviderDeploymentNamespace) => text(field(namespace.target.payload, 'proxySource'))
+	const projectOf = ({ id, target: { payload } }: ProviderDeploymentNamespace): ProviderNamespaceFact => {
+		const name = text(field(payload, 'name')) ?? id
+		const project = text(field(payload, 'projectId'))
+		return project === null ? { label: 'Project', value: name } : { label: 'Project', value: `${name} (${project})`, resource: true }
+	}
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => ({
 		preset: 'small',
 		title: namespace.id,
-		facts: [{ label: 'Proxy source', value: sourceOf(namespace) ?? 'none' }, { label: 'Databases', value: 'one shared PostgreSQL' }],
+		facts: [{ label: 'Proxy source', value: sourceOf(namespace) ?? 'none' }, projectOf(namespace), {
+			label: 'Databases',
+			value: 'one shared PostgreSQL',
+		}],
 		instructions: ['Point the DNS at it'],
 	})
 	const plan = (input: ProviderNamespacePlanInput, resource?: string): ProviderNamespacePlan => {
@@ -402,7 +411,19 @@ describe('a creation that lost its id to another', () => {
 		const write = registry.createDeploymentNamespaceWithResourceClaims.bind(registry)
 		const second = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-two' })
 		const target = JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload: { proxySource: 'pin-other' } })
-		for (const [request, rival] of [[id, { env: 'stage', exclusiveAppId: 'billing' }], [second.id, { providerTargetJson: target }]] as const) {
+		const third = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-three' })
+		// The same plan over a project of another name, which somebody took over.
+		const adopted = JSON.stringify({
+			provider: TEST_PROVIDER_ID,
+			version: 1,
+			payload: { proxySource: w.state.pin, name: 'different', projectId: 'project-99' },
+		})
+		const rivals = [
+			[id, { env: 'stage', exclusiveAppId: 'billing' }],
+			[second.id, { providerTargetJson: target }],
+			[third.id, { providerTargetJson: adopted }],
+		] as const
+		for (const [request, rival] of rivals) {
 			registry.createDeploymentNamespaceWithResourceClaims = async (input, claims) => {
 				await write({ ...input, ...rival }, claims)
 				throw new Error('the connection dropped')
@@ -509,7 +530,7 @@ describe('a change of a deployment namespace as an approval request', () => {
 		expect((await w.decide(id)).state).toBe('unknown')
 		await w.sweep()
 		const ended = await w.read(id)
-		expect([ended.state, JSON.stringify(ended.result).includes('not rebuilt from it yet')]).toEqual(['executed', true])
+		expect([ended.state, JSON.stringify(ended.result).includes('not ready yet')]).toEqual(['executed', true])
 	})
 
 	test('a refused change is not taken for made when the installation returns to the earlier source', async () => {
