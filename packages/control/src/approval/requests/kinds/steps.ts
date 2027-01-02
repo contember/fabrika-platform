@@ -12,10 +12,11 @@ export type StepOutcome = { readonly done: true; readonly runId?: string } | {
 	readonly set?: readonly string[]
 }
 
-/** Write the values one by one; the first refusal stops. */
+/** Write the values one by one; the first refusal stops. `finished` runs once each is written. */
 export async function writeEach<T extends { readonly name: string }>(
 	values: readonly T[],
 	write: (value: T) => Promise<unknown>,
+	finished?: () => Promise<void>,
 ): Promise<StepOutcome> {
 	const set: string[] = []
 	for (const value of values) {
@@ -25,6 +26,7 @@ export async function writeEach<T extends { readonly name: string }>(
 		})
 		if (outcome.state === 'failed') return { done: false, error: `${value.name}: ${outcome.error}`, set }
 		set.push(value.name)
+		await finished?.()
 	}
 	return { done: true }
 }

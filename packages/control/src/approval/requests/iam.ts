@@ -31,7 +31,10 @@ export const heldGrantSchema = z.object({
 	permissions: z.array(z.string()).nullable(),
 	scopeType: z.string().nullable(),
 	scopeValues: z.array(z.string()).nullable(),
+	/** The latest end of its places. */
 	expiresAt: z.number().nullable(),
+	/** When each of `scopeValues` ends; absent where all end with `expiresAt`. */
+	valueExpiresAt: z.array(z.number().nullable()).optional(),
 })
 export type HeldGrant = z.infer<typeof heldGrantSchema>
 
@@ -46,12 +49,25 @@ export interface IamPerson {
 	readonly disabled: boolean
 	/** From outside the organization: holds only roles declared external (ADR-0051). */
 	readonly external: boolean
+	/** They may sign in by an e-mailed link or code (ADR-0102). */
+	readonly emailSignIn: boolean
 	readonly grants: readonly CurrentGrant[]
 	/** Their grants anywhere else, `app` null for one at every platform service: what enabling them gives back too. */
 	readonly elsewhere: readonly GrantElsewhere[]
-	/** Named an administrator of the installation by its configuration, which holds once the person is internal and enabled. */
-	readonly bootstrap: boolean
 }
+
+/** What an account of a mailbox brings beside its grants (`principals.accountReach`). */
+export const accountReachSchema = z.object({
+	/** Named an administrator of the installation by its configuration, which holds once the person is internal and enabled. */
+	bootstrap: z.boolean(),
+	/** Where the keys they issued for others act again once they are enabled; null for everywhere. */
+	issuedKeysAt: z.array(z.string().nullable()),
+})
+export type AccountReach = z.infer<typeof accountReachSchema>
+
+/** A role as IAM holds it at an application, which is what a grant of its key gives. */
+export const iamRoleSchema = z.object({ key: z.string(), origin: z.enum(['builtin', 'app', 'custom']), permissions: z.array(z.string()) })
+export type IamRole = z.infer<typeof iamRoleSchema>
 
 export const grantElsewhereSchema = heldGrantSchema.extend({ app: z.string().nullable() })
 export type GrantElsewhere = z.infer<typeof grantElsewhereSchema>
@@ -71,7 +87,7 @@ const personListSchema = z.object({
 
 const principalSchema = z.object({
 	label: z.string(),
-	bootstrapMailbox: z.boolean(),
+	authentication: z.object({ email: z.object({ permitted: z.boolean() }) }),
 	grants: z.array(
 		heldGrantSchema.extend({ app: z.string().nullable(), scopeValues: z.array(z.string()).nullable().optional(), grantedBy: z.string().nullable() }),
 	),
@@ -108,6 +124,10 @@ export interface IamGrantsReader {
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 	/** Every grant at `app`, whether IAM knows the application or not; `more` when IAM answers only some of them. */
 	grantsAt(app: string): Promise<AppGrants>
+	/** What an account of `email` brings beside its grants, whether IAM knows the address or not. */
+	accountReach(email: string): Promise<AccountReach>
+	/** The roles IAM holds at `app`, named policies and built-in ones included. */
+	rolesAt(app: string): Promise<readonly IamRole[]>
 }
 
 const NO_PRINCIPAL = 'nobody'
@@ -119,6 +139,7 @@ const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]):
 	scopeType: grant.scopeType,
 	scopeValues: grant.scopeValues ?? null,
 	expiresAt: grant.expiresAt,
+	...(grant.valueExpiresAt === undefined ? {} : { valueExpiresAt: grant.valueExpiresAt }),
 	grantedBy: grant.grantedBy,
 })
 
@@ -155,7 +176,7 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 				external: found.affiliation !== 'internal',
 				grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
 				elsewhere: principal.grants.filter((grant) => grant.app !== app).map((grant) => ({ ...currentGrant(grant), app: grant.app })),
-				bootstrap: principal.bootstrapMailbox,
+				emailSignIn: principal.authentication.email.permitted,
 			}
 		},
 		async openGrantRequests(app) {
@@ -163,6 +184,12 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		},
 		async grantsAt(app) {
 			return appGrantsSchema.parse(await client.grants.atApp({ app }))
+		},
+		async accountReach(email) {
+			return accountReachSchema.parse(await client.principals.accountReach({ email }))
+		},
+		async rolesAt(app) {
+			return z.object({ items: z.array(iamRoleSchema) }).parse(await client.roles.list({ app })).items
 		},
 	}
 }

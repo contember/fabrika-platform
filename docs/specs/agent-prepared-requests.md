@@ -155,7 +155,7 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   provider had it, IAM takes the schema once the next version is live, as today: until then people may hold more than
   that version gives their role.
 - A grant an earlier application of the same name left takes effect again when its role comes back, as with any deploy.
-  The page names who holds it, the request binds them, and only who administers the application in IAM approves it. IAM
+  So does a grant of a named policy IAM kept. The page names who holds it, the request binds them, and only who administers the application in IAM approves it. IAM
   reads at most 500 such grants; with more, the request fails before its first step.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
@@ -173,10 +173,17 @@ changed and removed, in that order, each entry one person by their address. It a
 
 - Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
 - An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
-  reaches every application. An end of the approver's own role is not compared.
+  reaches every application. An end of the approver's own role is not compared. Both are checked before the
+  approval is recorded and again before each write.
 - A grant of several places changes only whole, in the console, or goes with everything the person holds.
+- A role that gives more in IAM than the approved contract says, as after a deploy IAM refused, is not given. Only the
+  actions of the role itself are compared, not those it gives through a relation.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
+
+Each finished entry is recorded before the next one starts. An interrupted execution is settled by that record and one
+look at the entry after it, so a later change of another person's is never read as its failure, and the requester never
+reads of an entry that was not reached.
 
 ### Execution and its outcome
 

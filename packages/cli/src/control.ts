@@ -286,7 +286,8 @@ people named by their address:
 Without \`scope\` a role is application-wide, and without \`expiresAt\` (Unix seconds) it has no end: what a \`change\` leaves
 out of \`to\` is gone. A \`remove\` without \`role\` takes everything the person holds in the environment. An account's change
 reaches every application, so only an installation administrator approves one. The person who approves
-carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link.
+carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link;
+\`--wait\` follows it as \`requests get --wait\` does.
 
 Namespace placement options, each defaulting to what the preset would choose:
 

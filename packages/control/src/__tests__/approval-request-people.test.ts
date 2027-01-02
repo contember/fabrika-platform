@@ -2,6 +2,7 @@
 // in process. Mostly the refusals: who may not confirm it, what is never told to the agent, and what stops it with
 // nothing done. Both halves of `iamAndControl`.
 
+import { RpcError } from '@fabrika/app'
 import type { AuthContext } from '@fabrika/auth'
 import { type ContractArtifact, permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
@@ -22,8 +23,7 @@ import {
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
-import { consoleIamApprover, iamGrantsReader } from '../approval/requests/iam'
-import { peopleKind } from '../approval/requests/kinds/people'
+import { consoleIamApprover, iamGrantsReader, IamUnreachableError } from '../approval/requests/iam'
 import { appScope } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
 import { iamAndControl, iamTransport, PROVISIONING_KEY } from './helpers/iam-and-control'
@@ -69,12 +69,12 @@ for (const backend of iamAndControl) {
 			closing = null
 		})
 
-		async function world(policy: ApprovalPolicy = STRICT_POLICY, protectedEnv = true) {
+		async function world(policy: ApprovalPolicy = STRICT_POLICY, protectedEnv = true, bootstrapAdmins: readonly string[] = []) {
 			const now = () => Math.floor(Date.now() / 1000)
 			const opened = await backend.open(now, 'request_people')
 			closing = opened.close
 			const { control: db, locks, iam } = opened
-			const transport = iamTransport(iam)
+			const transport = iamTransport(iam, bootstrapAdmins)
 			const fixture = await membershipFixture(iam)
 			expect((await fixture.putSchema(PEOPLE_SCHEMA)).status).toBe(200)
 			expect((await fixture.putSchema(IAM_APP_SCHEMA, IAM_APP_ID)).status).toBe(200)
@@ -147,7 +147,28 @@ for (const backend of iamAndControl) {
 				provisioning.grants.create({ principalId: who.id, app: APP, roleKey, scopeType: 'workspace', scopeValues })
 			const byEmail = (email: string) => iamGrants.personByEmail(email, APP)
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
-			return { db, iam, fixture, ada, uma, eve, cy, agent, person, publish, ask, decide, shownTo, rolesOf, give, giveIn, byEmail, sweep }
+			return {
+				db,
+				locks,
+				iam,
+				provisioning,
+				fixture,
+				ada,
+				uma,
+				eve,
+				cy,
+				agent,
+				person,
+				publish,
+				ask,
+				decide,
+				shownTo,
+				rolesOf,
+				give,
+				giveIn,
+				byEmail,
+				sweep,
+			}
 		}
 
 		test('one confirmation invites, changes accounts, and gives, changes and takes away roles, as the approver', async () => {
@@ -331,6 +352,100 @@ for (const backend of iamAndControl) {
 			expect(await w.rolesOf(late)).toEqual([])
 		})
 
+		/** Renew one place of a grant of several, as an assignment inside the application does, which leaves the rest ended. */
+		async function renewIn(w: Awaited<ReturnType<typeof world>>, who: Pick<Person, 'id'>, workspace: string): Promise<void> {
+			const input = { app: APP, principalId: who.id, roleKey: 'editor', scope: WS(workspace), grantedBy: w.ada.id }
+			expect(await w.iam.membership.grantMembershipRole(input)).not.toBeNull()
+		}
+
+		test('a grant that ended in one place is no role there, for the approver and for the person', async () => {
+			const w = await world()
+			const soon = Math.floor(Date.now() / 1000) + 1
+			for (const who of [w.uma, w.cy]) {
+				await w.provisioning.grants.create({
+					principalId: who.id,
+					app: APP,
+					roleKey: 'editor',
+					scopeType: 'workspace',
+					scopeValues: ['ws-1', 'ws-2'],
+					expiresAt: soon,
+				})
+			}
+			await Bun.sleep(1500)
+			for (const who of [w.uma, w.cy]) await renewIn(w, who, 'ws-2')
+
+			const beyond = await w.ask({ give: [{ email: 'eve@example.test', role: 'editor', scope: WS('ws-1') }] })
+			expect((await status(w.decide(beyond.id, w.uma))).message).toContain('you cannot give more than you hold')
+			const within = await w.ask({ give: [{ email: 'eve@example.test', role: 'editor', scope: WS('ws-2') }] })
+			expect((await w.decide(within.id, w.uma)).state).toBe('executed')
+
+			const ended = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-1') }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, ended.id))).toContain(`editor in workspace ws-1 until ${new Date(soon * 1000).toISOString()}, ws-2`)
+			expect((await w.decide(ended.id, w.ada)).state).toBe('failed')
+			const held = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-2') }] })
+			expect((await w.decide(held.id, w.ada)).state).toBe('executed')
+		})
+
+		test('a role that gives more in IAM than the approved contract says is not given', async () => {
+			const w = await world()
+			await w.give(w.uma, 'support')
+			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, staff: { grants: ['notes.read'], member: null } } })
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('gives more in IAM than the approved contract says')
+			expect((await w.decide(request.id, w.uma)).state).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual([])
+
+			await w.provisioning.policies.create({ app: APP, policy: { key: 'ops', name: 'Ops', permissions: ['notes.read'] } })
+			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, ops: { grants: ['notes.read'], member: null } } })
+			const policy = await w.ask({ give: [{ email: 'cy@example.test', role: 'ops' }] })
+			expect((await w.decide(policy.id, w.ada)).state).toBe('failed')
+			const waiting = await w.ask({ give: [{ email: 'cy@example.test', role: 'support' }] })
+			expect((await w.decide(waiting.id, w.ada)).state).toBe('executed')
+		})
+
+		test('an approver whose own role is taken while the request runs gives nothing more', async () => {
+			const w = await world()
+			await w.give(w.uma, 'staff')
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }, { email: 'eve@example.test', role: 'staff' }] })
+			const uma = await w.person(w.uma)
+			const { iamApprover } = uma
+			if (iamApprover === undefined) throw new Error('no approver')
+			const taken = {
+				...uma,
+				iamApprover: {
+					...iamApprover,
+					createGrant: async (input: Parameters<typeof iamApprover.createGrant>[0]) => {
+						const outcome = await iamApprover.createGrant(input)
+						for (const { id, role_key } of await w.iam.grants.listGrants(w.uma.id)) if (role_key === 'staff') await w.iam.grants.deleteGrant(id)
+						return outcome
+					},
+				},
+			}
+			await w.decide(request.id, w.uma, taken)
+			expect((await w.shownTo(w.ada, request.id)).error).toContain('you cannot give more than you hold')
+			expect([await w.rolesOf(w.cy), await w.rolesOf(w.eve)]).toEqual([['staff'], []])
+		})
+
+		test('the page names an invited administrator of the installation, and the keys that work again with an enabled person', async () => {
+			const w = await world(STRICT_POLICY, true, ['boss@example.test', 'dan@example.test'])
+			const dan = await w.fixture.person('dan')
+			await w.give(w.eve, 'staff')
+			await w.give(dan, 'support', undefined, 1)
+			await w.iam.credentials.createCredential({ tokenHash: 'dan-for-eve', label: 'k', principalId: w.eve.id, app: APP, issuedBy: dan.id, grants: [] })
+			await w.iam.principals.disablePrincipal(dan.id)
+			const warnings = async (changes: Record<string, JsonValue>): Promise<string> => {
+				const request = await w.ask(changes)
+				expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain('administrator of the whole installation')
+				return JSON.stringify((await w.shownTo(w.ada, request.id)).description)
+			}
+			const becomes = 'becomes an administrator of the whole installation'
+			expect(await warnings({ invite: [{ email: 'Boss@example.test', affiliation: 'internal' }] })).toContain(becomes)
+			expect(await warnings({ invite: [{ email: 'boss@example.test', affiliation: 'external' }] })).toContain('once they are internal too')
+			expect(await warnings({ invite: [{ email: 'new@example.test', affiliation: 'internal' }] })).not.toContain('whole installation')
+			const enabled = await warnings({ accounts: [{ email: 'dan@example.test', to: 'enabled' }] })
+			for (const part of [becomes, 'issued for others, at notes@prod', 'no role; they hold none']) expect(enabled).toContain(part)
+		})
+
 		test('a role, a grant or a mode that changed since it was asked executes nothing', async () => {
 			const w = await world()
 			await w.give(w.cy, 'support')
@@ -349,6 +464,10 @@ for (const backend of iamAndControl) {
 				(await status(decideApprovalRequestUseCase(await w.person(w.ada), { id: expired.id, decision: 'approve', inputDigest: `${inputDigest}0` })))
 					.status,
 			).toBe(409)
+			expect(await w.rolesOf(w.cy)).toEqual(['editor in ws-1', 'support'])
+			const waits = await w.ask(change)
+			await fixtureProtect(w.db.registry, w.locks, { appId: 'notes', env: 'prod' }, true, Date.now, storedPolicy({ ...STRICT_POLICY, grants: 'person' }))
+			expect(['failed', 'stale']).toContain((await w.decide(waits.id, w.ada)).state)
 			expect(await w.rolesOf(w.cy)).toEqual(['editor in ws-1', 'support'])
 		})
 
@@ -445,6 +564,99 @@ for (const backend of iamAndControl) {
 			expect(await w.rolesOf(w.eve)).toEqual([])
 		})
 
+		/** `who` deciding while IAM goes away from the write numbered `from`, before it does anything. */
+		async function cutFrom(w: Awaited<ReturnType<typeof world>>, who: Person, from: number): Promise<ApprovalRequestContext> {
+			const context = await w.person(who)
+			const { iamApprover } = context
+			if (iamApprover === undefined) throw new Error('no approver')
+			let writes = 0
+			const through = <T>(run: () => Promise<T>): Promise<T> => writes++ < from ? run() : Promise.reject(new Error('IAM went away'))
+			return {
+				...context,
+				iamApprover: {
+					...iamApprover,
+					invite: (input) => through(() => iamApprover.invite(input)),
+					createGrant: (input) => through(() => iamApprover.createGrant(input)),
+					deleteGrant: (input) => through(() => iamApprover.deleteGrant(input)),
+				},
+			}
+		}
+		const settled = async (w: Awaited<ReturnType<typeof world>>, id: string) => {
+			await w.sweep()
+			return getApprovalRequestUseCase(w.agent, id)
+		}
+
+		test('after an interruption the agent reads no more than what was finished, never what IAM held before', async () => {
+			const w = await world()
+			await w.give(w.cy, 'staff')
+			const interrupted: readonly Record<string, JsonValue>[] = [
+				{ give: ['eve', 'cy'].map((name) => ({ email: `${name}@example.test`, role: 'staff' })) },
+				{ invite: ['new', 'cy'].map((name) => ({ email: `${name}@example.test`, affiliation: 'internal' })) },
+			]
+			for (const changes of interrupted) {
+				const request = await w.ask(changes)
+				await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
+				expect((await settled(w, request.id)).result).toEqual({
+					steps: [{ step: Object.keys(changes)[0] ?? '', outcome: 'failed', set: [] }],
+				})
+			}
+			// Nor by which step stopped it that IAM does not know an address.
+			const unknown = await w.ask({ accounts: [{ email: 'nobody@example.test', to: 'disabled' }] })
+			await w.decide(unknown.id, w.ada)
+			expect((await settled(w, unknown.id)).result).toEqual({ steps: [{ step: 'accounts', outcome: 'not-started' }] })
+		})
+
+		test('a step that was done stays done, whatever another person changed before the sweep', async () => {
+			const w = await world()
+			await w.give(w.cy, 'support')
+			const request = await w.ask({
+				give: [{ email: 'eve@example.test', role: 'staff' }],
+				remove: [{ email: 'cy@example.test', role: 'support' }],
+			})
+			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 1))
+			expect((await getApprovalRequestUseCase(w.agent, request.id)).result).toBeUndefined()
+			for (const { id } of await w.iam.grants.listGrants(w.eve.id)) await w.iam.grants.deleteGrant(id)
+			expect((await settled(w, request.id)).result).toEqual({
+				steps: [{ step: 'give', outcome: 'done' }, { step: 'remove', outcome: 'failed', set: [] }],
+			})
+		})
+
+		test('everything of a person that stops halfway says how much is gone', async () => {
+			for (const settling of [false, true]) {
+				const w = await world()
+				await w.give(w.cy, 'staff')
+				await w.give(w.cy, 'support')
+				const request = await w.ask({ remove: [{ email: 'cy@example.test' }] })
+				const cut = await cutFrom(w, w.ada, 1)
+				const { iamApprover } = cut
+				if (iamApprover === undefined) throw new Error('no approver')
+				const refusing: ApprovalRequestContext = {
+					...cut,
+					iamApprover: {
+						...iamApprover,
+						deleteGrant: (input) =>
+							iamApprover.deleteGrant(input).catch((cause) => {
+								throw settling ? cause : new RpcError({ type: 'forbidden', message: 'refused', httpStatus: 403 })
+							}),
+					},
+				}
+				await w.decide(request.id, w.ada, refusing)
+				await w.sweep()
+				expect((await w.shownTo(w.ada, request.id)).error).toContain('1 of the 2 roles it takes away are gone already')
+				expect(await w.rolesOf(w.cy)).toHaveLength(1)
+				await closing?.()
+				closing = null
+			}
+		})
+
+		test('an invitation is settled as done only for an account as it was asked for', async () => {
+			const w = await world()
+			const request = await w.ask({ invite: [{ email: 'new@example.test', affiliation: 'internal' }] })
+			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
+			await w.provisioning.principals.invite({ email: 'new@example.test', affiliation: 'external' })
+			expect((await settled(w, request.id)).state).toBe('failed')
+		})
+
 		test('an execution cut off after everything was done is settled as done', async () => {
 			const w = await world()
 			await w.give(w.cy, 'support')
@@ -485,25 +697,11 @@ for (const backend of iamAndControl) {
 			}
 			if (silent.iamApprover === undefined) throw new Error('no approver')
 			expect((await status(w.decide(request.id, w.uma, { ...silent, iamApprover: silent.iamApprover }))).status).toBe(503)
+			const { iamApprover } = uma
+			if (iamApprover === undefined) throw new Error('no approver')
+			const half = { ...uma, iamApprover: { ...iamApprover, standingAt: () => Promise.reject(new IamUnreachableError()) } }
+			expect((await status(w.decide(request.id, w.uma, half))).status).toBe(503)
 			expect(await w.rolesOf(w.cy)).toEqual([])
 		})
 	})
 }
-
-test('the page warns when an account change makes a person an administrator of the whole installation', () => {
-	const warningsOf = (to: string, person: { disabled: boolean; external: boolean; bootstrap: boolean }): string => {
-		const read = peopleKind.action({ appId: 'notes', env: 'prod', accounts: [{ email: 'boss@example.test', to }] })
-		if (!read.ok) throw new Error(read.error)
-		const { bootstrap, ...rest } = person
-		const before = {
-			people: [{ mailbox: 'boss@example.test', person: { id: 'p', label: 'boss', grants: [], account: { elsewhere: [], bootstrap }, ...rest } }],
-			roles: [],
-		}
-		return JSON.stringify(read.action.describe(JSON.stringify(before), true, null).steps?.[0]?.warnings ?? [])
-	}
-	expect(warningsOf('internal', { disabled: false, external: true, bootstrap: true })).toContain('becomes an administrator of the whole installation')
-	expect(warningsOf('enabled', { disabled: true, external: false, bootstrap: true })).toContain('becomes an administrator of the whole installation')
-	expect(warningsOf('enabled', { disabled: true, external: true, bootstrap: true })).toContain('once they are internal too')
-	expect(warningsOf('internal', { disabled: false, external: true, bootstrap: false })).toBe('[]')
-	expect(warningsOf('disabled', { disabled: false, external: false, bootstrap: true })).toBe('[]')
-})

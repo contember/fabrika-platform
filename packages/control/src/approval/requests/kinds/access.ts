@@ -13,7 +13,7 @@ import { isIamUnavailable, writeIamSchema } from '../../../iam-schema'
 import { type AccessSnapshot, approvedAccess } from '../../snapshot'
 import { administers, appGrantSchema, type CurrentGrant, type HeldGrant, heldGrantSchema, type IamPerson } from '../iam'
 import type { RequestActionContext, RequestApprover, RequestExecution, RequestExecutionContext, RequestKindContext } from '../kind'
-import { heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
+import { endAt, heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
 import { agentText, approvalRequestOf, ownText } from './shared'
 
 const MAX_GRANTS = 50
@@ -109,14 +109,22 @@ export type Bound = AccessBefore[number]
 const ADMIN_ROLE = 'admin'
 
 /** The grants an earlier application of the same id left that the commit's contract makes count again. */
-export const earlierHolders = z.object({ grants: z.array(appGrantSchema), more: z.boolean() })
+export const earlierHolders = z.object({
+	grants: z.array(appGrantSchema),
+	more: z.boolean(),
+	/** The named policies of IAM's own that some of them hold, which no schema write removes. */
+	policies: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
+})
 type EarlierHolders = z.infer<typeof earlierHolders>
 
 /** Null where Control reaches no IAM to read them from, which the page then says. */
 export async function earlierHoldersOf(c: RequestKindContext, app: string, declared: readonly string[]): Promise<EarlierHolders | null> {
 	if (c.iamGrants === undefined) return null
 	const { items, more } = await c.iamGrants.grantsAt(app)
-	return { grants: items.filter(({ roleKey }) => roleKey === null || roleKey === ADMIN_ROLE || declared.includes(roleKey)), more }
+	const policies = (await c.iamGrants.rolesAt(app)).filter(({ key, origin }) => origin === 'custom' && items.some(({ roleKey }) => roleKey === key))
+		.map(({ key, permissions }) => ({ key, permissions }))
+	const gives = (roleKey: string): boolean => roleKey === ADMIN_ROLE || declared.includes(roleKey) || policies.some(({ key }) => key === roleKey)
+	return { grants: items.filter(({ roleKey }) => roleKey === null || gives(roleKey)), more, policies }
 }
 
 const counts = ({ expiresAt }: Pick<HeldGrant, 'expiresAt'>): boolean => expiresAt === null || expiresAt > nowSeconds()
@@ -136,17 +144,24 @@ export function earlierFacts(earlier: EarlierHolders | undefined, app: string): 
 	if (earlier === undefined) return []
 	const reached = earlier.grants.filter(counts)
 	if (reached.length === 0) return [{ label: 'From an earlier application', value: ownText(`nobody holds a role at ${app} from before`) }]
-	return reached.map((grant) => ({
-		label: 'Holds access again',
-		value: ownText(
-			`${grant.principal.label}${grant.principal.type === 'service' ? ' (a key)' : ''}${grant.principal.disabled ? ' (disabled)' : ''}: ${
-				heldText(grant)
-			}, from an earlier application of this name`,
-		),
-	}))
+	const held = new Set(reached.map(({ roleKey }) => roleKey))
+	const policies = earlier.policies.filter(({ key }) => held.has(key))
+		.map(({ key, permissions }) => ({ label: `Policy ${key} may`, value: ownText(permissions.join(', ')) }))
+	return [
+		...reached.map((grant) => ({
+			label: 'Holds access again',
+			value: ownText(
+				`${grant.principal.label}${grant.principal.type === 'service' ? ' (a key)' : ''}${grant.principal.disabled ? ' (disabled)' : ''}: ${
+					heldText(grant)
+				}, from an earlier application of this name`,
+			),
+		})),
+		...policies,
+	]
 }
 
-export const holdsAsAsked = (grant: FirstGrant, held: Pick<HeldGrant, 'expiresAt'>): boolean => held.expiresAt === (grant.expiresAt ?? null)
+export const holdsAsAsked = (grant: FirstGrant, held: Pick<HeldGrant, 'scopeValues' | 'expiresAt' | 'valueExpiresAt'>): boolean =>
+	endAt(held, grant.scope ?? null) === (grant.expiresAt ?? null)
 
 export const asAsked = ({ role, scope }: FirstGrant) => ({ role, scope: scope ?? null })
 
@@ -265,12 +280,14 @@ export async function givenRoles(
 	const given: string[] = []
 	for (const [index, grant] of grants.entries()) {
 		const person = bound[index]?.person ?? null
-		if (person === null) continue
+		if (person === null) break
 		// One held before counts where it was this role then; the approver's own new one otherwise. Another person's is neither.
 		const before = new Map(person.grants.map((held) => [held.id, isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held)]))
 		const made = (held: CurrentGrant): boolean =>
 			isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held) && (before.get(held.id) ?? held.grantedBy === row.decided_by_id)
-		if ((await c.iamGrants.principalAt(person.id, app))?.grants.some(made) === true) given.push(grantName(grant))
+		// In order, so the first that is missing is where it stopped: one after it was held before, which is not the requester's to learn.
+		if ((await c.iamGrants.principalAt(person.id, app))?.grants.some(made) !== true) break
+		given.push(grantName(grant))
 	}
 	return given
 }

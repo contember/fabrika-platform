@@ -73,13 +73,14 @@ async function principalOf(c: RequestKindContext, input: GrantInput): Promise<Gr
 
 /** What a request binds of held grants, in one order, without who made each, which `follow` alone reads. */
 export function heldGrants(grants: readonly HeldGrant[]): HeldGrant[] {
-	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt }) => ({
+	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt, valueExpiresAt }) => ({
 		id,
 		roleKey,
 		permissions,
 		scopeType,
 		scopeValues,
 		expiresAt,
+		...(valueExpiresAt === undefined ? {} : { valueExpiresAt }),
 	})).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
@@ -103,11 +104,20 @@ export function scopeText(scope: GrantInput['scope']): string {
 	return scope === null ? 'application-wide' : `in ${scope.type} ${scope.value}`
 }
 
+/** When a held grant ends in the asked place, which an assignment may have moved for that place alone. */
+export function endAt(grant: Pick<HeldGrant, 'scopeValues' | 'expiresAt' | 'valueExpiresAt'>, scope: GrantInput['scope']): number | null {
+	const place = scope === null ? -1 : (grant.scopeValues?.indexOf(scope.value) ?? -1)
+	const own = grant.valueExpiresAt?.[place]
+	return own === undefined ? grant.expiresAt : own
+}
+
 export function heldText(grant: HeldGrant): string {
 	const what = grant.roleKey ?? `actions ${(grant.permissions ?? []).join(', ')}`
-	const where = grant.scopeType === null ? '' : ` in ${grant.scopeType} ${(grant.scopeValues ?? []).join(', ')}`
-	const until = grant.expiresAt === null ? '' : ` until ${new Date(grant.expiresAt * 1000).toISOString()}`
-	return `${what}${where}${until}`
+	const until = (end: number | null): string => end === null ? '' : ` until ${new Date(end * 1000).toISOString()}`
+	const ends = grant.valueExpiresAt
+	const places = (grant.scopeValues ?? []).map((value, index) => `${value}${ends === undefined ? '' : until(ends[index] ?? null)}`).join(', ')
+	const where = grant.scopeType === null ? '' : ` in ${grant.scopeType} ${places}`
+	return `${what}${where}${ends === undefined ? until(grant.expiresAt) : ''}`
 }
 
 export const createGrantKind = requestKind<GrantInput, GrantBefore>({

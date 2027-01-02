@@ -621,7 +621,7 @@ function describe(
 	try {
 		const action = actionOf(kind, row)
 		if (typeof action === 'string') return null
-		description = action.describe(row.before_json, full, storedResult(row.result_json) ?? null)
+		description = action.describe(row.before_json, full, settledResult(row) ?? null)
 	} catch {
 		return null
 	}
@@ -645,6 +645,11 @@ async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow)
 		? `every environment of ${row.app_id}; it has none yet`
 		: `every environment of ${row.app_id}: ${names(reach)}; ${protectedEnvs.length === 0 ? 'none is protected' : `protected: ${names(protectedEnvs)}`}`
 	return { label: 'Environments', value: { text, agent: false } }
+}
+
+/** The result of an execution that ended; until then the row holds its progress, which only its kind reads. */
+function settledResult(row: ApprovalRequestRow): JsonValue | undefined {
+	return row.state === 'executed' || row.state === 'failed' ? storedResult(row.result_json) : undefined
 }
 
 function storedResult(text: string | null): JsonValue | undefined {
@@ -671,11 +676,16 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	// Why one who holds the actions is still not shown it, where the kind keeps it to those who may approve it.
 	const unshown = !permitted || kind?.shownToApprover !== true
 		? null
+		// An agent approves nothing, and why a person may not would tell it what IAM holds.
+		: !isConsolePerson(c.auth, c.admission)
+		? 'only a person who may approve it sees it'
 		: typeof action === 'string'
 		? 'this Control cannot read what it asks for'
 		: await saidRefusal(c, kind, action, row)
 	const full = permitted && unshown === null
-	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates)) ? storedResult(row.result_json) : undefined
+	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates))
+		? settledResult(row)
+		: undefined
 	const description = describe(c, row, kind, full, unshown)
 	const target = description === null || typeof action === 'string' ? null : action.target()
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null

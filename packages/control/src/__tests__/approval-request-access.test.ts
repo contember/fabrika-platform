@@ -421,6 +421,7 @@ for (const backend of iamAndControl) {
 			const earlier = iamGrantsReader({
 				...w.iamAdmin,
 				grants: w.iamAdmin.grants,
+				roles: w.iamAdmin.roles,
 				principals: new Proxy(w.iamAdmin.principals, {
 					get: (target, name, receiver) => name === 'list' ? () => target.list({ type: 'user' }) : Reflect.get(target, name, receiver),
 				}),
@@ -542,6 +543,32 @@ for (const backend of iamAndControl) {
 			expect(JSON.stringify(shown)).not.toContain('cy@example.test')
 			expect((await status(w.decide(request.id, w.eve))).status).toBe(403)
 			expect(await w.db.registry.getApp('notes')).toBeNull()
+		})
+
+		test('a named policy an earlier application left counts as a role does: the page says what it gives and who holds it', async () => {
+			const w = await world()
+			await w.iamSchema.apply({ app: APP, schema: schemaOf(['notes.read']), signal: AbortSignal.timeout(5000) })
+			await w.iamAdmin.policies.create({ app: APP, policy: { key: 'ops', name: 'Ops', permissions: ['notes.read'] } })
+			await earlierHolder(w, w.cy, 'ops')
+			const request = await w.ask([])
+			const shown = JSON.stringify((await getApprovalRequestUseCase(await w.person(w.ada), request.id)).description)
+			for (const part of ['cy@example.test: ops, from an earlier application', 'Policy ops may', 'notes.read']) expect(shown).toContain(part)
+			expect((await status(w.decide(request.id, w.eve))).status).toBe(403)
+		})
+
+		test('an agent that may carry out a setup itself does not read whether anybody holds a role from before', async () => {
+			const descriptions: string[] = []
+			for (const held of [false, true]) {
+				const w = await world()
+				if (held) await earlierHolder(w, w.cy)
+				const request = await w.ask([])
+				const own = await getApprovalRequestUseCase({ ...w.agent, auth: (await w.person(w.eve)).auth }, request.id)
+				descriptions.push(JSON.stringify(own.description).replaceAll(request.id, 'request'))
+				await closing?.()
+				closing = null
+			}
+			expect(descriptions[1]).toBe(descriptions[0])
+			expect(descriptions[0]).not.toContain('nobody holds a role')
 		})
 
 		test('more earlier grants than IAM answers are warned of, and approved they do nothing', async () => {

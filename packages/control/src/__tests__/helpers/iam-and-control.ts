@@ -73,7 +73,7 @@ export const iamAndControl: readonly Backend[] = [
 ]
 
 /** IAM's own app behind the transport Control's IAM gateway and its provisioning client use. */
-export function iamTransport(repositories: IamRepositories): HttpService {
+export function iamTransport(repositories: IamRepositories, bootstrapAdmins: readonly string[] = []): HttpService {
 	return {
 		fetch: (request) =>
 			createIamApp().fetch(request, {
@@ -82,7 +82,7 @@ export function iamTransport(repositories: IamRepositories): HttpService {
 				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
-				IAM_BOOTSTRAP_ADMINS: '[]',
+				IAM_BOOTSTRAP_ADMINS: JSON.stringify(bootstrapAdmins),
 				ENVIRONMENT: 'stage',
 				ISSUER: IAM_ORIGIN,
 				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
