@@ -5,6 +5,7 @@
 import type { RequestKindRegistry } from './kind'
 import { recoverDataOperationKind, resumeAppEnvKind, setBackupScheduleKind, startDataOperationKind, suspendAppEnvKind } from './kinds/data'
 import { deleteAppEnvKind, deleteAppKind } from './kinds/deletions'
+import { eraseDataOriginalsKind } from './kinds/erase-originals'
 import { createGrantKind } from './kinds/grants'
 import { provisionKeyKind } from './kinds/keys'
 import { peopleKind } from './kinds/people'
@@ -43,6 +44,7 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		resumeAppEnvKind,
 		startDataOperationKind,
 		recoverDataOperationKind,
+		eraseDataOriginalsKind,
 		createGrantKind,
 		peopleKind,
 		policyKind,

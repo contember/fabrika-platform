@@ -19,6 +19,7 @@
 import { runBackupSchedule } from '../backups'
 import { runMaintenance } from '../cron'
 import { devSandboxDepsOf, maintainDevSandboxes } from '../dev/service'
+import { runOriginalErasures } from '../original-erasure'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import { operationDeploys } from '../run-lifecycle'
 import {
@@ -53,6 +54,14 @@ async function main(createRuntime: () => Runtime): Promise<void> {
 						...(runtime.provider.filesRelocation === undefined ? {} : { files: runtime.provider.filesRelocation }),
 						...(runtime.provider.dumpUploads === undefined ? {} : { dumpUploads: runtime.provider.dumpUploads }),
 						...(runtime.provider.databaseExports === undefined ? {} : { databaseExports: runtime.provider.databaseExports }),
+					}),
+				erasures: async () =>
+					await runOriginalErasures({
+						repositories: repositories(runtime.env),
+						lock: locks(runtime.env),
+						ops: opsTransport,
+						...(runtime.provider.filesRelocation === undefined ? {} : { files: runtime.provider.filesRelocation }),
+						clock: Date.now,
 					}),
 			}),
 			reconcile: () =>

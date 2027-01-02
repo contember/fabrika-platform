@@ -112,6 +112,8 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'data.start': { category: 'data' },
 	'data.recover': { category: 'data' },
 	'data.backups.setSchedule': { category: 'data' },
+	'data.originals.erase': { category: 'data' },
+	'data.originals.stop': { exempt: 'keeps what an erasure has not deleted yet; nothing to approve' },
 	'data.imports.upload': {
 		exempt:
 			'hands out upload URLs under a key no deploy lists and no backup is taken under; the import of what is uploaded is a data.start that always waits for a person',
@@ -168,6 +170,7 @@ const GATED_INPUTS: Readonly<Record<string, JsonValue>> = {
 	'data.start': { appId: 'notes', env: 'prod', kind: 'maintenance', mode: 'read-only' },
 	'data.recover': { appId: 'notes', env: 'prod', operationId: 'op-1', resolution: 'open' },
 	'data.backups.setSchedule': { appId: 'notes', env: 'prod', daily: false },
+	'data.originals.erase': { appId: 'notes', env: 'prod', digest: 'a'.repeat(64) },
 }
 
 describe("every mutation judged by a category meets the gate on a non-person's write", () => {

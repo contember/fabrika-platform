@@ -21,6 +21,7 @@ import {
 	dataOperationListInputSchema,
 	type DataRecoveryDto,
 	ENVIRONMENT_MCP_MODES,
+	eraseDataOriginalsInputSchema,
 	githubSourceConnectionListInputSchema,
 	type MailContentDto,
 	type MailMessageDetailDto,
@@ -49,6 +50,7 @@ import { dataImportUploadUseCase } from './api/data-import'
 import { applicationExceptionsUseCase, dataJurisdictionSettingUseCase, readDataJurisdictionUseCase } from './api/data-jurisdiction'
 import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
+import { eraseDataOriginalsUseCase, readDataOriginalsUseCase, stopDataOriginalsErasureUseCase } from './api/data-originals'
 import { fail } from './api/domain'
 import { listFleetUseCase } from './api/fleet'
 import {
@@ -836,6 +838,25 @@ export function createControlRpcRouter(
 							() => setBackupScheduleUseCase(dataContext(ctx), input),
 						)
 					})
+				),
+			}),
+			// What a move left outside the data jurisdiction. An erasure is for good, so only a person in the console starts one.
+			originals: rpc.router({
+				plan: rpc.procedure.input(dataEnvironment).query(({ ctx, input }) =>
+					controlCall(() => readDataOriginalsUseCase(dataContext(ctx), input, ctx.request.signal))
+				),
+				erase: rpc.procedure.input(eraseDataOriginalsInputSchema).mutation(({ ctx, input }) =>
+					controlCall(async () => {
+						await requireDataEnvironment(dataContext(ctx), CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
+						return gated(
+							ctx,
+							{ kind: 'data.originals.erase', category: 'data', coordinates: { appId: input.appId, env: input.env }, input, alwaysWaits: true },
+							() => eraseDataOriginalsUseCase(dataContext(ctx), input),
+						)
+					})
+				),
+				stop: rpc.procedure.input(dataEnvironment).mutation(({ ctx, input }) =>
+					controlCall(() => stopDataOriginalsErasureUseCase(dataContext(ctx), input))
 				),
 			}),
 		}),

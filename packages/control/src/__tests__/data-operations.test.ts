@@ -108,6 +108,10 @@ class FakeObject implements OpsTransport {
 		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
 	}
 
+	erase(): Promise<OpsDataAnswer<never>> {
+		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
+	}
+
 	transitions(): { generation: number; mode: string }[] {
 		return this.sent.flatMap((sent) => sent.op === 'state' ? [{ generation: sent.generation, mode: sent.mode }] : [])
 	}
@@ -723,6 +727,20 @@ describe('the HTTP ops transport', () => {
 			redirect: 'manual',
 			body: transition,
 		}])
+	})
+
+	test('`erase` names its object, parses what it holds strictly, and reads an older release as no usable answer', async () => {
+		const contents = { sizeBytes: 0, tables: [], migrations: [], entries: 0 }
+		const request = { object: 'application', step: 'erase', contents: 'a'.repeat(64) } as const
+		const { ops, sent } = await transport(() => Response.json({ step: 'erase', contents }))
+		expect(await ops.erase(TARGET, request, signal)).toEqual({ kind: 'ok', value: { step: 'erase', contents } })
+		expect(sent).toMatchObject([{ url: 'https://crm.example.com/__fabrika/ops/erase', redirect: 'manual', body: request }])
+		const looked = await transport(() => Response.json({ step: 'look', contents }))
+		expect(await looked.ops.erase(TARGET, request, signal)).toMatchObject({ kind: 'unavailable' })
+		const changed = await transport(() => Response.json({ refused: 'contents_changed', table: null }, { status: 422 }))
+		expect(await changed.ops.erase(TARGET, request, signal)).toEqual({ kind: 'refused', refusal: { refused: 'contents_changed', table: null } })
+		const older = await transport(refusal)
+		expect((await older.ops.erase(TARGET, request, signal)).kind).toBe('unavailable')
 	})
 
 	test("`migrate`'s 422 is the new version's failed migrating boot, parsed strictly; its 500 is no answer", async () => {

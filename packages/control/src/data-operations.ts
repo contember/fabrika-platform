@@ -20,6 +20,8 @@ import {
 	type OpsDataRefusal,
 	type OpsDumpManifest,
 	type OpsDumpTable,
+	type OpsEraseAck,
+	type OpsEraseRequest,
 	type OpsExportBeginAck,
 	type OpsExportCompleteAck,
 	type OpsExportPartAck,
@@ -53,6 +55,7 @@ import {
 	parseApplicationObjects,
 	parseOpsContentView,
 	parseOpsDataRefusal,
+	parseOpsEraseAck,
 	parseOpsExportBeginAck,
 	parseOpsExportCompleteAck,
 	parseOpsExportPartAck,
@@ -177,6 +180,8 @@ export interface OpsTransport {
 	export(target: OpsTarget, request: OpsExportRequest, signal: AbortSignal): Promise<OpsDataAnswer<OpsExportAck>>
 	import(target: OpsTarget, request: OpsImportRequest, signal: AbortSignal): Promise<OpsDataAnswer<OpsImportAck>>
 	restore(target: OpsTarget, request: OpsRestoreRequest, signal: AbortSignal): Promise<OpsDataAnswer<OpsRestoreAck>>
+	/** Reads or empties an object a move left outside the jurisdiction (ADR-0113 §5); a release before it gives no usable answer. */
+	erase(target: OpsTarget, request: OpsEraseRequest, signal: AbortSignal): Promise<OpsDataAnswer<OpsEraseAck>>
 }
 
 /**
@@ -1474,7 +1479,7 @@ async function strandedMove(deps: { repositories: RecoveryRecords }, target: Ops
  * nothing. The operation's own end does, a recovery that opened past it does, and so does any later deploy, which puts the
  * recorded pointer into effect: recovering the operation after that would move the environment back.
  */
-async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, target: OpsTarget): Promise<DataOperationRow | null> {
+export async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, target: OpsTarget): Promise<DataOperationRow | null> {
 	const { dataOperations, restores, relocations, runs } = deps.repositories
 	const move = await dataOperations.latestPointerMove(target.appId, target.env)
 	if (move === null || move.state === 'succeeded' || (move.state === 'failed' && failedOpen(move))) return null
@@ -1505,7 +1510,7 @@ function gateRefused(operation: DataOperationRow): boolean {
 	return operation.kind !== 'migrate' && operation.state === 'failed' && REWIND_GATE_CODES.has(operation.error_code)
 }
 
-async function latestOperation(
+export async function latestOperation(
 	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
 	target: OpsTarget,
 ): Promise<DataOperationRow | null> {
@@ -4931,7 +4936,7 @@ function reopenedRestoreCode(backup: BackupRow, restore: RestoreRow): string {
  * applied, the clone applied too, under the same checksum. The clone holds the original's data as it was frozen, and
  * the original at an earlier time can only miss migrations, never hold another.
  */
-function ledgerWithin(original: readonly OpsMigration[], clone: readonly OpsMigration[]): boolean {
+export function ledgerWithin(original: readonly OpsMigration[], clone: readonly OpsMigration[]): boolean {
 	const key = (row: OpsMigration): string => JSON.stringify([row.bundle, row.name, row.checksum])
 	const applied = new Set(clone.map(key))
 	return original.every((row) => applied.has(key(row)))
@@ -5102,8 +5107,8 @@ export function httpOpsTransport(deps: HttpOpsTransportDeps): OpsTransport {
 
 	async function data<T>(
 		target: OpsTarget,
-		operation: 'export' | 'import' | 'restore',
-		body: OpsExportRequest | OpsImportRequest | OpsRestoreRequest,
+		operation: 'export' | 'import' | 'restore' | 'erase',
+		body: OpsExportRequest | OpsImportRequest | OpsRestoreRequest | OpsEraseRequest,
 		signal: AbortSignal,
 		parse: (body: unknown) => T | null,
 	): Promise<OpsDataAnswer<T>> {
@@ -5131,10 +5136,22 @@ export function httpOpsTransport(deps: HttpOpsTransportDeps): OpsTransport {
 		export: (target, request, signal) => data(target, 'export', request, signal, (body) => parseExportAck(request, body)),
 		import: (target, request, signal) => data(target, 'import', request, signal, (body) => parseImportAck(request, body)),
 		restore: (target, request, signal) => data(target, 'restore', request, signal, (body) => parseRestoreAck(request, body)),
+		erase: (target, request, signal) =>
+			data(target, 'erase', request, signal, (body) => {
+				const ack = parseOpsEraseAck(body)
+				return ack?.step === request.step ? ack : null
+			}),
 	}
 }
 
-type OpsRequest = OpsInspectRequest | OpsStateRequest | OpsMigrateRequest | OpsExportRequest | OpsImportRequest | OpsRestoreRequest
+type OpsRequest =
+	| OpsInspectRequest
+	| OpsStateRequest
+	| OpsMigrateRequest
+	| OpsExportRequest
+	| OpsImportRequest
+	| OpsRestoreRequest
+	| OpsEraseRequest
 
 /** A 200 or a 409 of a mutating request, parsed: the stale refusal names what the object published. */
 function settled<T>(answer: { readonly status: number; readonly body: unknown }, parse: (body: unknown) => T | null): OpsFencedAnswer<T> {

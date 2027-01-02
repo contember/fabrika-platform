@@ -1328,6 +1328,16 @@ export * from './approval-policy.js'
 export * from './approval-requests.js'
 export * from './approval-step-up.js'
 export * from './approval-view.js'
+export {
+	type DataOriginalBucket,
+	type DataOriginalObject,
+	type DataOriginalsDto,
+	type DataOriginalsErasureDto,
+	type DataOriginalsPlan,
+	type EraseDataOriginalsInput,
+	eraseDataOriginalsInputSchema,
+	ORIGINALS_DIGEST_PATTERN,
+} from './data-originals.js'
 export * from './requested-keys.js'
 export type {
 	AdoptNamespaceInput,

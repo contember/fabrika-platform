@@ -220,6 +220,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0074_app_env_mcp.sql' },
 			{ bundle: 'control', name: '0075_stalled_migration.sql' },
 			{ bundle: 'control', name: '0076_move_into_jurisdiction.sql' },
+			{ bundle: 'control', name: '0077_original_erasures.sql' },
 		])
 	})
 
@@ -259,6 +260,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'app_env_application_objects',
 				'app_env_restores',
 				'app_env_relocations',
+				'app_env_original_erasures',
 				'approval_requests',
 				'approval_plans',
 				'approval_plan_entries',

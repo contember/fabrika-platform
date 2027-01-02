@@ -85,6 +85,10 @@ class FakeObject implements OpsTransport {
 	restore(): Promise<OpsDataAnswer<never>> {
 		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
 	}
+
+	erase(): Promise<OpsDataAnswer<never>> {
+		return Promise.resolve({ kind: 'unavailable', reason: 'invalid_answer' })
+	}
 }
 
 interface ProxyRecording {
