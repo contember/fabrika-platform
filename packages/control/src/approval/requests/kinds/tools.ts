@@ -126,8 +126,8 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		const summary = [ownText(`${serves ? 'Serve' : 'Stop serving'} the tools of ${appId}@${env} ${serves ? 'to' : 'for'} the agents people sign in`)]
 		if (before === null) return { summary, facts: [] }
 		const same = before.mcp === mcp
-		// A namespace's proxy is published with what every member declares; a workspace it cannot read it leaves out.
-		const stuck = !before.dev && before.namespaceId !== null && before.unreadable.length > 0
+		// A deploy and a namespace's proxy both read the published version first; an unreadable workspace is left out instead.
+		const stuck = !before.dev && before.unreadable.length > 0
 		const named = before.tools.length === 0 && before.unreadable.length === 0
 			? [{
 				label: 'Tool',
@@ -193,9 +193,12 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 				{
 					label: 'Takes effect',
 					value: ownText(
-						before.namespaceId === null
+						stuck
+							? `not before Control can read again what ${env} declares`
+							: before.namespaceId === null
 							? publishedBy(env)
-							: `once the proxy of the deployment namespace ${before.namespaceId} takes it over, in minutes; until then it serves what it did`,
+							: `once the proxy of the deployment namespace ${before.namespaceId} is published with it, in minutes if nothing else there holds that back; `
+								+ 'until then it serves what it did',
 					),
 				},
 			],
@@ -204,11 +207,18 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 					warnings: [
 						...(stuck
 							? [ownText(
-								`The proxy cannot be published while what ${env} declares cannot be read: until another version of ${env} is deployed, it may go on serving the tools`,
+								`What ${env} declares cannot be read, so neither its proxy nor another version of it can be published, and the tools may go on being served. `
+									+ 'Approving only stores the setting; who operates the installation has to make it readable first',
 							)]
 							: []),
-						...(before.suspended ? [ownText(`A suspension of ${env} was recorded when this was asked: while it is in force, ${env} serves nothing`)] : []),
-						...(same
+						...(before.suspended
+							? [
+								ownText(
+									`A suspension of ${env} was recorded when this was asked. Do not count on it to keep agents from the tools, or from the list of them`,
+								),
+							]
+							: []),
+						...(same && !stuck
 							? [ownText(
 								before.namespaceId === null
 									? `It was set so already when this was asked, and approving changes nothing: only a deploy of ${env} brings what is served in line`

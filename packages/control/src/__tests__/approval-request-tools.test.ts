@@ -259,13 +259,18 @@ describe('serving tools as an approval request', () => {
 			await w.d1.prepare(`UPDATE app_envs SET published_snapshot_json = '{}'`).run()
 			expect((await status(w.ask('cli'))).status).toBe(409)
 			const { id } = await w.ask('off')
-			// The namespace's proxy is published from the same snapshot, so that fails until another version is deployed.
-			expect((await w.page(id)).includes('it may go on serving the tools')).toBe(namespace)
+			// A deploy and the namespace's proxy read the same snapshot first, so neither can carry the setting yet.
+			const page = await w.page(id)
+			for (const said of ['the tools may go on being served', 'not before Control can read again']) expect(page).toContain(said)
+			for (const untrue of ['in minutes', 'a deploy of prod publishes the setting']) expect(page).not.toContain(untrue)
 			w.state.failRepublish = namespace
 			expect((await w.decide(id)).state).toBe(namespace ? 'unknown' : 'executed')
 			await w.sweep()
 			const ended = await w.read(id)
 			expect([ended.state, await w.mode()]).toEqual(['executed', 'off'])
+			const again = await w.page((await w.ask('off')).id)
+			expect(again).toContain('the tools may go on being served')
+			for (const untrue of ['published again', 'only a deploy of prod brings']) expect(again).not.toContain(untrue)
 			expect(JSON.stringify(ended.result).includes('did not see the proxy take it over')).toBe(namespace)
 		}
 	})
@@ -275,7 +280,7 @@ describe('serving tools as an approval request', () => {
 		await fixtureProtect(w.db.registry, w.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY))
 		await w.d1.prepare('UPDATE app_envs SET suspended_at = 1').run()
 		const page = await w.page((await w.ask('cli')).id)
-		for (const said of ['maybe nobody', 'while it is in force']) expect(page).toContain(said)
+		for (const said of ['maybe nobody', 'Do not count on it']) expect(page).toContain(said)
 	})
 
 	test('an execution that lost its lease writes nothing, since the sweep may have settled it', async () => {
