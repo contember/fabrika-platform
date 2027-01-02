@@ -126,6 +126,8 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		const summary = [ownText(`${serves ? 'Serve' : 'Stop serving'} the tools of ${appId}@${env} ${serves ? 'to' : 'for'} the agents people sign in`)]
 		if (before === null) return { summary, facts: [] }
 		const same = before.mcp === mcp
+		// A namespace's proxy is published with what every member declares; a workspace it cannot read it leaves out.
+		const stuck = !before.dev && before.namespaceId !== null && before.unreadable.length > 0
 		const named = before.tools.length === 0 && before.unreadable.length === 0
 			? [{
 				label: 'Tool',
@@ -135,6 +137,14 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			}]
 			: before.tools.map((tool) => ({ label: 'Tool', value: ownText(tool) }))
 		const tools = [
+			{
+				label: 'Where the data goes',
+				value: ownText(
+					`what a tool answers is read by the model of that agent, which this installation does not run${
+						serves ? '' : '; that ends once this takes effect'
+					}`,
+				),
+			},
 			...named,
 			...before.unreadable.map((where) => ({ label: 'Tool', value: ownText(`not known: what ${where} declares cannot be read`) })),
 			{
@@ -159,17 +169,13 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 									+ 'allowed it. It reaches the endpoints that admit agents already; no role or grant changes',
 							),
 						},
-						{
-							label: 'Where the data goes',
-							value: ownText('what a tool answers is read by the model of that agent, which this installation does not run'),
-						},
 						...tools,
 						...(before.tools.length === 0 ? [] : [{
 							label: 'Who checked them',
 							value: ownText(
 								before.protected && !before.dev
-									? `not known here: one added before ${env} was protected, or let through by its approval modes, was approved by nobody`
-									: 'nobody had to: a version deployed here, and how its tools are described, waits for no approval',
+									? `maybe nobody: a version deployed before ${env} was protected, or let through by its approval modes, needed no approval`
+									: 'maybe nobody: a version deployed here, and how its tools are described, waits for no approval',
 							),
 						}]),
 						{
@@ -193,10 +199,15 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 					),
 				},
 			],
-			...(same || before.suspended
+			...(same || before.suspended || stuck
 				? {
 					warnings: [
-						...(before.suspended ? [ownText(`${env} was suspended when this was asked: it serves nothing until it is resumed`)] : []),
+						...(stuck
+							? [ownText(
+								`The proxy cannot be published while what ${env} declares cannot be read: until another version of ${env} is deployed, it may go on serving the tools`,
+							)]
+							: []),
+						...(before.suspended ? [ownText(`A suspension of ${env} was recorded when this was asked: while it is in force, ${env} serves nothing`)] : []),
 						...(same
 							? [ownText(
 								before.namespaceId === null

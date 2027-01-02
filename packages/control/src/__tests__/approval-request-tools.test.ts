@@ -195,6 +195,7 @@ describe('serving tools as an approval request', () => {
 		expect(off).toContain('Stop serving')
 		expect(off).toContain('get_task')
 		expect(off).toContain('the proxy is published again')
+		expect(off).toContain('that ends once this takes effect')
 	})
 
 	test('where a deploy carries the setting, the page tells it from what is served now', async () => {
@@ -251,22 +252,30 @@ describe('serving tools as an approval request', () => {
 		expect([await w.mode(), w.state.republished]).toEqual(['off', 0])
 	})
 
-	test('the published version of an ordinary environment cannot be read: only stopping is asked for, and it ends executed', async () => {
-		const w = await world()
-		await w.store('cli')
-		await w.d1.prepare(`UPDATE app_envs SET published_snapshot_json = '{}'`).run()
-		expect((await status(w.ask('cli'))).status).toBe(409)
-		const { id } = await w.ask('off')
-		expect((await w.decide(id)).state).toBe('executed')
-		expect([await w.mode(), w.state.republished]).toEqual(['off', 1])
+	test('the published version of an ordinary environment cannot be read: only stopping is asked for', async () => {
+		for (const namespace of [false, true]) {
+			const w = await world({ namespace })
+			await w.store('cli')
+			await w.d1.prepare(`UPDATE app_envs SET published_snapshot_json = '{}'`).run()
+			expect((await status(w.ask('cli'))).status).toBe(409)
+			const { id } = await w.ask('off')
+			// The namespace's proxy is published from the same snapshot, so that fails until another version is deployed.
+			expect((await w.page(id)).includes('it may go on serving the tools')).toBe(namespace)
+			w.state.failRepublish = namespace
+			expect((await w.decide(id)).state).toBe(namespace ? 'unknown' : 'executed')
+			await w.sweep()
+			const ended = await w.read(id)
+			expect([ended.state, await w.mode()]).toEqual(['executed', 'off'])
+			expect(JSON.stringify(ended.result).includes('did not see the proxy take it over')).toBe(namespace)
+		}
 	})
 
-	test('the page claims no approval of a tool it cannot know of, and says that a suspended environment serves nothing', async () => {
+	test('the page claims neither an approval of a tool nor a suspension in force, which it cannot know', async () => {
 		const w = await world()
 		await fixtureProtect(w.db.registry, w.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY))
 		await w.d1.prepare('UPDATE app_envs SET suspended_at = 1').run()
 		const page = await w.page((await w.ask('cli')).id)
-		for (const said of ['was approved by nobody', 'serves nothing until it is resumed']) expect(page).toContain(said)
+		for (const said of ['maybe nobody', 'while it is in force']) expect(page).toContain(said)
 	})
 
 	test('an execution that lost its lease writes nothing, since the sweep may have settled it', async () => {
