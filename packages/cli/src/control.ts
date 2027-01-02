@@ -375,8 +375,8 @@ actions at one application, never more than that person may:
   deploy    read, and deploy.trigger
   operate   deploy, secret.manage, app.manage and operations.triage
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
-            relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
-            \`data\` category may still wait for a person
+            relocate-files, move-into-jurisdiction, erase-originals, import, backups schedule); a protected
+            environment's \`data\` category may still wait for a person, and an erasure or an import always does
   request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\`,
             \`request-tools\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
             \`register\` stored as a request; nothing else
