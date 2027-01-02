@@ -22,6 +22,7 @@ export {
 	useQuery,
 } from './hooks'
 export { useLiveStatus } from './live'
+export { type PresenceState, useOnline, usePresence } from './presence'
 export { FabrikaProvider, type FabrikaProviderProps } from './provider'
 export type {
 	ClientGroup,

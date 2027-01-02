@@ -193,6 +193,12 @@ export interface DataHandles {
 	 * the caller's own row (`ctx.caller` of `@fabrika/app`). No handle of an application reaches it.
 	 */
 	rowsNaming(table: string, column: string, value: string): Promise<readonly Readonly<Record<string, unknown>>[]>
+	/**
+	 * Whether the object of a `Ref` is there for its action, as `ctx.db.target.get()` would find it: the conditions of the
+	 * row and of the relations count (`when`, `relationWhen`). True where nothing states one: a dimension no table owns, or an
+	 * action that its table does not name.
+	 */
+	isThere(capability: unknown): Promise<boolean>
 }
 
 /** The data side of one bound layer, which only the framework reaches (`@fabrika/db/framework`). */
@@ -377,6 +383,24 @@ function handlesOf(parts: DataLayerParts, site: DataSite): DataHandles {
 				soleReach(model.actions.read[0] ?? ''),
 			)
 			return page.items
+		},
+		isThere: async (capability: unknown) => {
+			site.check()
+			const grant = resolved(parts, capability)
+			if (grant.kind !== 'ref') {
+				throw new CapabilityError('wrong_capability', `whether an object is there is asked by a Ref, not by ${describeGrant(grant)}`)
+			}
+			const owner = ownerOf(parts.models, grant.dimension)
+			// Only an action that the table names has a condition there; for another one the object itself was looked up already.
+			if (owner === undefined || !namesAction(owner, grant.action)) return true
+			const context = parts.contextOf(owner.name)
+			try {
+				await selectOne(context, run, refRows(context, namedRef(context, capability, grant.dimension)), [keyOf(owner)])
+				return true
+			} catch (error) {
+				if (error instanceof NotFoundError) return false
+				throw error
+			}
 		},
 	})
 }

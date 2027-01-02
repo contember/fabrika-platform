@@ -114,6 +114,7 @@ describe('an object that lies elsewhere than the platform says does not start', 
 				acceptWebSocket: () => {},
 				getWebSockets: () => [],
 				setWebSocketAutoResponse: () => {},
+				getWebSocketAutoResponseTimestamp: () => null,
 				blockConcurrencyWhile: unused,
 			}
 			return new FabrikaLiveObject(state, env)

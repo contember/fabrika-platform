@@ -3,6 +3,7 @@
 import { bindingLive, FabrikaLiveObject, type LiveObjectState, withLiveSocket } from '../../cloudflare/live'
 import { callerSchema, changeSchema, endsSchema } from '../../live/port'
 import { admitted } from './live-admitted'
+import { RULES } from './live-room-rules'
 
 /** Says when the object comes into memory, which it does again after it slept, and when it is woken or writes an alarm. */
 export class FabrikaLive extends FabrikaLiveObject {
@@ -21,9 +22,11 @@ export class FabrikaLive extends FabrikaLiveObject {
 				acceptWebSocket: (socket, tags) => state.acceptWebSocket(socket, tags),
 				getWebSockets: (tag) => state.getWebSockets(tag),
 				setWebSocketAutoResponse: (pair) => state.setWebSocketAutoResponse(pair),
+				getWebSocketAutoResponseTimestamp: (socket) => state.getWebSocketAutoResponseTimestamp(socket),
 				blockConcurrencyWhile: (callback) => state.blockConcurrencyWhile(callback),
 			},
 			env,
+			env['ROOMS'] === 'yes' ? RULES : null,
 		)
 		console.log('live: constructed')
 	}

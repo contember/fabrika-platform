@@ -5,46 +5,8 @@ import { describe, expect, test } from 'bun:test'
 import type { WhosePage } from '../client/caller'
 import { LiveClient, type LivePorts, type LiveQueries, type LiveSocketEvents, type LiveStatus, POLL_MS, steadyClock } from '../client/live'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
+import { Clock } from './fixtures/live-clock'
 import { keys } from './fixtures/live-pages'
-
-class Clock {
-	time = 1_000_000
-	/** How long the computer slept, while its timers stood still. */
-	slept = 0
-	#timers = new Set<{ readonly at: number; readonly run: () => void }>()
-	now = (): number => this.time + this.slept
-	/** How far the person's clock was set back. */
-	back = 100_000
-	date = (at: number): number => at - this.back
-
-	after = (ms: number, run: () => void): () => void => {
-		const timer = { at: this.time + ms, run }
-		this.#timers.add(timer)
-		return () => this.#timers.delete(timer)
-	}
-
-	get waiting(): number {
-		return this.#timers.size
-	}
-
-	/** Lets `ms` pass, timer by timer, and the answers of the requests each started. */
-	async pass(ms: number): Promise<void> {
-		const end = this.time + ms
-		for (;;) {
-			await answered()
-			const next = [...this.#timers].filter(({ at }) => at <= end).sort((left, right) => left.at - right.at)[0]
-			if (next === undefined) break
-			this.#timers.delete(next)
-			this.time = Math.max(this.time, next.at)
-			next.run()
-		}
-		this.time = end
-	}
-}
-
-const answered = async (): Promise<void> => {
-	for (let turn = 0; turn < 10; turn++) await Promise.resolve()
-}
 
 /** One connection as the hub sees it. */
 class Side {

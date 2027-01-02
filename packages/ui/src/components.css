@@ -816,6 +816,48 @@ a.fui-button:hover {
 	background: var(--fui-danger-soft);
 }
 
+/* PresenceAvatars */
+
+.fui-presence {
+	display: flex;
+	padding: 0;
+	margin: 0;
+	list-style: none;
+}
+
+.fui-presence__person {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--fui-presence-size);
+	height: var(--fui-presence-size);
+	font-size: var(--fui-text-xs);
+	font-weight: var(--fui-weight-semibold);
+	color: var(--fui-text-muted);
+	background: var(--fui-surface-muted);
+	border: var(--fui-focus-width) solid var(--fui-surface);
+	border-radius: 50%;
+}
+
+.fui-presence__person + .fui-presence__person {
+	margin-left: calc(-1 * var(--fui-space-1));
+}
+
+.fui-presence__person--active {
+	color: var(--fui-accent-contrast);
+	background: var(--fui-accent);
+}
+
+/* TypingLine */
+
+.fui-typing {
+	min-height: calc(var(--fui-text-sm) * var(--fui-line-height));
+	margin: 0;
+	font-size: var(--fui-text-sm);
+	line-height: var(--fui-line-height);
+	color: var(--fui-text-muted);
+}
+
 /* DataTable */
 
 .fui-data-table {

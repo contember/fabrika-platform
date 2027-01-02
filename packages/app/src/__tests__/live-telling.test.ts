@@ -236,6 +236,10 @@ class Hub implements LivePort {
 		if (this.keeps) throw new Error('the hub is away')
 		this.ended.push(...ends.map(({ principal }) => principal))
 	}
+	visible(): Promise<readonly string[]> {
+		return Promise.resolve([])
+	}
+
 	async publish(change: LiveChange): Promise<void> {
 		await this.during(change)
 		if (this.away) throw new Error('the hub is away')

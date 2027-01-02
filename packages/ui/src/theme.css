@@ -81,6 +81,8 @@
 	/* A progress bar's thickness, and a stepper's numbered marker. */
 	--fui-progress-height: 6px;
 	--fui-step-marker-size: 24px;
+	/* The mark of somebody who is there too. */
+	--fui-presence-size: 28px;
 	/* The navigation drawer on a narrow screen, and how long it takes to slide in. */
 	--fui-drawer-width: 288px;
 	--fui-drawer-duration: 200ms;

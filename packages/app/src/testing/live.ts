@@ -44,6 +44,11 @@ export class RecordingLive implements LivePort {
 		}
 	}
 
+	/** Nobody holds a connection here. */
+	async visible(): Promise<readonly string[]> {
+		return []
+	}
+
 	async publish({ topics }: LiveChange): Promise<void> {
 		this.news.push({ at: Date.now(), topics: new Set(topics) })
 	}

@@ -2,6 +2,7 @@
 // environment), how the page learns of changes, and the public values the contract names; nothing else of the environment.
 
 import { type ContractArtifact, FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
+import { showsPeople } from '../contract/defaults'
 import type { CapturedEnvironment } from './environment'
 import { isCredentialed } from './hop'
 
@@ -17,6 +18,8 @@ export interface BrowserConfig {
 	 * mount, whose visitor may open no connection.
 	 */
 	readonly live?: 'socket' | 'poll'
+	/** The page says whether it is looked at (ADR-0112), which `ctx.live.visible` answers. Absent for a contract without rooms or `online`. */
+	readonly looks?: true
 	/**
 	 * Every public procedure challenge's site key, and the variables the mount lists in `public`, by variable name. Absent when
 	 * there is none.
@@ -67,6 +70,7 @@ export function browserConfigs(
 				...operations,
 				environment: environment.framework['FABRIKA_ENVIRONMENT']?.trim() || null,
 				...(artifact.realtime === true && signedIn ? { live: learns } : {}),
+				...(showsPeople(artifact) && signedIn && learns === 'socket' ? { looks: true } : {}),
 				...(Object.keys(served).length === 0 ? {} : { public: Object.freeze(served) }),
 			}),
 		)

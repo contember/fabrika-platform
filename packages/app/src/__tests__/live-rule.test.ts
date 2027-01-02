@@ -200,6 +200,7 @@ class World {
 				this.#current().looked = null
 				return this.#asked(process, `remove ${ends.map(({ principal }) => principal ?? 'everybody').join()}`, () => this.#took(ends))
 			},
+			visible: async () => [],
 			publish: async () => {
 				const { looked } = this.#current()
 				this.#current().looked = null
@@ -366,7 +367,7 @@ class World {
 			...(slow ? ['takes its time'] : []),
 		]
 		await this.#start(`${of.release} site: ${what.join(', ')}`, async (action) => {
-			const live = liveSite({ declared: true, dimensions: new Set(), hub: of.port, teller: of.teller, answers: null }, "'a site'", () => {})
+			const live = liveSite({ declared: true, dimensions: new Set(), hub: of.port, teller: of.teller, answers: null, rules: {} }, "'a site'", () => {})
 			const invocation = new Invocation(new RequestFrame('r1'), this.#data, false, live)
 			const { session } = invocation.frameworkSite('a site')
 			await invocation.enclose(

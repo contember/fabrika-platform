@@ -206,6 +206,10 @@ describe('the contract refuses it where it would be held directly or asked for d
 			edited: asking('api.mail.draft', 'api.open', { kind: 'action', action: 'mail.write', access: { form: 'creates', dimension: 'mailbox' } }),
 			refused: "endpoint 'api.open': asks for 'mail.write' as a global grant, which nobody holds: it is held through a relation only",
 		},
+		'who is online': {
+			edited: { ...artifact, online: { action: 'mail.read' } },
+			refused: "online: is for a global grant of 'mail.read', which nobody holds: it is held through a relation only",
+		},
 		'the members of the application': {
 			edited: { ...artifact, members: manage },
 			refused: "members.manage: IAM asks for 'mail.read' itself, which is held through a relation only",

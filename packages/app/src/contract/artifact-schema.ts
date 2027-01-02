@@ -70,7 +70,7 @@ import {
 	challengeRowId,
 	JOB_LIMITS,
 	joinPath,
-	LIVE_ROWS,
+	liveRows,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	PUSH_INBOX_PATH,
@@ -84,9 +84,11 @@ import {
 	RELAY_ISSUER_LIMITS,
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
+	showsPeople,
 } from './defaults'
 import { mcpToolProblems } from './mcp-tools'
 import { relationActionProblems } from './relation-actions'
+import { roomProblems } from './rooms'
 import { signOutProblems } from './sign-outs'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
@@ -275,7 +277,7 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 	const output = outputShapeSchemaOf(shape)
 	const rowBase = rowBaseOf(shape, output)
 	return z.union([
-		// The framework's own rows; `superRefine` holds them to the one form `LIVE_ROWS` writes.
+		// The framework's own rows; `superRefine` holds them to the one form `liveRows` writes.
 		z.strictObject({
 			...rowBase,
 			source: z.strictObject({ kind: z.literal('live'), name }),
@@ -749,6 +751,14 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			.optional(),
 		notifications: z.literal(true).optional(),
 		realtime: z.literal(true).optional(),
+		rooms: record(z.strictObject({
+			on: name,
+			action,
+			state: shape,
+			expires: record(z.int()).optional(),
+			showToExternal: z.literal('active').optional(),
+		})).refine((rooms) => Object.keys(rooms).length > 0, 'rooms that are none are absent').optional(),
+		online: z.strictObject({ action }).optional(),
 		database: z.literal('owned').optional(),
 		procedures: record(z.strictObject({
 			rate: z.strictObject({
@@ -876,15 +886,17 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		if (pushRows.length > 0 && !artifact.reservedPrefixes.includes(PUSH_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `a push row reserves ${PUSH_PREFIX}` })
 		}
-		const liveRows = artifact.endpoints.filter((row) => row.source.kind === 'live').sort((a, b) => (a.id < b.id ? -1 : 1))
-		if (canonicalJson(liveRows) !== canonicalJson(artifact.realtime === true ? LIVE_ROWS : [])) {
+		const live = artifact.endpoints.filter((row) => row.source.kind === 'live').sort((a, b) => (a.id < b.id ? -1 : 1))
+		if (canonicalJson(live) !== canonicalJson(artifact.realtime === true ? liveRows(artifact) : [])) {
 			context.addIssue({
 				code: 'custom',
 				path: ['realtime'],
 				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
 			})
 		}
+		for (const [where, problem] of roomProblems(artifact)) context.addIssue({ code: 'custom', path: ['rooms'], message: `${where}: ${problem}` })
 		if (artifact.realtime !== true) {
+			if (showsPeople(artifact)) context.addIssue({ code: 'custom', path: ['rooms'], message: 'only a contract with realtime has rooms or online' })
 			for (const [table, policy] of Object.entries(artifact.tables)) {
 				if (policy.live === undefined) continue
 				context.addIssue({ code: 'custom', path: ['tables', table, 'live'], message: 'only a contract with realtime tells of a change' })

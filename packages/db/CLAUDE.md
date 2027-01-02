@@ -98,7 +98,8 @@ applies those tables (`@fabrika/db/migrations`) as the bundle `fabrika` before t
 SQLite the object applies `@fabrika/db/migrations-sqlite` the same way.
 `dataAccessOf` gives the framework the mini-ORM (`orm.ts`): an `InvocationTransaction` per invocation and the handles of
 each staged-kit site's `ctx.db`, which read `reference` tables too, and `rowsNaming`, the framework's own unscoped read of at most two rows of one
-table by one column, which `@fabrika/app` reads the caller's row through (`ctx.caller`) and no application handle reaches. An application table (`scope: { app: '<why>' }`,
+table by one column, which `@fabrika/app` reads the caller's row through (`ctx.caller`) and no application handle reaches. `isThere` answers whether a `Ref`'s row meets its action's conditions, for the way into a
+room (ADR-0112). An application table (`scope: { app: '<why>' }`,
 `ApplicationPolicy`) belongs to no dimension: its key is generated on insert, it has no chain, and only an `app`
 capability (`AppGrant`, the action held as a global grant) reaches it, through `ctx.db.app` (`applicationTables` in
 `orm.ts`; `appGrant`, `checkAppReach`, `appListPredicate`, `appRowPredicate`, `updatingApp` and `insertIntoApplication`

@@ -63,6 +63,14 @@ export function relationActionProblems(artifact: ContractArtifact): RelationActi
 		refuse(where, directlyAsked(row), (action) => `asks for '${action}' as a global grant, which nobody holds: it is held through a relation only`)
 	}
 
+	if (artifact.online !== undefined) {
+		refuse(
+			'online',
+			[artifact.online.action],
+			(action) => `is for a global grant of '${action}', which nobody holds: it is held through a relation only`,
+		)
+	}
+
 	const given = new Set([
 		...Object.values(artifact.roles).flatMap((role) => Object.values(role.via ?? {}).flat()),
 		...Object.values(artifact.jobs).flatMap((job) => job.actions),

@@ -131,6 +131,8 @@ export const contract = app.contract((c) => ({
 - With `realtime`, open pages hear of what a job writes as they do of a mutation's: each `ctx.transaction` by itself, once
   it committed (`references/spa.md`). Nothing is declared for it. An import writes many rows in one transaction, not each in
   its own: past 200 rows under one node their pages are told by one word, and otherwise one after another.
+- With `rooms` or `online` in the contract, `ctx.live.visible(principals)` answers which of them look at the application
+  now, so a reminder need not go out. Nobody, when that cannot be found out within a second.
 - A bulk write declares `sql: 'write'` on the job and runs `tx.sql` inside the transaction:
 
   ``ctx.transaction((tx) => tx.sql(Marked)`update tasks set overdue = true, version = version + 1 where (…) returning id`)``

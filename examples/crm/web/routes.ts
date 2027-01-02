@@ -9,6 +9,7 @@ export const router = createRouter({
 	contacts: '/contacts',
 	contact: '/contacts/:id',
 	companies: '/companies',
+	company: '/companies/:id',
 	tasks: '/tasks',
 })
 

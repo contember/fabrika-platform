@@ -40,6 +40,7 @@ export {
 export { type Gap, Inline, type InlineProps, Stack, type StackProps } from './layout'
 export { NavDrawer, type NavDrawerProps } from './NavDrawer'
 export { PageHeader, type PageHeaderProps } from './PageHeader'
+export { PresenceAvatars, type PresenceAvatarsProps, type PresentPerson } from './PresenceAvatars'
 export { Progress, type ProgressProps } from './Progress'
 export {
 	type CreatedRouter,
@@ -74,6 +75,7 @@ export { type TabItem, Tabs, type TabsProps } from './Tabs'
 export { Timeline, type TimelineItem, type TimelineProps } from './Timeline'
 export { type ToastApi, type ToastOptions, ToastProvider, type ToastProviderProps, type ToastTone, useToast } from './Toast'
 export type { Tone } from './tone'
+export { TypingLine, type TypingLineProps } from './TypingLine'
 export {
 	type FormCheck,
 	type FormFieldProps,

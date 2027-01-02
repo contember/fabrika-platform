@@ -4,7 +4,8 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll } from 'bun:test'
 
-const runtime = { fetch: globalThis.fetch, Request: globalThis.Request, Response: globalThis.Response, Headers: globalThis.Headers }
+const { fetch, Request, Response, Headers, AbortController, AbortSignal } = globalThis
+const runtime = { fetch, Request, Response, Headers, AbortController, AbortSignal }
 GlobalRegistrator.register({ url: 'http://crm.test/' })
 Object.assign(globalThis, runtime)
 // The tests wait for what the page shows by polling, as a person does, not inside React's act().

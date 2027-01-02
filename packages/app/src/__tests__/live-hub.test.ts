@@ -30,6 +30,10 @@ class Page implements HubSocket {
 		return this.kept
 	}
 
+	heardAt(): number | null {
+		return null
+	}
+
 	keep(connection: LiveConnection): void {
 		// As an adapter keeps it: a copy that survives the hub.
 		this.kept = structuredClone(connection)
@@ -108,9 +112,11 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 					},
 					hide: (text) => keys.hide(text),
 					reveal: (hidden) => keys.reveal(hidden),
+					admitted: (text) => keys.admitted(text),
 				},
 				now: () => now,
 				release: 'r1',
+				rules: () => null,
 			})
 		let hub = create()
 		const caller = (principal: string, external = false, more: Partial<LiveCaller> = {}): LiveCaller => ({
