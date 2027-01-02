@@ -186,7 +186,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 								before.dev
 									? 'every workspace, also one made later, serves the tools of its own version, added and changed without asking'
 									: before.protected
-									? `a later version may add tools or change them. ${env} is protected, so a person approves each such change first, unless its approval modes let it through`
+									? `a later version may add tools or change them. ${env} is protected, so a person approves each such change first, unless its approval modes let it through or a rollback brings an earlier version back`
 									: `a later version may add tools or change them without asking: ${env} is not protected`,
 							),
 						},

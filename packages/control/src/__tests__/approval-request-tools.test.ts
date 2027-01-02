@@ -186,7 +186,17 @@ describe('serving tools as an approval request', () => {
 	test('the page names each tool, who calls it, where its answers go and when it starts', async () => {
 		const w = await world()
 		const on = await w.page((await w.ask('cli')).id)
-		for (const said of ['get_task', 'set_task_state', 'as that person', 'which this installation does not run', 'prod is protected', 'apps-prod']) {
+		for (
+			const said of [
+				'get_task',
+				'set_task_state',
+				'as that person',
+				'which this installation does not run',
+				'prod is protected',
+				'a rollback brings an earlier version back',
+				'apps-prod',
+			]
+		) {
 			expect(on).toContain(said)
 		}
 		const seen = await w.page((await w.ask('cli')).id, AGENT)
