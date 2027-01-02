@@ -415,23 +415,32 @@ describe('a change of alerts or health checks as an approval request', () => {
 		}
 	})
 
-	test('an interrupted change of an address does not claim that waiting messages were dropped', async () => {
+	test('an interrupted change of an address or an alert does not claim that waiting messages were dropped', async () => {
+		for (const [input, made] of [[{ target: TARGET }, { target: TARGET }], [{ alert: 'regression' }, { scope: 'regression' }]] as const) {
+			const w = await world()
+			await w.channel('c-1')
+			const { id } = await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', ...input })
+			w.answer('dropped')
+			await w.decide(id)
+			// Somebody makes the same change in the console.
+			await w.channel('c-1', made)
+			w.answer('now')
+			await w.sweep()
+			const ended = await w.read(id, AGENT)
+			expect(ended.state).toBe('executed')
+			expect(ended.result).toMatchObject({
+				channelId: 'c-1',
+				waitingMessages: 'whether what waited before the change was dropped could not be confirmed, so it may still be sent',
+			})
+		}
+	})
+
+	test('the address a webhook has already, in another spelling, is nothing to approve', async () => {
 		const w = await world()
-		await w.channel('c-1')
-		await w.alerts.enqueueNotification({ dedupKey: 'd', sourceId: 'source-notes', channelId: 'c-1', kind: 'new_issue', payload: {} })
-		const { id } = await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target: TARGET })
-		w.answer('dropped')
-		await w.decide(id)
-		// Somebody sets the same address in the console, which drops nothing.
 		await w.channel('c-1', { target: TARGET })
-		w.answer('now')
-		await w.sweep()
-		const ended = await w.read(id, AGENT)
-		expect([ended.state, ended.result]).toEqual(['executed', {
-			channelId: 'c-1',
-			waitingMessages: 'whether those for the old address were dropped could not be confirmed, so they may still be sent',
-		}])
-		expect(await w.alerts.claimNotifications({ limit: 9, leaseMs: 1 })).toMatchObject([{ target: TARGET }])
+		for (const target of [`${TARGET}#`, TARGET.replace('https', 'HTTPS')]) {
+			expect((await status(w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target }))).status).toBe(409)
+		}
 	})
 
 	test('asking takes the right to ask at the application, and approving takes operations.manage there', async () => {

@@ -422,7 +422,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   change is made with the approver's console token, which Operations verifies as for the console, and only over what the page
   showed (409 otherwise). A webhook's address is a secret of the request: sealed, released only to make the change, shown as host, length
   and fingerprint. Whoever holds `access.request` alone reads back the id and the fields they
-  named, never another setting. A refusal tells them little more: that the setting is so already, which confirms a value they
+  named, never another setting; after an interruption also that the fate of waiting messages is not known. A refusal tells them little more: that the setting is so already, which confirms a value they
   guessed, that the id names nothing, or that a webhook has a delivery history. Every
   message goes to a host the approver saw, and Fabrika does not check whose it is. An interrupted change is settled by what
   Operations holds, and is `failed` once Operations no longer knows the environment. A webhook whose address or alert changes never sends what was queued before. Operations unreachable is 503; one older than these requests is 409, before anything is stored.

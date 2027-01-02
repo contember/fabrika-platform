@@ -361,12 +361,12 @@ export const setChannelKind = requestKind<ChannelInput, ChannelBefore, ChannelAs
 		const digest = input.target?.digest ?? before.current?.targetDigest
 		const { alert, enabled } = nextChannel(input, before.current)
 		const id = input.channelId ?? execution.operationId
-		// Somebody else may have set the same address meanwhile, which drops nothing of what waited for the old one.
-		const unconfirmed = before.current !== null && newAddress(input, before.current)
+		// Somebody else may have made the same change meanwhile, which drops nothing of what waited before it.
+		const unconfirmed = before.current !== null && (newAddress(input, before.current) || alert !== before.current.alert)
 		const result = {
 			...channelResult(input, execution),
 			...(unconfirmed
-				? { waitingMessages: 'whether those for the old address were dropped could not be confirmed, so they may still be sent' }
+				? { waitingMessages: 'whether what waited before the change was dropped could not be confirmed, so it may still be sent' }
 				: {}),
 		}
 		return followed(c, input, result, (settings) => {

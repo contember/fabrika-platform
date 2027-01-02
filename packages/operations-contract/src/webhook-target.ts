@@ -4,7 +4,11 @@ const PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal']
 
 /** The address as it is called, so two spellings of one compare equal. */
 export function canonicalWebhookTarget(target: string): string {
-	return URL.canParse(target) ? new URL(target).href : target
+	if (!URL.canParse(target)) return target
+	const url = new URL(target)
+	// Drops a bare `#`, which the validation lets pass and no request sends.
+	url.hash = ''
+	return url.href
 }
 
 /**
