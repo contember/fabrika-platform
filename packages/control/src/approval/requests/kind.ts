@@ -12,7 +12,7 @@ import type { z } from 'zod'
 import type { NamespaceProxyChanged } from '../../api/namespaces'
 import type { DeployQueue } from '../../api/runs'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
-import type { ApprovalRequestRow, ControlRepositories } from '../../db'
+import type { AppEnvRow, ApprovalRequestRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
 import type { IamSchemaPort } from '../../iam-schema'
 import type { Lease } from '../../lease'
@@ -246,6 +246,16 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * protection while neither exists, whether or not that protection is on, since the kind always waits for a person.
 	 */
 	readonly createsApplication?: true
+	/**
+	 * Set when the kind prepares a place for an environment that need not exist yet: an absent one is then judged by its
+	 * starting protection, protected or not, since the kind always waits for a person.
+	 */
+	readonly precedesEnvironment?: true
+	/**
+	 * The environments the change reaches beside the one it is asked for, other applications' included: their modes and
+	 * settings judge the request too, and the strictest decides.
+	 */
+	readonly alsoReaches?: (registry: ControlRepositories['registry'], input: Input) => Promise<readonly AppEnvRow[]>
 	/** Set when a decision of the kind takes a passkey whatever the environment's settings, protected or not: what it does is not undone. */
 	readonly alwaysPasskey?: true
 	/** Set when the result tells more than was asked: one who may only ask reads the state alone. */
@@ -278,6 +288,8 @@ export interface RequestAction {
 	categories(beforeJson: string): readonly PolicyCategory[]
 	/** The secret or variable it writes or deletes (`RequestKindDefinition.target`), or null. */
 	target(): ApprovalRequestTarget | null
+	/** The environments it reaches beside the one it is asked for (`RequestKindDefinition.alsoReaches`). */
+	alsoReaches(registry: ControlRepositories['registry']): Promise<readonly AppEnvRow[]>
 	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
 	execute(c: RequestExecutionContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome>
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
@@ -319,6 +331,8 @@ export interface RequestKind {
 	readonly createsEnvironment?: true
 	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
 	readonly createsApplication?: true
+	/** A request of the kind may be asked before its environment exists (`RequestKindDefinition.precedesEnvironment`). */
+	readonly precedesEnvironment?: true
 	/** Deciding a request of the kind takes a passkey whatever the settings (`RequestKindDefinition.alwaysPasskey`). */
 	readonly alwaysPasskey?: true
 	/** Whether the result is kept from one who may only ask (`RequestKindDefinition.resultToApprover`). */
@@ -361,6 +375,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		describe: (beforeJson, full, result) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null, result),
 		categories: (beforeJson) => definition.categories?.(input, definition.before.parse(JSON.parse(beforeJson))) ?? [definition.category],
 		target: () => definition.target?.(input) ?? null,
+		alsoReaches: async (registry) => (await definition.alsoReaches?.(registry, input)) ?? [],
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		refuseApprover: async (approver, beforeJson) =>
@@ -380,6 +395,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...(definition.shownToApprover === undefined ? {} : { shownToApprover: definition.shownToApprover }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
+		...(definition.precedesEnvironment === undefined ? {} : { precedesEnvironment: definition.precedesEnvironment }),
 		...(definition.alwaysPasskey === undefined ? {} : { alwaysPasskey: definition.alwaysPasskey }),
 		...(definition.resultToApprover === undefined ? {} : { resultToApprover: definition.resultToApprover }),
 		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),

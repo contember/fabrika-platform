@@ -66,6 +66,7 @@
 		"packages/control/src/__tests__/mail-relay-repositories.test.ts": 6414,
 		"packages/check/src/__tests__/reader.test.ts": 6279,
 		"packages/control/src/__tests__/approval-request-tools.test.ts": 6000,
+		"packages/control/src/__tests__/approval-request-namespaces.test.ts": 6000,
 		"packages/iam/src/__tests__/external-principals.test.ts": 5986,
 		"packages/iam/src/__tests__/requested-api-keys.test.ts": 5809,
 		"packages/iam/src/__tests__/email-sign-in.test.ts": 5807,

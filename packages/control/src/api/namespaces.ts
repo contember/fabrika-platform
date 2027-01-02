@@ -28,6 +28,7 @@ import {
 	type ProviderDeploymentNamespace,
 	type ProviderEnvelope,
 	type ProviderNamespaceCapabilities,
+	type ProviderNamespaceChange,
 	type ProviderNamespaceDevSandbox,
 	ProviderNamespaceError,
 	type ProviderNamespaceHost,
@@ -911,16 +912,20 @@ async function environmentClaims(c: NamespaceUseCaseContext, namespaceId: string
 	return [...byOwner.values()].sort((a, b) => a.appId.localeCompare(b.appId) || a.env.localeCompare(b.env))
 }
 
+/** `adopt` plans the takeover of that existing provider resource instead of a new one. */
 export async function planNamespaceUseCase(
-	c: NamespaceUseCaseContext,
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider'>,
 	input: PlanDeploymentNamespaceRequest,
+	adopt?: string,
 ): Promise<PlanDeploymentNamespaceResponse> {
 	const capabilities = c.provider.namespaces
 	const operator = capabilities?.operator
 	if (capabilities === undefined || operator === undefined) fail(409, `provider ${c.provider.id} does not support namespace planning`)
+	const { planAdoption } = operator
+	if (adopt !== undefined && planAdoption === undefined) fail(409, `provider ${c.provider.id} takes over no existing resource as a namespace`)
 	if (input.exclusiveAppId !== undefined && await c.repositories.registry.getApp(input.exclusiveAppId) === null) fail(404, 'exclusive app not found')
 	try {
-		const planned = operator.plan(input)
+		const planned = adopt === undefined || planAdoption === undefined ? operator.plan(input) : planAdoption(input, adopt)
 		if (
 			planned.namespace.id !== input.id
 			|| planned.namespace.env !== input.env
@@ -1084,7 +1089,7 @@ const IMMUTABLE_CHANGE_PATH = 'namespaces.remove keeps the provider project and 
 	+ 'application environment and its data to it, then namespaces.remove this one'
 
 function planNamespaceUpdate(
-	c: NamespaceUseCaseContext,
+	c: Pick<NamespaceUseCaseContext, 'provider'>,
 	updates: ProviderNamespaceUpdates,
 	current: ProviderDeploymentNamespace,
 	input: UpdateDeploymentNamespaceRequest,
@@ -1117,19 +1122,15 @@ export async function updateNamespaceUseCase(
 	c: NamespaceUseCaseContext,
 	id: string,
 	input: UpdateDeploymentNamespaceRequest,
+	approved?: ApprovedNamespaceUpdate,
 ): Promise<DeploymentNamespaceDetailDto> {
-	const row = await c.repositories.registry.getDeploymentNamespace(id)
-	if (row === null) fail(404, 'deployment namespace not found')
-	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
-	const capabilities = c.provider.namespaces
-	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
-	const updates = capabilities.updates
-	if (updates === undefined) fail(409, `provider ${c.provider.id} does not support namespace updates`)
-	const refusal = `deployment namespace is ${row.state}; only a ready namespace, or one whose last update is unconfirmed, can be updated`
-		+ ' — a failed one can re-pin its proxy source'
-	if (!isUpdatable(row) && row.state !== 'failed') fail(409, refusal)
-	const plan = planNamespaceUpdate(c, updates, toProviderNamespace(row), input)
-	if (!mayUpdate(row, plan)) fail(409, refusal)
+	const { row, capabilities, updates, plan } = await plannedNamespaceUpdate(c, id, input)
+	if (
+		approved !== undefined
+		&& (row.created_at !== approved.createdAt || isUnconfirmedNamespaceUpdate(row) || JSON.stringify(plan.change) !== JSON.stringify(approved.change))
+	) {
+		fail(409, `deployment namespace ${id} changed after the request was approved; ask again`)
+	}
 	if (plan.change === null && row.state === 'ready') return toNamespaceDetail(c, row)
 
 	const lease = await acquireLease(c.repositories.registry.namespaceLocks(), namespaceLeaseKey(row.id))
@@ -1144,6 +1145,38 @@ export async function updateNamespaceUseCase(
 	}
 }
 
+/** The namespace and the one change a person saw when they approved a request: nothing else is applied. */
+export interface ApprovedNamespaceUpdate {
+	readonly createdAt: number
+	readonly change: ProviderNamespaceChange
+}
+
+/** What an update would change now, or its refusal; it writes nothing. */
+export async function plannedNamespaceUpdate(
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider'>,
+	id: string,
+	input: UpdateDeploymentNamespaceRequest,
+): Promise<{
+	readonly row: DeploymentNamespaceRow
+	readonly capabilities: ProviderNamespaceCapabilities
+	readonly updates: ProviderNamespaceUpdates
+	readonly plan: ProviderNamespaceUpdatePlan
+}> {
+	const row = await c.repositories.registry.getDeploymentNamespace(id)
+	if (row === null) fail(404, 'deployment namespace not found')
+	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
+	const capabilities = c.provider.namespaces
+	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
+	const updates = capabilities.updates
+	if (updates === undefined) fail(409, `provider ${c.provider.id} does not support namespace updates`)
+	const refusal = `deployment namespace is ${row.state}; only a ready namespace, or one whose last update is unconfirmed, can be updated`
+		+ ' — a failed one can re-pin its proxy source'
+	if (!isUpdatable(row) && row.state !== 'failed') fail(409, refusal)
+	const plan = planNamespaceUpdate(c, updates, toProviderNamespace(row), input)
+	if (!mayUpdate(row, plan)) fail(409, refusal)
+	return { row, capabilities, updates, plan }
+}
+
 async function updateUnderLease(
 	c: NamespaceUseCaseContext,
 	capabilities: ProviderNamespaceCapabilities,
@@ -1156,7 +1189,9 @@ async function updateUnderLease(
 	// Re-read UNDER the lease: the plan was made from a read that raced whoever held it.
 	const before = await registry.getDeploymentNamespace(read.id)
 	lease.assertHeld()
-	if (before === null || !mayUpdate(before, plan) || before.provider_target_json !== read.provider_target_json) {
+	if (
+		before === null || before.created_at !== read.created_at || !mayUpdate(before, plan) || before.provider_target_json !== read.provider_target_json
+	) {
 		fail(409, `deployment namespace ${read.id} changed while it was being updated; read it and retry`)
 	}
 	const transition = (

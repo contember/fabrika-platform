@@ -986,6 +986,22 @@ describe('Zerops namespace policy and topology', () => {
 		expect(() => operator.plan({ id: 'billing-prod', env: 'prod', preset: 'full' })).toThrow('requires exclusiveAppId')
 	})
 
+	test('plans a takeover of an existing project with the same pinned proxy source, and presents it', () => {
+		const operator = createZeropsNamespaceOperator({ proxySource: PIN })
+		const input = { id: 'apps-stage', env: 'stage', preset: 'mid' }
+		const adopted = operator.planAdoption?.(input, ' project-7 ')
+		if (adopted === undefined) throw new Error('Zerops plans no adoption')
+		expect(zeropsNamespaceTargetCodec.decode(adopted.namespace.target.payload)).toEqual({
+			...zeropsNamespaceTargetCodec.decode(operator.plan(input).namespace.target.payload),
+			projectName: 'apps-stage',
+			projectId: 'project-7',
+			managed: false,
+			ready: false,
+		})
+		expect(adopted.presentation.facts).toContainEqual({ label: 'Project', value: 'apps-stage (project-7)', resource: true })
+		expect(() => operator.planAdoption?.(input, ' ')).toThrow('takes the id of the project')
+	})
+
 	test('offers each public access it can plan, and names the one of the installation', () => {
 		const operator = createZeropsNamespaceOperator({ proxySource: PIN, installationPublicAccess: 'zerops-subdomain' })
 		expect(operator.publicAccess?.installation).toBe('zerops-subdomain')

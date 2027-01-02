@@ -1019,6 +1019,18 @@ describe('control apps environments', () => {
 				kind: 'apps.environments.setMcp',
 				input: { appId: 'notes', env: 'prod', mcp: 'cli' },
 			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=notes-prod', '--preset=full', '--exclusive-app=notes'], {
+				kind: 'namespaces.create',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'notes-prod', preset: 'full', exclusive: true },
+			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=old', '--preset=mid', '--project=Old', '--resource=p-1'], {
+				kind: 'namespaces.adopt',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'old', preset: 'mid', options: { projectName: 'Old' }, resource: 'p-1' },
+			}],
+			['access', ['request-namespace-update', '--app=notes', '--env=prod', '--namespace=apps', '--proxy-source=current'], {
+				kind: 'namespaces.update',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'apps', change: { proxySource: 'current' } },
+			}],
 			['access', ['request-policy-deletion', '--app=notes', '--env=prod', '--key=ops'], {
 				kind: 'policy.delete',
 				input: { appId: 'notes', env: 'prod', key: 'ops' },

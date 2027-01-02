@@ -1,15 +1,10 @@
 // `fabrika namespace` on Zerops: the provider options, the plan, and the namespace each command hands Control. The
 // `fabrika` command holds Control's origin and credential, and prints the result.
 
-import type { JsonValue, ProviderDeploymentNamespace, ProviderNamespacePlan } from '@fabrika/provider-contract'
+import type { JsonValue, ProviderNamespacePlan } from '@fabrika/provider-contract'
 import type { NamespaceCli, NamespaceCommandContext, NamespaceCommandResult } from '@fabrika/provider-contract/app-cli'
 import { parseZeropsCliArgs, type ZeropsCliArgs } from './cli-args'
-import {
-	createZeropsNamespaceOperator,
-	decodeZeropsNamespaceProxySource,
-	verifyZeropsNamespaceProxySource,
-	zeropsNamespaceTargetCodec,
-} from './namespace'
+import { createZeropsNamespaceOperator, decodeZeropsNamespaceProxySource, verifyZeropsNamespaceProxySource } from './namespace'
 import type { ZeropsNamespacePostgres } from './namespace'
 import { postgresSchema } from './namespace/codec'
 
@@ -82,6 +77,7 @@ const planOptions = (args: ZeropsCliArgs): { [key: string]: JsonValue } | undefi
 const namespacePlan = async (
 	args: ZeropsCliArgs,
 	source: Readonly<Record<string, string | undefined>>,
+	adopt?: string,
 ): Promise<ProviderNamespacePlan> => {
 	// `FABRIKA_ZEROPS_*` because Zerops reserves the bare `ZEROPS_` prefix and refuses to store a custom
 	// variable using it (`userDataZeropsPrefixForbidden`).
@@ -96,13 +92,14 @@ const namespacePlan = async (
 	await verifyZeropsNamespaceProxySource(proxySource)
 	const operator = createZeropsNamespaceOperator({ proxySource })
 	const options = planOptions(args)
-	return operator.plan({
+	const input = {
 		id: required(args.namespaceId, '--id'),
 		env: required(args.env, '--env'),
 		preset: required(args.preset, '--preset'),
 		...(args.exclusiveAppId === undefined ? {} : { exclusiveAppId: required(args.exclusiveAppId, '--exclusive-app') }),
 		...(options === undefined ? {} : { options }),
-	})
+	}
+	return adopt === undefined || operator.planAdoption === undefined ? operator.plan(input) : operator.planAdoption(input, adopt)
 }
 
 /** One namespace command. Every input is validated before `context.control()` is read. */
@@ -123,30 +120,12 @@ const runZeropsNamespaceCommand = async (
 		throw new Error(`Unknown namespace command: ${subcommand}`)
 	}
 
-	const planned = await namespacePlan(args, context.source)
-	const control = context.control()
 	if (subcommand === 'create') {
-		return { namespace: await control.create(planned.namespace) }
+		const planned = await namespacePlan(args, context.source)
+		return { namespace: await context.control().create(planned.namespace) }
 	}
-
-	const projectId = required(args.projectId, '--project-id')
-	const decoded = zeropsNamespaceTargetCodec.decode(planned.namespace.target.payload)
-	const namespace: ProviderDeploymentNamespace = {
-		...planned.namespace,
-		target: {
-			provider: 'zerops',
-			version: zeropsNamespaceTargetCodec.version,
-			payload: zeropsNamespaceTargetCodec.encode({
-				...decoded,
-				// An adopted project keeps its own name, so the plan's default for a created one does not apply.
-				projectName: args.projectName ?? planned.namespace.id,
-				managed: false,
-				projectId,
-				ready: false,
-			}),
-		},
-	}
-	return { namespace: await control.adopt(namespace) }
+	const planned = await namespacePlan(args, context.source, required(args.projectId, '--project-id'))
+	return { namespace: await context.control().adopt(planned.namespace) }
 }
 
 export const zeropsNamespaceCli: NamespaceCli = { usage: NAMESPACE_USAGE, run: runZeropsNamespaceCommand }

@@ -748,6 +748,11 @@ export interface ProviderNamespaceOperator {
 	/** Absent means the provider offers no choice of public access. */
 	readonly publicAccess?: ProviderNamespacePublicAccess
 	plan(input: ProviderNamespacePlanInput): ProviderNamespacePlan
+	/**
+	 * The plan of a namespace over the existing `resource`, by the provider's own id of it, with the same pinned proxy
+	 * source as `plan`. Pure. Absent means the provider takes over nothing that exists.
+	 */
+	planAdoption?(input: ProviderNamespacePlanInput, resource: string): ProviderNamespacePlan
 	present(namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation
 }
 
