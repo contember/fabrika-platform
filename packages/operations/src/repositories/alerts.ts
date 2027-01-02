@@ -1,3 +1,4 @@
+import { canonicalWebhookTarget } from '@fabrika/operations-contract/settings'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { HEALTH_ALERT_KINDS } from '../health.js'
 import { parseObject } from './values.js'
@@ -47,6 +48,12 @@ export abstract class AlertsRepository {
 	constructor(protected readonly db: SqlDatabase, protected readonly now: () => number = Date.now) {}
 
 	protected abstract claimSql(): string
+
+	/** Ends a read of a channel that a change of it waits for, and that waits for a change; empty where writes are serial. */
+	protected abstract shareLock(): string
+
+	/** Ends a read of outbox rows to write: it passes over the ones another holds, so a claim never waits for a change. */
+	protected abstract skipLocked(): string
 
 	async setConfig(sourceId: string, input: { threshold: number; enabled: boolean }): Promise<void> {
 		if (!Number.isInteger(input.threshold) || input.threshold <= 0) throw new RangeError('Alert threshold must be a positive integer.')
@@ -157,7 +164,7 @@ export abstract class AlertsRepository {
 	async replaceChannel(current: NotificationChannelRow, next: { scope: string; target: string; enabled: boolean }): Promise<boolean> {
 		const key = [current.id, current.source_id]
 		const held = [...key, ...channelValues(current)]
-		const moved = next.scope !== current.scope || next.target !== current.target
+		const moved = next.scope !== current.scope || canonicalWebhookTarget(next.target) !== canonicalWebhookTarget(current.target)
 		const results = await this.db.batch<{ id: string }>([
 			// Locks the row on Postgres, so the two statements below judge the same channel.
 			this.db.prepare('UPDATE notification_channels SET enabled = enabled WHERE id = ? AND source_id = ?').bind(...key),
@@ -283,7 +290,7 @@ export abstract class AlertsRepository {
 					claimed_until, claim_token, delivered_at, abandoned_at)
 				SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 				FROM notification_channels
-				WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1
+				WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1 ${this.shareLock()}
 				ON CONFLICT (dedup_key) DO NOTHING`)
 			.bind(
 				uuidv7(this.now()),
@@ -316,15 +323,18 @@ export abstract class AlertsRepository {
 		}>([
 			this.db
 				.prepare(`UPDATE notification_outbox SET abandoned_at = ?, claimed_until = NULL, claim_token = NULL
-						WHERE delivered_at IS NULL AND abandoned_at IS NULL
-							AND attempts >= max_attempts AND claimed_until IS NOT NULL AND claimed_until <= ?`)
+						WHERE id IN (SELECT id FROM notification_outbox
+							WHERE delivered_at IS NULL AND abandoned_at IS NULL
+								AND attempts >= max_attempts AND claimed_until IS NOT NULL AND claimed_until <= ? ${this.skipLocked()})`)
 				.bind(now, now),
 			// Queued for an alert the channel no longer serves, by a change or beside one: it waits for no one.
 			this.db
 				.prepare(`UPDATE notification_outbox SET abandoned_at = ?
-						WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (claimed_until IS NULL OR claimed_until <= ?)
-							AND EXISTS (SELECT 1 FROM notification_channels
-								WHERE notification_channels.id = notification_outbox.channel_id AND scope <> notification_outbox.kind)`)
+						WHERE id IN (SELECT id FROM notification_outbox
+							WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (claimed_until IS NULL OR claimed_until <= ?)
+								AND EXISTS (SELECT 1 FROM notification_channels
+									WHERE notification_channels.id = notification_outbox.channel_id AND scope <> notification_outbox.kind)
+							${this.skipLocked()})`)
 				.bind(now, now),
 			this.db.prepare(this.claimSql())
 				.bind(now + input.leaseMs, claimToken, now, now, input.limit),
@@ -333,9 +343,10 @@ export abstract class AlertsRepository {
 		const notifications: ClaimedNotification[] = []
 		for (const row of results) {
 			// The channel may have changed since the claim: read with the message's own state, its address is never another's.
+			// One only turned off since still gets this message, which has used an attempt.
 			const channel = await this.db
 				.prepare(`SELECT channel.type, channel.target FROM notification_outbox message
-					JOIN notification_channels channel ON channel.id = message.channel_id AND channel.scope = message.kind AND channel.enabled = 1
+					JOIN notification_channels channel ON channel.id = message.channel_id AND channel.scope = message.kind
 					WHERE message.id = ? AND message.claim_token = ? AND message.abandoned_at IS NULL`)
 				.bind(row.id, row.claim_token)
 				.first<{ type: string; target: string }>()
@@ -391,6 +402,14 @@ export abstract class AlertsRepository {
 }
 
 export class SqliteAlertsRepository extends AlertsRepository {
+	protected shareLock(): string {
+		return ''
+	}
+
+	protected skipLocked(): string {
+		return ''
+	}
+
 	protected claimSql(): string {
 		return `UPDATE notification_outbox SET claimed_until = ?, claim_token = ?, attempts = attempts + 1
 			WHERE id IN (
@@ -409,6 +428,14 @@ export class SqliteAlertsRepository extends AlertsRepository {
 }
 
 export class PostgresAlertsRepository extends AlertsRepository {
+	protected shareLock(): string {
+		return 'FOR SHARE'
+	}
+
+	protected skipLocked(): string {
+		return 'FOR UPDATE SKIP LOCKED'
+	}
+
 	protected claimSql(): string {
 		return `UPDATE notification_outbox SET claimed_until = ?, claim_token = ?, attempts = attempts + 1
 			WHERE id IN (

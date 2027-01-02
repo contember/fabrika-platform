@@ -1,7 +1,12 @@
 // One change of an application's settings that a person approved in Control (`OperationsSettingsChange`), made as that
 // person over this service's own checks. The write itself carries what it expects, so a later change is never undone.
 
-import { isValidWebhookTarget, type OperationsChannelState, type OperationsSettingsChange } from '@fabrika/operations-contract/settings'
+import {
+	canonicalWebhookTarget,
+	isValidWebhookTarget,
+	type OperationsChannelState,
+	type OperationsSettingsChange,
+} from '@fabrika/operations-contract/settings'
 import { sha256Hex } from '../ingest.js'
 import type { NotificationChannelRow } from '../repositories.js'
 import { visibleSource } from './access.js'
@@ -65,7 +70,7 @@ async function expectedChannel(
 	if (channel === undefined || channel.type !== 'webhook' || channel.scope !== expected.alert || (channel.enabled === 1) !== expected.enabled) {
 		return null
 	}
-	return (await sha256Hex(channel.target)) === expected.targetDigest ? channel : null
+	return (await sha256Hex(canonicalWebhookTarget(channel.target))) === expected.targetDigest ? channel : null
 }
 
 /** The console's own audit events, so one action names one thing whichever way it was made. */

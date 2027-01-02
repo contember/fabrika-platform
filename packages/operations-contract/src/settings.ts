@@ -13,7 +13,7 @@ export {
 	MAX_HEALTH_TIMEOUT_MS,
 	resolveHealthCheckUrl,
 } from './health-target.js'
-export { isValidWebhookTarget } from './webhook-target.js'
+export { canonicalWebhookTarget, isValidWebhookTarget } from './webhook-target.js'
 
 export const OPERATIONS_SETTINGS_READ_PATH = '/private/settings/read'
 
@@ -31,7 +31,7 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/)
 export const spikeSettingSchema = z.object({ threshold: count, enabled: z.boolean() })
 export type OperationsSpikeSetting = z.infer<typeof spikeSettingSchema>
 
-/** A channel as it is told apart without its target, which often holds a token: `targetDigest` is its SHA-256. */
+/** A channel as it is told apart without its target, which often holds a token: `targetDigest` is the SHA-256 of `canonicalWebhookTarget`. */
 export const channelStateSchema = z.object({ alert: applicationAlertKindSchema, enabled: z.boolean(), targetDigest: digest })
 export type OperationsChannelState = z.infer<typeof channelStateSchema>
 
@@ -46,6 +46,10 @@ export const healthCheckSettingsSchema = z.object({
 	staleAfterMs: count,
 }) satisfies z.ZodType<OperationsHealthCheckUpsertRequestDto>
 export type OperationsHealthCheckSettings = z.infer<typeof healthCheckSettingsSchema>
+
+/** A check as it is there now: one removed and created again under the same id is another, by its `createdAt`. */
+export const healthCheckStateSchema = healthCheckSettingsSchema.extend({ createdAt: z.number().int().safe().nonnegative() })
+export type OperationsHealthCheckState = z.infer<typeof healthCheckStateSchema>
 
 export const operationsSettingsReadRequestSchema = z.object({
 	coordinate: z.object({ appId: z.string().min(1), environment: z.string().min(1), serviceKey: z.string().min(1).optional() }),
@@ -64,7 +68,7 @@ export const operationsSettingsSchema = z.object({
 		/** Whether the delivery history names it, and it therefore cannot be removed. */
 		notified: z.boolean(),
 	})),
-	checks: z.array(healthCheckSettingsSchema.extend({ id: z.string().min(1) })),
+	checks: z.array(healthCheckStateSchema.extend({ id: z.string().min(1) })),
 })
 export type OperationsSettings = z.infer<typeof operationsSettingsSchema>
 
@@ -90,9 +94,9 @@ export const operationsSettingsChangeSchema = z.discriminatedUnion('kind', [
 	z.object({
 		kind: z.literal('check'),
 		id: z.string().min(1).max(64),
-		expected: healthCheckSettingsSchema.nullable(),
+		expected: healthCheckStateSchema.nullable(),
 		next: healthCheckSettingsSchema,
 	}),
-	z.object({ kind: z.literal('check_removal'), id: z.string().min(1), expected: healthCheckSettingsSchema }),
+	z.object({ kind: z.literal('check_removal'), id: z.string().min(1), expected: healthCheckStateSchema }),
 ])
 export type OperationsSettingsChange = z.infer<typeof operationsSettingsChangeSchema>

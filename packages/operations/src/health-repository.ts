@@ -147,8 +147,13 @@ export interface CheckSettings {
 	staleAfterMs: number
 }
 
-/** A check still has the settings it was read with: its path, then `checkValues`. */
-const CHECK_HOLDS = 'path = ? AND enabled = ? AND interval_ms = ? AND timeout_ms = ? AND expected_status = ?'
+/** A check as it was read, told by `createdAt` from one created since under its id. */
+export interface ExpectedCheck extends CheckSettings {
+	createdAt: number
+}
+
+/** A check still is the one that was read, with its settings. */
+const CHECK_HOLDS = 'created_at = ? AND path = ? AND enabled = ? AND interval_ms = ? AND timeout_ms = ? AND expected_status = ?'
 	+ ' AND failure_threshold = ? AND recovery_threshold = ? AND stale_after_ms = ?'
 
 /** The settings after the path, in the order of the columns; refused when Operations would not run such a check. */
@@ -165,6 +170,8 @@ function checkValues(input: CheckSettings): number[] {
 	return [input.enabled ? 1 : 0, intervalMs, timeoutMs, expectedStatus, failureThreshold, recoveryThreshold, staleAfterMs]
 }
 
+const expectedValues = (expected: ExpectedCheck) => [expected.createdAt, expected.path, ...checkValues(expected)]
+
 export abstract class HealthRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -172,6 +179,9 @@ export abstract class HealthRepository {
 	) {}
 
 	protected abstract claimSql(): string
+
+	/** As `AlertsRepository.shareLock`: a channel's change and a message queued for it wait for each other. */
+	protected abstract shareLock(): string
 
 	async listChecks(sourceId: string): Promise<HealthCheckRow[]> {
 		const { results } = await this.db
@@ -258,10 +268,10 @@ export abstract class HealthRepository {
 	}
 
 	/**
-	 * Create a check under an id the caller names (`expected` null), or change it only while its settings are `expected`;
-	 * false when they are something else now.
+	 * Create a check under an id the caller names (`expected` null), or change it only while it is `expected`;
+	 * false when it is something else now.
 	 */
-	async replaceCheck(check: { id: string; sourceId: string }, expected: CheckSettings | null, next: CheckSettings): Promise<boolean> {
+	async replaceCheck(check: { id: string; sourceId: string }, expected: ExpectedCheck | null, next: CheckSettings): Promise<boolean> {
 		const values = checkValues(next)
 		const now = this.now()
 		const statement = expected === null
@@ -276,14 +286,14 @@ export abstract class HealthRepository {
 						failure_threshold = ?, recovery_threshold = ?, stale_after_ms = ?,
 						due_at = CASE WHEN enabled = 0 AND ? = 1 THEN ? ELSE due_at END, updated_at = ?
 					WHERE id = ? AND source_id = ? AND ${CHECK_HOLDS}`)
-				.bind(next.path, next.path, ...values, next.enabled ? 1 : 0, now, now, check.id, check.sourceId, expected.path, ...checkValues(expected))
+				.bind(next.path, next.path, ...values, next.enabled ? 1 : 0, now, now, check.id, check.sourceId, ...expectedValues(expected))
 		return (await statement.run()).meta.changes === 1
 	}
 
-	/** Delete a check with its history; with `expected`, only while its settings are that. */
-	async deleteCheck(sourceId: string, checkId: string, expected?: CheckSettings): Promise<boolean> {
+	/** Delete a check with its history; with `expected`, only while it is that. */
+	async deleteCheck(sourceId: string, checkId: string, expected?: ExpectedCheck): Promise<boolean> {
 		const held = expected === undefined ? '' : ` AND ${CHECK_HOLDS}`
-		const values = expected === undefined ? [] : [expected.path, ...checkValues(expected)]
+		const values = expected === undefined ? [] : expectedValues(expected)
 		const check = `(SELECT id FROM health_checks WHERE id = ? AND source_id = ?${held})`
 		const key = [checkId, sourceId, ...values]
 		const results = await this.db.batch<{ id: string }>([
@@ -535,7 +545,7 @@ export abstract class HealthRepository {
 						claimed_until, claim_token, delivered_at, abandoned_at)
 					SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 					FROM notification_channels
-					WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1
+					WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1 ${this.shareLock()}
 					ON CONFLICT (dedup_key) DO NOTHING
 					RETURNING id`)
 				.bind(
@@ -573,6 +583,10 @@ export abstract class HealthRepository {
 }
 
 export class SqliteHealthRepository extends HealthRepository {
+	protected shareLock(): string {
+		return ''
+	}
+
 	protected claimSql(): string {
 		return `UPDATE health_checks SET claimed_until = ?, claim_token = ?
 			WHERE id IN (
@@ -585,6 +599,10 @@ export class SqliteHealthRepository extends HealthRepository {
 }
 
 export class PostgresHealthRepository extends HealthRepository {
+	protected shareLock(): string {
+		return 'FOR SHARE'
+	}
+
 	protected claimSql(): string {
 		return `UPDATE health_checks SET claimed_until = ?, claim_token = ?
 			WHERE id IN (

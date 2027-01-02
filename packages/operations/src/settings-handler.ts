@@ -4,6 +4,7 @@
 import { canonicalOperationsServiceKey } from '@fabrika/operations-contract/catalog'
 import {
 	applicationAlertKindSchema,
+	canonicalWebhookTarget,
 	type OperationsHealthCheckSettings,
 	type OperationsSettings,
 	type OperationsSettingsReadRequest,
@@ -79,10 +80,10 @@ async function operationsSettings(
 			alert: channel.alert,
 			enabled: channel.enabled === 1,
 			host: hostOf(channel.target),
-			targetDigest: await sha256Hex(channel.target),
+			targetDigest: await sha256Hex(canonicalWebhookTarget(channel.target)),
 			notified: notified.has(channel.id),
 		}))),
-		checks: checks.map((check) => ({ id: check.id, ...checkSettings(check) })),
+		checks: checks.map((check) => ({ id: check.id, ...checkSettings(check), createdAt: Number(check.created_at) })),
 	}
 }
 

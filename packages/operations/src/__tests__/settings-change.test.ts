@@ -28,6 +28,10 @@ const CHECK = {
 	recoveryThreshold: 2,
 	staleAfterMs: 180_000,
 }
+/** The clock of every store below, which one test moves on. */
+let now = 10_000
+/** `CHECK` as the store holds it once created. */
+const STORED = { ...CHECK, createdAt: 10_000 }
 
 interface Store {
 	repositories: OperationsRepositories
@@ -74,19 +78,19 @@ afterAll(async () => {
 
 function store(engine: 'sqlite' | 'postgres'): Store {
 	if (engine === 'sqlite') {
-		const { db, repositories } = createHarness(() => 10_000)
+		const { db, repositories } = createHarness(() => now)
 		return {
 			repositories,
-			health: new SqliteHealthRepository(db, () => 10_000),
-			alertsBeside: (meanwhile) => createSqliteOperationsRepositories(beside(db, meanwhile), { now: () => 10_000 }).alerts,
+			health: new SqliteHealthRepository(db, () => now),
+			alertsBeside: (meanwhile) => createSqliteOperationsRepositories(beside(db, meanwhile), { now: () => now }).alerts,
 		}
 	}
 	if (postgres === undefined) throw new Error('no Postgres')
 	const { db } = postgres
 	return {
-		alertsBeside: (meanwhile) => createPostgresOperationsRepositories(beside(db, meanwhile), { now: () => 10_000 }).alerts,
-		repositories: createPostgresOperationsRepositories(postgres.db, { now: () => 10_000 }),
-		health: new PostgresHealthRepository(postgres.db, () => 10_000),
+		alertsBeside: (meanwhile) => createPostgresOperationsRepositories(beside(db, meanwhile), { now: () => now }).alerts,
+		repositories: createPostgresOperationsRepositories(postgres.db, { now: () => now }),
+		health: new PostgresHealthRepository(postgres.db, () => now),
 	}
 }
 
@@ -121,7 +125,7 @@ async function world(engine: 'sqlite' | 'postgres' = 'sqlite') {
 			payloads: new MemoryBlobs(),
 			auth,
 			principals: { listPrincipals: () => Promise.resolve({ ok: true, principals: [] }) },
-			now: () => 10_000,
+			now: () => now,
 		})
 	}
 	const request = (coordinate: unknown, init: { key?: string; method?: string } = {}) =>
@@ -188,7 +192,7 @@ describe('the settings read', () => {
 			spike: { threshold: 7, enabled: true },
 			rules: [{ alert: 'regression', enabled: false }],
 			channels: [{ id: 'c-1', alert: 'new_issue', enabled: true, host: 'hooks.example.com', targetDigest: DIGEST, notified: true }],
-			checks: [{ id: 'h-1', ...CHECK }],
+			checks: [{ id: 'h-1', ...STORED }],
 		})
 	})
 
@@ -427,25 +431,168 @@ describe.each(['sqlite', 'postgres'] as const)('a guarded settings write on %s',
 				transition: null,
 			},
 		})
-		for (const changed of [{ path: '/other' }, { enabled: false }, { intervalMs: 1 }, { expectedStatus: 204 }, { staleAfterMs: 1 }]) {
-			expect(await w.apply({ kind: 'check', id, expected: { ...CHECK, ...changed }, next })).toBe(409)
-			expect(await w.apply({ kind: 'check_removal', id, expected: { ...CHECK, ...changed } })).toBe(409)
+		for (
+			const changed of [{ path: '/other' }, { enabled: false }, { intervalMs: 1 }, { expectedStatus: 204 }, { staleAfterMs: 1 }, { createdAt: 9_999 }]
+		) {
+			expect(await w.apply({ kind: 'check', id, expected: { ...STORED, ...changed }, next })).toBe(409)
+			expect(await w.apply({ kind: 'check_removal', id, expected: { ...STORED, ...changed } })).toBe(409)
 		}
 		expect((await w.health.overview([w.sourceId], 5)).get(w.sourceId)?.checks[0]?.history).toHaveLength(1)
-		expect(await w.apply({ kind: 'check', id, expected: CHECK, next })).toBe(200)
-		expect((await w.read())?.checks).toEqual([{ id, ...next }])
-		expect(await w.apply({ kind: 'check_removal', id, expected: next })).toBe(200)
+		expect(await w.apply({ kind: 'check', id, expected: STORED, next })).toBe(200)
+		expect((await w.read())?.checks).toEqual([{ id, ...next, createdAt: 10_000 }])
+		expect(await w.apply({ kind: 'check_removal', id, expected: { ...next, createdAt: 10_000 } })).toBe(200)
 		expect((await w.read())?.checks).toEqual([])
 		expect(await w.health.getCurrent(id)).toBeNull()
+	})
+
+	on('a check created again under the same id is not the one that was expected', async () => {
+		const w = await world(engine)
+		const id = `h-${w.appId}`
+		await w.health.upsertCheck({ id, sourceId: w.sourceId, ...CHECK })
+		await w.health.deleteCheck(w.sourceId, id)
+		try {
+			now = 20_000
+			expect(await w.apply({ kind: 'check', id, expected: null, next: CHECK })).toBe(200)
+			expect(await w.apply({ kind: 'check_removal', id, expected: STORED })).toBe(409)
+			expect(await w.apply({ kind: 'check', id, expected: STORED, next: { ...CHECK, path: '/ready' } })).toBe(409)
+			expect((await w.read())?.checks).toEqual([{ id, ...STORED, createdAt: 20_000 }])
+		} finally {
+			now = 10_000
+		}
+	})
+
+	on('another spelling of the address is the same address, and drops nothing', async () => {
+		const w = await world(engine)
+		const id = `c-${w.appId}`
+		const spelled = TARGET.replace('hooks.example.com', 'HOOKS.example.com:443')
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: spelled, enabled: true })
+		await w.notify(id)
+		expect((await w.read())?.channels).toMatchObject([{ targetDigest: DIGEST }])
+		const expected = { alert: 'new_issue' as const, enabled: true, targetDigest: DIGEST }
+		expect(await w.apply({ kind: 'channel', id, expected, next: { alert: 'new_issue', enabled: true, target: TARGET } })).toBe(200)
+		expect(await w.claimed()).toEqual([`:new_issue:1 ${TARGET}`])
+	})
+
+	on('a channel turned off while a delivery pass claims still gets the message, which would lose its last attempt', async () => {
+		const w = await world(engine)
+		const id = `c-${w.appId}`
+		const channel = { id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true }
+		await w.repositories.alerts.upsertChannel(channel)
+		await w.notify(id)
+		const alerts = w.alertsBeside(() => w.repositories.alerts.upsertChannel({ ...channel, enabled: false }))
+		expect([await w.claimed(alerts), await w.deliveries()]).toEqual([[`:new_issue:1 ${TARGET}`], [['new_issue', false]]])
+		expect(await w.claimed()).toEqual([])
 	})
 
 	on('two changes over the same setting at the same time: one is written', async () => {
 		const w = await world(engine)
 		await w.health.upsertCheck({ id: `h-${w.appId}`, sourceId: w.sourceId, ...CHECK })
 		const results = await Promise.all([
-			w.apply({ kind: 'check', id: `h-${w.appId}`, expected: CHECK, next: { ...CHECK, path: '/one' } }),
-			w.apply({ kind: 'check_removal', id: `h-${w.appId}`, expected: CHECK }),
+			w.apply({ kind: 'check', id: `h-${w.appId}`, expected: STORED, next: { ...CHECK, path: '/one' } }),
+			w.apply({ kind: 'check_removal', id: `h-${w.appId}`, expected: STORED }),
 		])
 		expect(results.sort()).toEqual([200, 409])
+	})
+})
+
+describe.skipIf(postgresUrl === null)('a message queued while the address of its channel changes, on Postgres', () => {
+	const moved = 'https://moved.example.com/'
+
+	/** How many statements of this database wait for a lock. */
+	async function waiting(sql: Bun.SQL): Promise<number> {
+		const rows = await sql<{ count: number }[]>`SELECT count(*)::int AS count FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`
+		return rows[0]?.count ?? 0
+	}
+	async function until(holds: () => Promise<boolean>): Promise<void> {
+		for (let tries = 0; tries < 1_000; tries++) {
+			if (await holds()) return
+			await Bun.sleep(5)
+		}
+		throw new Error('it did not come to that')
+	}
+
+	/**
+	 * Another transaction holds the message's dedup key, so the producer stops between its read of the channel and its
+	 * commit; the change runs then, and the producer goes on.
+	 */
+	async function race(w: Awaited<ReturnType<typeof world>>, scope: string, dedupKey: string, produce: () => Promise<unknown>): Promise<void> {
+		if (postgresUrl === null || postgres === undefined) throw new Error('no Postgres')
+		const id = `c-${w.appId}`
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope, type: 'webhook', target: TARGET, enabled: true })
+		const sql = new Bun.SQL({ url: postgresUrl, adapter: 'postgres', max: 1, connection: { search_path: postgres.schema } })
+		const watcher = new Bun.SQL({ url: postgresUrl, adapter: 'postgres', max: 1 })
+		try {
+			await sql`BEGIN`
+			await sql`INSERT INTO notification_outbox (id, dedup_key, source_id, channel_id, kind, payload, created_at, visible_at)
+				VALUES (${`held-${w.appId}`}, ${dedupKey}, ${w.sourceId}, ${id}, ${scope}, '{}', 1, 1)`
+			const produced = produce()
+			await until(async () => (await waiting(watcher)) === 1)
+			let changed = false
+			const alert = scope === 'new_issue' ? 'new_issue' : 'unhealthy_telemetry'
+			const expected = { alert, enabled: true, targetDigest: DIGEST } as const
+			const change = w.apply({ kind: 'channel', id, expected, next: { alert, enabled: true, target: moved } }).finally(() => {
+				changed = true
+			})
+			await until(async () => changed || (await waiting(watcher)) === 2)
+			await sql`ROLLBACK`
+			await produced
+			expect(await change).toBe(200)
+		} finally {
+			await sql.close()
+			await watcher.close()
+		}
+	}
+
+	test('is dropped with the others, whichever producer queues it', async () => {
+		const issue = await world('postgres')
+		await race(issue, 'new_issue', `${issue.sourceId}:c-${issue.appId}:new_issue:1`, () => issue.notify(`c-${issue.appId}`))
+		expect([await issue.claimed(), await issue.deliveries()]).toEqual([[], [['new_issue', true]]])
+
+		const health = await world('postgres')
+		await health.repositories.alerts.setRule(health.sourceId, 'unhealthy_telemetry', true)
+		const transition = {
+			id: `t-${health.appId}`,
+			sourceId: health.sourceId,
+			checkId: null,
+			kind: 'unhealthy_telemetry' as const,
+			from: 'healthy' as const,
+			to: 'failed' as const,
+			at: 10_000,
+		}
+		await race(
+			health,
+			'unhealthy_telemetry',
+			`health:${transition.id}:unhealthy_telemetry:c-${health.appId}`,
+			() =>
+				health.health.recordTelemetryObservation({
+					id: `o-${health.appId}`,
+					sourceId: health.sourceId,
+					evaluated: { state: 'failed', observedAt: 10_000, observation: { observedAt: 10_000, deadLetters: 1 } },
+					transition,
+				}),
+		)
+		expect(await health.deliveries()).toEqual([['unhealthy_telemetry', true]])
+	})
+
+	test('a delivery pass waits for no change, so the two never wait for each other', async () => {
+		if (postgresUrl === null || postgres === undefined) throw new Error('no Postgres')
+		const w = await world('postgres')
+		const id = `c-${w.appId}`
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true })
+		await w.notify(id)
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'recovery', type: 'webhook', target: TARGET, enabled: true })
+		const sql = new Bun.SQL({ url: postgresUrl, adapter: 'postgres', max: 1, connection: { search_path: postgres.schema } })
+		try {
+			await sql`BEGIN`
+			await sql`UPDATE notification_outbox SET attempts = attempts WHERE channel_id = ${id}`
+			expect(await w.claimed()).toEqual([])
+			expect(await w.deliveries()).toEqual([['new_issue', false]])
+			await sql`ROLLBACK`
+			expect(await w.claimed()).toEqual([])
+			expect(await w.deliveries()).toEqual([['new_issue', true]])
+		} finally {
+			await sql.close()
+		}
 	})
 })
