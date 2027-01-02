@@ -155,7 +155,8 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   provider had it, IAM takes the schema once the next version is live, as today: until then people may hold more than
   that version gives their role.
 - A grant an earlier application of the same name left takes effect again when its role comes back, as with any deploy.
-  The page says so, without names: IAM has no list of such grants yet.
+  The page names who holds it, the request binds them, and only who administers the application in IAM approves it. IAM
+  reads at most 500 such grants; with more, the request fails before its first step.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
 
@@ -164,6 +165,18 @@ told only to a person who administers the application in IAM and may carry the r
 with nothing done. The requester never reads the reason. That the access step failed, or that it was done, they do read,
 as of every step: it takes a person's approval each time. A role the commit's contract does not declare is refused when
 asked, in the same sentence as a commit that cannot be read.
+
+### People and roles
+
+A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, and roles given,
+changed and removed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
+
+- Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
+- An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
+  reaches every application. An end of the approver's own role is not compared.
+- A grant of several places changes only whole, in the console, or goes with everything the person holds.
+- An environment whose grants wait for a second administrator refuses it.
+- Erasing a person stays a person's act.
 
 ### Execution and its outcome
 
@@ -244,8 +257,8 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 1. Registration as a request of its own, with the direct `register` becoming it, and a bound on open requests.
 2. The `setup` request: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
-4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting, named policies.
-   Started right after 3, without waiting for its trial.
+4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting. Started right after
+   3, without waiting for its trial. Named policies and the sign-in and enrolment mails follow in one of their own.
 5. Deleting a protected environment or its application, and the MCP audience.
 6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 

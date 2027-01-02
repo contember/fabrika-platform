@@ -352,6 +352,17 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   instead (`iam.grant.request`, naming the Control request): the Control request is `executed` with a link to it, and
   nothing is granted until a second IAM administrator approves it on the Approvals page. An `unknown` execution is
   settled by the sweep from IAM's grants and open grant requests, read with the provisioning key.
+- **The people of an environment** (`people`, `fabrika control access request-people`,
+  [`kinds/people.ts`](../../packages/control/src/approval/requests/kinds/people.ts)) invites people, changes their accounts, and gives, changes
+  and removes roles at one application environment, in one request that always waits. The requester holds `access.request`
+  at the application, and reads back only what it sent, the state and which entries were done. People are named by their
+  address. The page lists for each person who they are in IAM, what they hold there now and what it becomes, and what each
+  role may do; only a person who may approve sees what IAM holds. An IAM administrator of the application decides it. One who
+  does not administer the installation cannot approve a role that gives an action they do not hold in that place, nor any change of an
+  account. The request binds each person's account and grants and each role as the approved contract declares it: a change of
+  any closes it `stale`. Each change is made with the approver's console token, and IAM's record
+  (`iam.grant.create`, `iam.grant.update`, `iam.grant.revoke`, `iam.principal.invite`, `.enable`, `.disable`, `.promote`) names the request and its requester. The first failure
+  stops the rest, and what was done stays. An interrupted execution is settled by reading IAM, and nothing is written again.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days
