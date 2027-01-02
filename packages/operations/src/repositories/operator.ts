@@ -117,6 +117,14 @@ type IssuePagePart =
 	| ListedIssueRow
 	| { part: 'count'; status: IssueStatus; count: number | string }
 
+/**
+ * Issues beside their occurrences, for a FROM clause that goes on with `AND`. SQLite reads a CROSS JOIN in the written
+ * order, so it finds the occurrences of each issue by index. Left to choose, it reads every occurrence of the source
+ * again for each listed issue. To Postgres this is an ordinary inner join.
+ */
+const ISSUE_OCCURRENCES = `issues occurrence_issue CROSS JOIN occurrences occurrence
+	WHERE occurrence.source_id = occurrence_issue.source_id AND occurrence.fingerprint = occurrence_issue.fingerprint`
+
 export class OperatorRepository {
 	constructor(protected readonly db: SqlDatabase, protected readonly now: () => number = Date.now) {}
 
@@ -177,7 +185,7 @@ export class OperatorRepository {
 		const conditions = [`issue.source_id IN (${ID_SET})`, 'issue.id IS NOT NULL', 'issue.merged_into IS NULL']
 		const values: SqlBindValue[] = []
 		const countConditions = [
-			'occurrence.source_id = issue.source_id',
+			'occurrence_issue.source_id = issue.source_id',
 			'COALESCE(occurrence_issue.merged_into, occurrence_issue.fingerprint) = issue.fingerprint',
 			'occurrence.applied_at IS NOT NULL',
 		]
@@ -223,11 +231,8 @@ export class OperatorRepository {
 					source.display_name AS source_display_name,
 					source.public_origin AS source_public_origin,
 					source.enabled AS source_enabled,
-					(SELECT COUNT(*) FROM occurrences occurrence
-						JOIN issues occurrence_issue
-							ON occurrence_issue.source_id = occurrence.source_id
-							AND occurrence_issue.fingerprint = occurrence.fingerprint
-						WHERE ${countConditions.join(' AND ')}) AS occurrence_count
+					(SELECT COUNT(*) FROM ${ISSUE_OCCURRENCES}
+						AND ${countConditions.join(' AND ')}) AS occurrence_count
 				FROM issues issue
 				JOIN sources source ON source.id = issue.source_id
 				WHERE ${conditions.join(' AND ')}) ranked
@@ -247,18 +252,14 @@ export class OperatorRepository {
 		const width = Math.max(1, Math.floor((input.until - input.since) / input.buckets))
 		const { results } = await this.db
 			.prepare(`SELECT selected.id AS issue_id, CAST((occurrence.received_at - ?) / ? AS INTEGER) AS bucket, COUNT(*) AS count
-				FROM occurrences occurrence
-				JOIN issues occurrence_issue
-					ON occurrence_issue.source_id = occurrence.source_id
-					AND occurrence_issue.fingerprint = occurrence.fingerprint
-				JOIN issues selected
-					ON selected.id IN (${ID_SET})
-					AND selected.source_id = occurrence.source_id
+				FROM issues selected CROSS JOIN ${ISSUE_OCCURRENCES}
+					AND selected.id IN (${ID_SET})
+					AND occurrence_issue.source_id = selected.source_id
 					AND (
 						(selected.merged_into IS NULL AND COALESCE(occurrence_issue.merged_into, occurrence_issue.fingerprint) = selected.fingerprint)
 						OR (selected.merged_into IS NOT NULL AND occurrence_issue.fingerprint = selected.fingerprint)
 					)
-				WHERE occurrence.applied_at IS NOT NULL AND occurrence.received_at >= ? AND occurrence.received_at <= ?
+					AND occurrence.applied_at IS NOT NULL AND occurrence.received_at >= ? AND occurrence.received_at <= ?
 				GROUP BY selected.id, bucket ORDER BY selected.id, bucket`)
 			.bind(input.since, width, idSet(input.issues.map((issue) => issue.id)), input.since, input.until)
 			.all<{ issue_id: string; bucket: number | string; count: number | string }>()
@@ -542,11 +543,8 @@ export class OperatorRepository {
 				source.display_name AS source_display_name,
 				source.public_origin AS source_public_origin,
 				source.enabled AS source_enabled,
-				(SELECT COUNT(*) FROM occurrences occurrence
-					JOIN issues occurrence_issue
-						ON occurrence_issue.source_id = occurrence.source_id
-						AND occurrence_issue.fingerprint = occurrence.fingerprint
-					WHERE occurrence.source_id = issue.source_id
+				(SELECT COUNT(*) FROM ${ISSUE_OCCURRENCES}
+						AND occurrence_issue.source_id = issue.source_id
 						AND occurrence.applied_at IS NOT NULL
 						AND (
 							(issue.merged_into IS NULL AND COALESCE(occurrence_issue.merged_into, occurrence_issue.fingerprint) = issue.fingerprint)

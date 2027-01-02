@@ -3,6 +3,7 @@
 // when FABRIKA_TEST_POSTGRES_URL is set, on Postgres.
 
 import type { AuthContext } from '@fabrika/auth'
+import type { SqlDatabase } from '@fabrika/platform'
 import { PostgresDatabase } from '@fabrika/platform-node'
 import { MemoryBlobs, RoundTripDatabase } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -171,6 +172,45 @@ describe("the console's operator reads on SQLite, which stands in for D1", () =>
 		await seed(backend)
 	})
 	operatorReadsSuite(() => backend)
+
+	test('counting and charting issues finds the occurrences of each issue by index, never all of a source', async () => {
+		const { db, sqlite } = createHarness()
+		const seen: string[] = []
+		const recording: SqlDatabase = {
+			prepare: (sql) => {
+				seen.push(sql)
+				return db.prepare(sql)
+			},
+			batch: (statements) => db.batch(statements),
+		}
+		const counted = new RoundTripDatabase(db)
+		await seed({
+			db: counted,
+			repositories: createSqliteOperationsRepositories(counted, { now: () => NOW }),
+			health: new SqliteHealthRepository(counted, () => NOW),
+		})
+		const { operator } = createSqliteOperationsRepositories(recording, { now: () => NOW })
+		const { issues } = await operator.issuePage({ sourceIds: ['source-a'], sort: 'recent', limit: 10 })
+		const window = { since: 0, until: NOW, buckets: 2 }
+		const merged = await operator.getIssueByCoordinate('source-a', 'merged')
+		if (merged === null) throw new Error('expected the merged issue')
+		expect(merged.occurrence_count).toBe(1)
+		expect(await operator.issueTrends({ issues: [...issues, merged], ...window })).toEqual([
+			{ issue_id: 'source-a-merged', bucket: 1, count: 1 },
+			{ issue_id: 'source-a-one', bucket: 1, count: 2 },
+			{ issue_id: 'source-a-three', bucket: 1, count: 1 },
+			{ issue_id: 'source-a-two', bucket: 1, count: 1 },
+		])
+
+		const reading = seen.filter((sql) => sql.includes('occurrences occurrence'))
+		expect(reading).toHaveLength(3)
+		for (const sql of reading) {
+			const plan = sqlite.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail)
+			const occurrences = plan.filter((step) => /\boccurrence\b/.test(step))
+			expect(occurrences).toHaveLength(1)
+			expect(occurrences[0]).toContain('idx_occurrences_issue_time (source_id=? AND fingerprint=?')
+		}
+	})
 })
 
 describe.skipIf(postgresUrl === null)("the console's operator reads on Postgres", () => {
