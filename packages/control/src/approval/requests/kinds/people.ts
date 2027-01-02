@@ -673,20 +673,23 @@ async function carryOut(
 					: person?.id === was.id && !person.disabled && person.signsIn[way] === knownOf(before, email)?.mailed?.signsIn[way]
 				if (person === null || !same) fail(409, 'the person, or how they may sign in, changed in IAM since it was approved')
 				execution.lease.assertHeld()
-				const mail = { principalId: person.id, app, approvalRequest }
+				const mail = { principalId: person.id, app, email, approvalRequest }
 				try {
 					await inIam(c, 'to mail the link', (iam) => (link === 'password' ? iam.sendPasswordLink(mail) : iam.sendSignInLink(mail)))
 				} catch (cause) {
 					// A refusal is told as one. Of anything else nobody can find out later, so it is an outcome here too.
 					if (cause instanceof ControlApiError) throw cause
-					fail(409, MAIL_UNCONFIRMED)
+					fail(409, unconfirmed(link))
 				}
 			}, finished)
 	}
 }
 
 /** A mail leaves nothing to read back, and a second link does no harm: the newer one ends the older. */
-const MAIL_UNCONFIRMED = 'IAM did not confirm that the link was mailed, so it may have arrived or not; ask again if it did not'
+const unconfirmed = (link: Mail['link'] | undefined): string =>
+	`IAM did not confirm that the link was mailed, so it may have arrived or not${
+		link === 'password' ? ', and signing in with a password may be on for them already' : ''
+	}; ask again if it did not`
 
 /** Whether a removal leaves something of what it names: a grant somebody made since the page was shown. */
 const stillHolds = ({ role, scope }: Removal, grants: readonly HeldGrant[]): boolean =>
@@ -842,7 +845,7 @@ async function observe(
 	const reached = recorded + (await done(recorded) ? 1 : 0)
 	if (reached === names.length) return { done: true }
 	const removal = step === 'remove' && reached === recorded ? input.remove?.[recorded] : undefined
-	let partly = step === 'mail' ? `. Of the one after those finished: ${MAIL_UNCONFIRMED}` : ''
+	let partly = step === 'mail' ? `. Of the one after those finished: ${unconfirmed(input.mail?.[recorded]?.link)}` : ''
 	if (removal !== undefined) {
 		const removed = removedBy(before, removal)
 		const left = new Set((await grantsNow(removal.email)).map(({ id }) => id))
@@ -1087,7 +1090,9 @@ function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepNa
 		case 'mail':
 			return [
 				...(input.mail ?? []).flatMap(({ email, link }) => {
-					const password = knownOf(before, email)?.mailed?.signsIn.password
+					const known = before === null ? null : personOf(before, email)
+					// Whom the request invites starts without a password.
+					const password = before !== null && known === null ? 'disabled' : knownOf(before, email)?.mailed?.signsIn.password
 					return [
 						{ label: 'Mailed', value: agentText(`${email}: a link to ${LINK_TEXT[link]}`) },
 						...inIamNow(email),

@@ -212,7 +212,7 @@ them, gives them a role and lets them in:
 - An approver who does not administer the installation mails only a person who holds nothing beyond the applications
   they administer, as IAM has it.
 - A mail leaves nothing to read back. One that IAM does not confirm, or that an interruption cut off, is reported as
-  one that may have arrived or not, and is never sent again by itself. A second request does no harm: the newer link ends
+  one that may have arrived or not, and is never sent again by itself. After a link to set a password, that way of signing in may stay on for the person. A second request does no harm: the newer link ends
   the older one.
 
 Each finished entry is recorded before the next one starts. An interrupted execution is settled by that record and one

@@ -1418,6 +1418,7 @@ for (const backend of iamAndControl) {
 					'New@example.test: a link to set a password',
 					'cy@example.test: a link to sign in',
 					'with all they hold, at other applications too',
+					'off for them now; the link turns it on',
 				]
 			) {
 				expect(shown).toContain(part)
@@ -1427,12 +1428,13 @@ for (const backend of iamAndControl) {
 			expect(w.email.messages.map(({ to }) => to)).toEqual(['new@example.test', 'cy@example.test'])
 			expect(w.email.messages[0]?.text).toContain('/auth/password/enroll?app=notes%40prod')
 			expect(w.email.messages[1]?.text).toContain('/auth/email/open?app=notes%40prod')
-			const token = w.email.lastToken()
+			const tokens = w.email.messages.map(({ text }) => /#token=([\w-]+)/.exec(text ?? '')?.[1] ?? '')
+			expect(tokens.every((token) => token.length > 20)).toBe(true)
 			const row = await w.db.approvalRequests.get(request.id)
 			const audit = await w.iam.audit.listAuditEvents({ limit: 200 })
 			for (const kept of [row, decided, await getApprovalRequestUseCase(w.agent, request.id), audit]) {
 				expect(JSON.stringify(kept)).not.toContain('token=')
-				expect(JSON.stringify(kept)).not.toContain(token)
+				for (const token of tokens) expect(JSON.stringify(kept)).not.toContain(token)
 			}
 			const mailed = audit.filter(({ action }) => ['iam.password.enrollment.issue', 'iam.email_sign_in.send'].includes(action))
 			expect(mailed).toHaveLength(2)
@@ -1450,10 +1452,14 @@ for (const backend of iamAndControl) {
 			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
 			await w.iam.principals.disablePrincipal(w.eve.id)
 			const dan = await w.fixture.person('dan')
+			const fay = await w.fixture.person('fay')
+			await w.give(fay, 'staff')
+			await w.iam.passwords.upsertCredential(fay.id, { algorithm: 'a', parameters: '{}', salt: 's', passwordHash: 'h' })
 			const cases: readonly (readonly [Record<string, JsonValue>, string])[] = [
 				[{ mail: [{ email: 'nobody@example.test', link: 'password' }] }, 'IAM knows no person'],
 				[{ mail: [{ email: 'eve@example.test', link: 'password' }] }, 'is disabled'],
 				[{ mail: [{ email: 'dan@example.test', link: 'password' }] }, 'would hold no role'],
+				[{ mail: [{ email: 'fay@example.test', link: 'password' }] }, 'has a password already'],
 				[{ remove: [{ email: 'cy@example.test' }], mail: [{ email: 'cy@example.test', link: 'password' }] }, 'would hold no role'],
 				[{ mail: [{ email: 'cy@example.test', link: 'sign-in' }] }, 'may not sign in by a link'],
 				[
@@ -1489,6 +1495,44 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(both.id, w.ada)).state).toBe('executed')
 			expect(w.email.messages).toHaveLength(2)
 			expect(await w.rolesOf(dan)).toEqual(['staff'])
+		})
+
+		test('a person invited to sign in by mail gets that link, and one whose role changes or who keeps another is mailed too', async () => {
+			const w = await mailing()
+			await w.give(w.cy, 'staff')
+			for (const role of ['staff', 'support']) await w.give(w.eve, role)
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal', emailSignIn: true }],
+				give: [{ email: 'new@example.test', role: 'staff' }],
+				change: [{ email: 'cy@example.test', role: 'staff', to: { role: 'support' } }],
+				remove: [{ email: 'eve@example.test', role: 'staff' }],
+				mail: [{ email: 'new@example.test', link: 'sign-in' }, { email: 'eve@example.test', link: 'password' }],
+			})
+			const decided = await w.decide(request.id, w.ada)
+			expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
+			const changed = await w.ask({
+				change: [{ email: 'cy@example.test', role: 'support', to: { role: 'staff' } }],
+				mail: [{ email: 'cy@example.test', link: 'password' }],
+			})
+			expect((await w.decide(changed.id, w.ada)).state).toBe('executed')
+			expect(w.email.messages.map(({ to }) => to)).toEqual(['new@example.test', 'eve@example.test', 'cy@example.test'])
+		})
+
+		test('an answer that confirms no mail is not one, and a person who has another address by now is mailed nothing', async () => {
+			const w = await mailing()
+			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
+			await w.iam.principals.enableEmailSignIn(w.cy.id, 'cy@example.test')
+			const request = new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': 'token' } })
+			const empty = consoleIamApprover({ fetch: () => Promise.resolve(Response.json({ result: {} })) }, request)
+			for (const send of [empty?.sendSignInLink, empty?.sendPasswordLink]) {
+				expect(await send?.({ principalId: 'p' }).then(() => 'sent', () => 'unconfirmed')).toBe('unconfirmed')
+			}
+			const { iamApprover } = await w.person(w.ada)
+			for (const [send, principalId] of [[iamApprover?.sendSignInLink, w.cy.id], [iamApprover?.sendPasswordLink, w.eve.id]] as const) {
+				const refused = await send?.({ principalId, email: 'other@example.test' }).then(() => null, (cause: unknown) => cause)
+				expect(refused instanceof RpcError ? [refused.httpStatus, refused.message] : refused).toEqual([409, 'the person has another address by now'])
+			}
+			expect(w.email.messages).toEqual([])
 		})
 
 		test('without a mailer no link to set a password is made, and without an address of the application none leads there', async () => {
@@ -1581,7 +1625,7 @@ for (const backend of iamAndControl) {
 			const mail = [{ email: 'cy@example.test', link: 'password' }]
 			const unconfirmed = await failing.decide((await failing.ask({ mail })).id, failing.ada)
 			expect([unconfirmed.state, unconfirmed.result]).toEqual(['failed', { steps: [{ step: 'mail', outcome: 'failed', set: [] }] }])
-			expect(unconfirmed.error).toContain('did not confirm that the link was mailed')
+			expect(unconfirmed.error).toContain('signing in with a password may be on for them already')
 			await closing?.()
 
 			const w = await mailing()
@@ -1613,6 +1657,31 @@ for (const backend of iamAndControl) {
 			})
 			expect((await w.shownTo(w.ada, request.id)).error).toContain('it may have arrived or not')
 			expect(w.email.messages).toHaveLength(2)
+
+			// Stopped once every mail was recorded, it is done.
+			const last = await w.ask({ mail: [{ email: 'eve@example.test', link: 'password' }] })
+			const after: ApprovalRequestContext = {
+				...ada,
+				repositories: {
+					...ada.repositories,
+					approvalRequests: new Proxy(ada.repositories.approvalRequests, {
+						get: (target, key) => {
+							if (key === 'recordProgress') {
+								return async (...input: Parameters<typeof target.recordProgress>) => {
+									await target.recordProgress(...input)
+									throw new Error('Control stopped')
+								}
+							}
+							const value: unknown = Reflect.get(target, key)
+							return typeof value === 'function' ? value.bind(target) : value
+						},
+					}),
+				},
+			}
+			expect((await w.decide(last.id, w.ada, after)).state).toBe('unknown')
+			await w.sweep()
+			expect((await getApprovalRequestUseCase(w.agent, last.id)).state).toBe('executed')
+			expect(w.email.messages).toHaveLength(3)
 		})
 
 		test('a request that mails a person twice, or ends the way the link needs, is refused when it is asked', async () => {

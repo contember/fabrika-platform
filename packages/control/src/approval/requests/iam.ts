@@ -141,8 +141,10 @@ export type IamPolicy = z.infer<typeof iamPolicySchema>
 
 export interface IamAppAccess extends Giving {
 	readonly roles: ReadonlyMap<string, IamAppRole>
-	/** The action that manages the members of a dimension's values, for each dimension with an endpoint that gives its roles. */
+	/** The action that manages the members of a dimension's values, by dimension. */
 	readonly placeManage: ReadonlyMap<string, string>
+	/** The dimensions with an endpoint that gives their roles. An invitation sent while there was one is accepted without it too. */
+	readonly givenIn: ReadonlySet<string>
 	/** What the built-in `admin` gives a person there; null without a contract, where a stored wildcard counts too. */
 	readonly adminActions: readonly string[] | null
 	readonly links: ReadonlyMap<string, z.infer<typeof linkMountSchema>>
@@ -151,11 +153,11 @@ export interface IamAppAccess extends Giving {
 function appAccessOf(
 	{ roles, relationActions = [], adminActions, links = {}, members, scopes, delegations = {} }: z.infer<typeof iamAppSchema>,
 ): IamAppAccess {
-	const delegated = new Set(Object.values(delegations).flatMap(({ dimension, purpose }) => (purpose === 'members' ? [dimension] : [])))
 	return {
 		roles: new Map(Object.entries(roles).map(([key, role]) => [key, { key, ...role }])),
 		manage: members?.manage ?? null,
-		placeManage: new Map(scopes.flatMap(({ type, members }) => (members === undefined || !delegated.has(type) ? [] : [[type, members.manage]]))),
+		placeManage: new Map(scopes.flatMap(({ type, members }) => (members === undefined ? [] : [[type, members.manage]]))),
+		givenIn: new Set(Object.values(delegations).flatMap(({ dimension, purpose }) => (purpose === 'members' ? [dimension] : []))),
 		adminActions: adminActions ?? null,
 		links: new Map(Object.entries(links)),
 		relationOnly: relationActions.map(({ action }) => action),
@@ -490,7 +492,7 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 			z.object({ delivery: z.literal('email') }).parse(await client.passwords.issueEnrollment(input))
 		},
 		async sendSignInLink(input) {
-			await client.emailSignIn.send(input)
+			z.object({ email: z.string(), expiresAt: z.number() }).parse(await client.emailSignIn.send(input))
 		},
 		async createPolicy(input) {
 			await client.policies.create(input)

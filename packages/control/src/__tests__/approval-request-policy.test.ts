@@ -11,6 +11,8 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { consoleRpc, PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
 import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import { acceptInvitation } from '../../../iam/src/membership'
+import { generateToken, hashToken } from '../../../iam/src/secret'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy } from '../approval/categories'
 import {
@@ -303,18 +305,37 @@ for (const backend of iamAndControl) {
 			expect((await w.factsOf(request.id)).join('\n')).toContain('auditor application-wide, longer than now, without an end')
 		})
 
-		test('the open invitations a holder sent are named once they may newly give a role in a place, and only where such a role is given', async () => {
-			for (const given of [true, false]) {
+		test('an open invitation that the change makes acceptable is named, also where nothing gives its role any more', async () => {
+			for (const endpoint of [true, false]) {
 				const w = await world()
-				// Without the endpoint that gives it, IAM gives no role in a place, whatever its holder may do.
 				const { delegations, roles, ...rest } = PEOPLE_SCHEMA
 				const editor = { name: 'Editor', permissions: ['notes.write'], member: { scope: 'workspace', assignableBy: ['support'] } }
-				const schema = { ...rest, roles: { ...roles, editor }, ...(given && delegations !== undefined ? { delegations } : {}) }
-				expect((await w.fixture.putSchema(schema)).status).toBe(200)
+				const schema = { ...rest, roles: { ...roles, editor } }
+				expect((await w.fixture.putSchema({ ...schema, ...(delegations === undefined ? {} : { delegations }) })).status).toBe(200)
 				await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
 				for (const roleKey of ['ops', 'support']) await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey })
+				const token = generateToken()
+				await w.iam.membership.openInvitation({
+					tokenHash: await hashToken(token),
+					app: APP,
+					scope: { type: 'workspace', value: 'ws-1' },
+					roleKey: 'editor',
+					email: 'ivy@example.test',
+					invitedBy: w.cy.id,
+					expiresAt: Math.floor(Date.now() / 1000) + 3600,
+				})
+				if (!endpoint) expect((await w.fixture.putSchema(schema)).status).toBe(200)
+				const ivy = await w.iam.principals.getPrincipalById((await w.fixture.person('ivy')).id)
+				if (ivy === null) throw new Error('nobody')
+				const accept = async () => (await acceptInvitation(w.fixture.services, ivy, token, 'accept')).ok
+				expect(await accept()).toBe(false)
+
 				const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.write'] })
-				expect((await w.factsOf(request.id)).join('\n').includes('Open invitations: one that they sent')).toBe(given)
+				const facts = (await w.factsOf(request.id)).join('\n')
+				expect(facts).toContain('Open invitations: one that cy@example.test sent can be accepted: editor in any workspace (may notes.write)')
+				expect(facts.includes('cy@example.test may newly give others')).toBe(endpoint)
+				expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+				expect(await accept()).toBe(true)
 				await closing?.()
 				closing = null
 			}

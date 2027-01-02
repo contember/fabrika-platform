@@ -11,7 +11,7 @@ import { type RequestApprover, requestKind, type RequestKindContext, type Reques
 import { ADMIN_ROLE, counts, givesByGrants, givesFacts, heldGives, nowSeconds, refusedByIam } from './access'
 import { heldText } from './grants'
 import { agentText, appIdField, approvalRequestOf, envField, newName, outcomeOf, ownText } from './shared'
-import { type CountedGrant, givenRole, newlyGivable } from './unlocked'
+import { type CountedGrant, type GivenRole, givenRole, newlyGivable } from './unlocked'
 
 const MAX_ACTIONS = 200
 
@@ -167,6 +167,13 @@ const refusalOf = async (approver: RequestApprover): Promise<string | null> =>
 		? null
 		: 'a policy is changed only by an administrator of the installation in IAM; another person decides it'
 
+function givenText({ role, where, until, longer, may, further }: GivenRole): string {
+	const end = until === null ? '' : ` until ${new Date(until * 1000).toISOString()}`
+	const kept = longer === true ? `, longer than now${until === null ? ', without an end' : ''}` : ''
+	const next = further.length === 0 ? '' : `; who gets it may give ${further.join(', ')}, where they hold its actions`
+	return `${role} ${where}${end}${kept} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')}${next})`
+}
+
 function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequestStep['facts'] {
 	const asked = [...input.permissions].sort().join(', ')
 	const described: ApprovalRequestStep['facts'] = [
@@ -200,21 +207,18 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 				{ label: 'Loses', value: ownText(loses.length === 0 ? 'no action' : loses.join(', ')) },
 			]),
 		...givesFacts(before.gives ?? []).map(({ value }) => ({ label: 'Given application-wide, it lets its holder give others', value })),
-		...before.unlocks.map(({ label, gives }) => ({
-			label: `${label} may newly give others, with what else they hold`,
-			value: ownText(
-				gives.map(({ role, where, until, longer, may, further }) =>
-					`${role} ${where}${until === null ? '' : ` until ${new Date(until * 1000).toISOString()}`}${
-						longer === true ? `, longer than now${until === null ? ', without an end' : ''}` : ''
-					} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')}${
-						further.length === 0 ? '' : `; who gets it may give ${further.join(', ')}, where they hold its actions`
-					})`
-				).join('; '),
-			),
-		})),
-		...(!before.unlocks.some(({ gives }) => gives.some(({ member }) => member === true))
-			? []
-			: [{ label: 'Open invitations', value: ownText('one that they sent to a role they may newly give can be accepted') }]),
+		...before.unlocks.flatMap(({ label, gives }) => {
+			const may = gives.filter(({ invitation }) => invitation !== 'only')
+			const invited = gives.filter(({ invitation }) => invitation !== undefined)
+			return [
+				...(may.length === 0
+					? []
+					: [{ label: `${label} may newly give others, with what else they hold`, value: ownText(may.map(givenText).join('; ')) }]),
+				...(invited.length === 0
+					? []
+					: [{ label: 'Open invitations', value: ownText(`one that ${label} sent can be accepted: ${invited.map(givenText).join('; ')}`) }]),
+			]
+		}),
 		...before.links.map(({ mount, dimension, grants }) => ({
 			label: `Share link ${mount}`,
 			value: ownText(

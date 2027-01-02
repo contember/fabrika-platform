@@ -369,7 +369,7 @@ describe('password administration delivery and audit', () => {
 			principalId: user,
 			approvalRequest,
 		})
-		expect(sent.delivery).toBe('email')
+		expect(sent).toEqual({ delivery: 'email', email: 'asked@example.com', expiresAt: expect.any(Number) })
 		const audit = h.sqlite.query<{ metadata: string }, []>("SELECT metadata FROM audit_events WHERE action = 'iam.password.enrollment.issue'").get()
 		expect(JSON.parse(audit?.metadata ?? 'null')).toEqual({ delivery: 'email', approvalRequest })
 	})

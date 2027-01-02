@@ -18,7 +18,7 @@ import { sendSignInLink } from '../email-sign-in-link'
 import type { Services } from '../services'
 import { type AdminContext, adminEvent, fail } from './context'
 import { approvalRequestOf } from './grant-support'
-import { actionPresentation } from './passwords'
+import { actionPresentation, requireAddress } from './passwords'
 import { requireActableTarget } from './user-admin'
 
 const DAY_SECONDS = 24 * 60 * 60
@@ -75,6 +75,7 @@ export async function enableExternalsEmailSignInUseCase(c: AdminContext, input: 
 /** Mail the person a link to sign in with. It goes to their address and to nobody else, whoever sends it. */
 export async function sendSignInLinkUseCase(c: AdminContext, input: SendLinkInput): Promise<SignInLinkDelivery> {
 	const person = await servedPerson(c, input.principalId)
+	requireAddress(person, input)
 	if (!maySignInByEmail(person, c.services.config)) return fail(409, 'the person may not sign in by e-mail yet')
 	const presentation = await actionPresentation(c, person, input.app)
 	const link = await sendSignInLink(c.services, person, presentation)

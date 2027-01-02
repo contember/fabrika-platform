@@ -1996,7 +1996,7 @@ const requestPeople = async (flags: Flags, env: Readonly<Record<string, string |
 	const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
 	const { path, value } = await fileArgument(flags)
 	const parsed = z.record(jsonValueSchema).safeParse(value)
-	if (!parsed.success) throw new Error(`${path} must be a JSON object of changes: invite, accounts, give, change, remove`)
+	if (!parsed.success) throw new Error(`${path} must be a JSON object of changes: invite, accounts, give, change, remove, mail`)
 	const changes = parsed.data
 	if ('appId' in changes || 'env' in changes) {
 		throw new Error(`${path} names the changes only: give the application and environment as --app and --env`)

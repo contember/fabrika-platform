@@ -72,7 +72,7 @@ const approvalRequestSchema = z.object({
 	id: nonEmpty.max(200),
 	requester: z.object({ id: nonEmpty.max(200), label: z.string().max(500), clientId: nonEmpty.max(2048).optional() }),
 })
-const sendLinkInput = issuePasswordActionInput.extend({ approvalRequest: approvalRequestSchema.optional() })
+const sendLinkInput = issuePasswordActionInput.extend({ email: nonEmpty.optional(), approvalRequest: approvalRequestSchema.optional() })
 const grantSchema = z.object({ principalId: nonEmpty, ...authorization, approvalRequest: approvalRequestSchema.optional() })
 const redirectUris = z.array(z.string())
 const metadataUrl = z.string().nullable().optional()

@@ -9,6 +9,7 @@ import {
 
 import { type AppPresentation, INSTALLATION_PRESENTATION, presentationFor } from '../app-presentation'
 import { type PrincipalRow } from '../db'
+import { normalizeEmailIdentity } from '../email-identity'
 import { deliverPasswordAction, issuePasswordAction } from '../password-service'
 import { reachesCrossAppAuthority } from '../resolve'
 import { type AdminContext, adminEvent, fail } from './context'
@@ -26,6 +27,12 @@ async function passwordUser(c: AdminContext, id: string, requireActive: boolean 
 	if (requireActive && principal.disabled_at !== null) return fail(409, 'principal is disabled')
 	await requireActableTarget(c, principal)
 	return principal
+}
+
+/** Refuse a mail to a person whose address is no longer the one the caller read. */
+export function requireAddress({ email }: Pick<PrincipalRow, 'email'>, { email: expected }: Pick<SendLinkInput, 'email'>): void {
+	if (expected === undefined || (email !== null && normalizeEmailIdentity(email) === normalizeEmailIdentity(expected))) return
+	return fail(409, 'the person has another address by now')
 }
 
 /**
@@ -96,6 +103,7 @@ async function passwordDelivery(
 
 export async function issuePasswordEnrollmentUseCase(c: AdminContext, input: SendLinkInput): Promise<PasswordActionDelivery> {
 	const principal = await passwordUser(c, input.principalId)
+	requireAddress(principal, input)
 	const account = await c.services.repositories.passwords.getAccount(principal.id)
 	if (account?.state === 'enabled') return fail(409, 'password authentication is already enabled')
 	return passwordDelivery(c, principal, 'enrollment', input)

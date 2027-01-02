@@ -775,6 +775,8 @@ export interface IssuePasswordActionInput extends PrincipalIdInput {
 
 /** A mail an approval request carries out: one that cannot be mailed is refused, and no link is answered. */
 export interface SendLinkInput extends IssuePasswordActionInput {
+	/** The address the caller read of the person: one who has another by now is mailed nothing (409). */
+	email?: string
 	approvalRequest?: GrantApprovalRequestRef
 }
 
