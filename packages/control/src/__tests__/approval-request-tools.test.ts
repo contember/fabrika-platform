@@ -4,12 +4,13 @@
 import type { AuthContext } from '@fabrika/auth'
 import { type DomainEvent, permits } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
-import { CONTROL_ACTIONS, type EnvironmentMcpMode } from '@fabrika/control-contract'
+import { CONTROL_ACTIONS, type EnvironmentMcpMode, STRICT_POLICY } from '@fabrika/control-contract'
 import { SqlDeployLocks } from '@fabrika/platform'
 import { type ControlProvider, ProviderNamespaceError } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { ControlApiError } from '../api/domain'
+import { storedPolicy } from '../approval/categories'
 import {
 	type ApprovalRequestContext,
 	createApprovalRequestUseCase,
@@ -20,6 +21,7 @@ import { sweepApprovalRequests } from '../approval/requests/execute'
 import { serializeSnapshot } from '../approval/snapshot'
 import { appScope } from '../iam'
 import { createHarness, harnessDatabase } from './helpers/harness'
+import { fixtureProtect } from './helpers/lock'
 import { consoleTokenHeaders } from './helpers/passkeys'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 
@@ -121,6 +123,7 @@ async function world(options: { readonly namespace?: boolean; readonly serves?: 
 	return {
 		db,
 		d1,
+		locks,
 		audits,
 		state,
 		ask,
@@ -183,17 +186,65 @@ describe('serving tools as an approval request', () => {
 	test('the page names each tool, who calls it, where its answers go and when it starts', async () => {
 		const w = await world()
 		const on = await w.page((await w.ask('cli')).id)
-		for (const said of ['get_task', 'set_task_state', 'as that person', 'which this installation does not run', 'a later deploy adds', 'apps-prod']) {
+		for (const said of ['get_task', 'set_task_state', 'as that person', 'which this installation does not run', 'prod is protected', 'apps-prod']) {
 			expect(on).toContain(said)
 		}
 		const seen = await w.page((await w.ask('cli')).id, AGENT)
 		for (const hidden of ['get_task', 'apps-prod']) expect(seen).not.toContain(hidden)
 		const off = await w.page((await w.ask('off')).id)
 		expect(off).toContain('Stop serving')
-		expect(off).not.toContain('get_task')
-		expect(off).toContain('It is set so already')
-		const plain = await world({ namespace: false })
-		expect(await plain.page((await plain.ask('cli')).id)).toContain('with a deploy of prod started after it')
+		expect(off).toContain('get_task')
+		expect(off).toContain('the proxy is published again')
+	})
+
+	test('where a deploy carries the setting, the page tells it from what is served now', async () => {
+		const w = await world({ namespace: false })
+		for (const mcp of ['cli', 'off']) {
+			const page = await w.page((await w.ask(mcp)).id)
+			expect(page).toContain('Until then the proxy serves what the last deploy published')
+			expect(page).not.toContain('published again')
+			expect(page.includes('only a deploy of prod brings what is served in line')).toBe(mcp === 'off')
+		}
+	})
+
+	test('of a dev environment the page names the tools of each workspace, and another one closes the request', async () => {
+		const w = await world()
+		await w.d1.prepare(`UPDATE app_envs SET kind = 'dev', published_run_id = NULL, published_snapshot_json = NULL`).run()
+		const workspace = async (id: string) => {
+			await w.db.workspaces.createWorkspace({ id, ...TARGET, ownerId: 'p-ada', branch: `fabrika/${id}`, baseSha: 'a'.repeat(40), title: 't' })
+			await w.db.devSandboxes.insertCreating({ workspaceId: id, ...TARGET, now: 1, attempt: 'bind' })
+			await w.db.runs.createRun({ id: `run-${id}`, ...TARGET, ref: 'main', trigger: 'manual', actor: 'user:test', lane: id })
+			await w.d1.prepare(`UPDATE runs SET status = 'succeeded', snapshot_json = ? WHERE id = ?`).bind(SNAPSHOT, `run-${id}`).run()
+			await w.d1.prepare('UPDATE dev_sandboxes SET published_run_id = ? WHERE workspace_id = ?').bind(`run-${id}`, id).run()
+		}
+		expect(await w.page((await w.ask('cli')).id)).toContain('no workspace of it declares one now')
+		await workspace('ws-one')
+		const { id } = await w.ask('cli')
+		const page = await w.page(id)
+		for (const said of ['workspace ws-one', 'get_task', 'one made later']) expect(page).toContain(said)
+		await workspace('ws-two')
+		expect((await w.decide(id)).state).toBe('stale')
+		expect(await w.mode()).toBe('off')
+	})
+
+	test('a setting changed between the check and the write is not written over', async () => {
+		const w = await world()
+		await w.store('cli')
+		const { id } = await w.ask('cli')
+		const requests = w.db.approvalRequests
+		const start = requests.startExecution.bind(requests)
+		requests.startExecution = async (...of) => {
+			await w.store('off')
+			return start(...of)
+		}
+		expect((await w.decide(id)).state).toBe('failed')
+		expect([await w.mode(), w.state.republished]).toEqual(['off', 0])
+	})
+
+	test('an environment that refuses registry changes to agents refuses the request', async () => {
+		const w = await world()
+		await fixtureProtect(w.db.registry, w.locks, TARGET, true, Date.now, storedPolicy({ ...STRICT_POLICY, registry: 'refuse' }))
+		expect((await status(w.ask('cli'))).status).toBe(403)
 	})
 
 	test('a setting, a tool or an environment that changed meanwhile closes the request', async () => {

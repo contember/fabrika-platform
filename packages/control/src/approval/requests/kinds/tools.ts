@@ -5,11 +5,12 @@ import { CONTROL_ACTIONS, ENVIRONMENT_MCP_MODES } from '@fabrika/control-contrac
 import { z } from 'zod'
 import { ControlApiError, fail } from '../../../api/domain'
 import { requireToolsServed, setAppEnvMcpUseCase } from '../../../api/registry/mcp'
-import { appEnvMcp } from '../../../db'
+import { appEnvMcp, type AppEnvRow } from '../../../db'
+import { workspacePublication } from '../../../dev/sandbox-keys'
 import { appScope } from '../../../iam'
-import { approvedSnapshot } from '../../snapshot'
+import { type AccessSnapshot, approvedSnapshot } from '../../snapshot'
 import { snapshotSurface } from '../../surface'
-import { requestKind } from '../kind'
+import { requestKind, type RequestKindContext } from '../kind'
 import { appIdField, envField, outcomeOf, ownText, registryContext } from './shared'
 
 const setToolsInput = z.object({ appId: appIdField, env: envField, mcp: z.enum(ENVIRONMENT_MCP_MODES) })
@@ -21,9 +22,32 @@ const toolsBefore = z.object({
 	mcp: z.enum(ENVIRONMENT_MCP_MODES),
 	/** The deployment namespace whose proxy serves them; null where a deploy carries the setting. */
 	namespaceId: z.string().nullable(),
-	/** The tools the contract now in force declares, each in the words of the access page. */
+	protected: z.boolean(),
+	/** The tools the contract now in force declares, each in the words of the access page. Of a dev environment: each workspace's own. */
 	tools: z.array(z.string()),
+	/** Served through its workspaces, each by the contract of its own version. */
+	dev: z.boolean(),
 })
+
+const toolsIn = (snapshot: AccessSnapshot): string[] =>
+	snapshotSurface(snapshot).flatMap(({ id, noteFacts = [] }) =>
+		noteFacts.filter(({ topic }) => topic === 'tool').map(({ text }) => `\`${id}\`: ${text}`)
+	)
+
+async function toolsOf(c: RequestKindContext, row: AppEnvRow): Promise<string[]> {
+	if (row.kind !== 'dev') return toolsIn(approvedSnapshot(row).snapshot)
+	const tools: string[] = []
+	for (const sandbox of await c.repositories.devSandboxes.listByEnvironment(row.app_id, row.env)) {
+		const publication = await workspacePublication(c.repositories, sandbox)
+		if (publication !== null) tools.push(...toolsIn(publication.snapshot).map((tool) => `workspace ${sandbox.workspace_id}, ${tool}`))
+	}
+	return tools
+}
+
+/** What the change does not reach yet, since the setting is stored apart from what is served. */
+const publishedBy = (env: string): string =>
+	`a deploy of ${env} publishes the setting: one started after the approval, or one that waits for its own approval now. `
+	+ 'Until then the proxy serves what the last deploy published'
 
 export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<typeof toolsBefore>>({
 	kind: 'apps.environments.setMcp',
@@ -53,19 +77,20 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			generation: row.generation,
 			mcp: appEnvMcp(row),
 			namespaceId: row.namespace_id,
-			tools: snapshotSurface(approvedSnapshot(row).snapshot)
-				.flatMap(({ id, noteFacts = [] }) => noteFacts.filter(({ topic }) => topic === 'tool').map(({ text }) => `\`${id}\`: ${text}`)),
+			protected: row.protected === 1,
+			tools: await toolsOf(c, row),
+			dev: row.kind === 'dev',
 		}
 	},
-	execute: (c, input, execution) =>
+	execute: (c, input, execution, { createdAt, generation, mcp }) =>
 		outcomeOf(async () => {
-			const { warning } = await setAppEnvMcpUseCase(registryContext(c, execution), input)
+			const { warning } = await setAppEnvMcpUseCase(registryContext(c, execution), input, { createdAt, generation, mcp })
 			return { ...input, ...(warning === undefined ? {} : { warning }) }
 		}),
 	follow: async (c, input, _execution, before) => {
 		const row = await c.repositories.registry.getAppEnv(input.appId, input.env)
 		if (row === null || row.created_at !== before.createdAt || appEnvMcp(row) !== input.mcp) {
-			return { state: 'failed', error: 'the change is not in effect: it did not apply, or a later one replaced it; ask again if it is still needed' }
+			return { state: 'failed', error: 'the setting is not stored: it was not written, or a later change replaced it; ask again if it is still needed' }
 		}
 		const warning = row.namespace_id === null
 			? undefined
@@ -77,10 +102,16 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		const summary = [ownText(`${serves ? 'Serve' : 'Stop serving'} the tools of ${appId}@${env} ${serves ? 'to' : 'for'} the agents people sign in`)]
 		if (before === null) return { summary, facts: [] }
 		const same = before.mcp === mcp
+		const tools = before.tools.length === 0
+			? [{
+				label: 'Tool',
+				value: ownText(before.dev ? 'none: no workspace of it declares one now' : 'none: the version deployed last declares no tool'),
+			}]
+			: before.tools.map((tool) => ({ label: 'Tool', value: ownText(tool) }))
 		return {
 			summary,
 			facts: [
-				{ label: 'Now', value: ownText(before.mcp === 'cli' ? 'it serves them' : 'it serves none') },
+				{ label: 'Set now', value: ownText(before.mcp === 'cli' ? 'to serve them' : 'to serve none') },
 				...(serves
 					? [
 						{
@@ -94,22 +125,37 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 							label: 'Where the data goes',
 							value: ownText('what a tool answers is read by the model of that agent, which this installation does not run'),
 						},
-						...(before.tools.length === 0
-							? [{ label: 'Tool', value: ownText('none: what it runs now declares no tool') }]
-							: before.tools.map((tool) => ({ label: 'Tool', value: ownText(tool) }))),
-						{ label: 'Later', value: ownText('a tool a later deploy adds is served too, without another request of this kind') },
+						...tools,
+						{
+							label: 'Later',
+							value: ownText(
+								before.dev
+									? 'every workspace, also one made later, serves the tools of its own version, added and changed without asking'
+									: before.protected
+									? `a later version may add tools or change them. ${env} is protected, so a person approves each such change first, unless its approval modes let it through`
+									: `a later version may add tools or change them without asking: ${env} is not protected`,
+							),
+						},
 					]
-					: [{ label: 'What stays', value: ownText('an agent a person signed in still reaches the endpoints that admit agents') }]),
+					: [...tools, { label: 'What stays', value: ownText('an agent a person signed in still reaches the endpoints that admit agents') }]),
 				{
 					label: 'Takes effect',
 					value: ownText(
 						before.namespaceId === null
-							? `with a deploy of ${env} started after it; until then what the last deploy published applies`
-							: `once the proxy of the deployment namespace ${before.namespaceId} takes it over, in minutes`,
+							? publishedBy(env)
+							: `once the proxy of the deployment namespace ${before.namespaceId} takes it over, in minutes; until then it serves what it did`,
 					),
 				},
 			],
-			...(same ? { warnings: [ownText('It is set so already. Approved, it is only published again')] } : {}),
+			...(same
+				? {
+					warnings: [ownText(
+						before.namespaceId === null
+							? `It is set so already, and approving changes nothing: only a deploy of ${env} brings what is served in line`
+							: 'It is set so already. Approved, the proxy is published again, which helps where it did not take the setting over',
+					)],
+				}
+				: {}),
 		}
 	},
 })

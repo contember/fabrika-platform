@@ -1,4 +1,4 @@
-import { CONTROL_ACTIONS, type SetEnvironmentMcpRequest, type SetEnvironmentMcpResponse } from '@fabrika/control-contract'
+import { CONTROL_ACTIONS, type EnvironmentMcpMode, type SetEnvironmentMcpRequest, type SetEnvironmentMcpResponse } from '@fabrika/control-contract'
 import { ProviderNamespaceError } from '@fabrika/provider-contract'
 import { isConsolePerson } from '../../approval/human'
 import { appEnvMcp, type AppEnvRow } from '../../db'
@@ -7,6 +7,13 @@ import { fail } from '../domain'
 import { syncChangedNamespaceProxies, toProviderNamespace } from '../namespaces'
 import type { RegistryUseCaseContext } from './context'
 import { toAppEnvDto } from './registration'
+
+/** The environment and the setting a person saw when they approved a request: anything else is not written over. */
+export interface ApprovedMcp {
+	readonly createdAt: number
+	readonly generation: number
+	readonly mcp: EnvironmentMcpMode
+}
 
 /**
  * Set which clients an environment serves its application's MCP tools to (ADR-0109). What a tool answers reaches a model
@@ -20,6 +27,7 @@ import { toAppEnvDto } from './registration'
 export async function setAppEnvMcpUseCase(
 	c: RegistryUseCaseContext,
 	{ appId, env, mcp }: SetEnvironmentMcpRequest,
+	approved?: ApprovedMcp,
 ): Promise<SetEnvironmentMcpResponse> {
 	if (!isConsolePerson(c.auth, c.admission)) fail(403, 'only a person signed in to the console sets who an environment serves its MCP tools to')
 	if (!c.auth.can(CONTROL_ACTIONS.ACCESS_APPROVE)) {
@@ -27,6 +35,11 @@ export async function setAppEnvMcpUseCase(
 	}
 	const row = await c.repositories.registry.getAppEnv(appId, env)
 	if (row === null) fail(404, 'app env not found')
+	if (
+		approved !== undefined && (row.created_at !== approved.createdAt || row.generation !== approved.generation || appEnvMcp(row) !== approved.mcp)
+	) {
+		fail(409, `app env ${appId}/${env} changed after the request was approved; ask again`)
+	}
 	if (mcp !== 'off') await requireToolsServed(c, row)
 	const updated = await c.repositories.registry.setAppEnvMcp(row, mcp)
 	if (updated === null) fail(409, `app env ${appId}/${env} changed while the request ran; load it again and repeat`)

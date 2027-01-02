@@ -436,7 +436,8 @@ checks the approver as it does today.
   decided by an installation administrator, and the page names who loses it.
 - **Who an environment serves its MCP tools to** (`apps.environments.setMcp`, ADR-0109 §1) is asked for with
   `access.request` and approved by who would set it: a person with a global `access.approve`. The page names each tool the
-  environment's contract declares and says whose model reads the answers. Another tool deployed meanwhile closes the request `stale`.
+  environment's contract declares, or a dev environment's workspaces each declare, and says whose model reads the answers.
+  Another tool deployed meanwhile closes the request `stale`.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -565,7 +566,7 @@ without expiry into a fresh secret of its own.
 
 ### 9. What no mode and no request reaches
 
-These are not categories, and no mode or plan applies to them. They always take a person:
+These are not categories, and no mode or plan lets one through. They always take a person:
 
 - the approval configuration itself (the flag, the modes, the settings), deciding a pending item, approving or revoking
   a plan entry;
@@ -584,8 +585,9 @@ These are not categories, and no mode or plan applies to them. They always take 
   promotion and enabling or disabling a person are asked for as part of a `people` request (§8), decided by the same administrators;
 - source connections and builder pairing, a browser flow anyway.
 
-Save those two, no request may name any of them, nor these, which keep the rule they have today: namespace removal and claim release
-(ADR-0034 frees resources the next application could adopt with their old secrets), reading data content (an approval
+The request of a deletion or of serving MCP tools is a registry change to the gate in one respect: an environment whose
+`registry` mode is `refuse` refuses it when it is asked. Save those two, no request may name any of them, nor these, which
+keep the rule they have today: namespace removal and claim release (ADR-0034 frees resources the next application could adopt with their old secrets), reading data content (an approval
 would deliver production content to the agent), and anything that would return a secret to the agent in a form Control
 could read. A request of such a kind is refused when it is created (400 naming the kind), not at approval.
 
