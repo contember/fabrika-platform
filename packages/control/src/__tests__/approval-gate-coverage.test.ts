@@ -43,9 +43,13 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'githubAccount.unlink': { exempt: `a person's own GitHub account: ${ALWAYS_A_PERSON}` },
 	'apps.create': { exempt: 'creates an application, none of whose environments exists yet' },
 	'apps.update': { category: 'registry' },
-	'apps.delete': { exempt: `deleting an application with a protected environment: ${ALWAYS_A_PERSON}` },
+	'apps.delete': {
+		exempt: 'deleting an application with a protected environment: a person in the console, or a request of this kind one confirms with a passkey',
+	},
 	'apps.environments.put': { category: 'registry' },
-	'apps.environments.delete': { exempt: `deleting a protected environment: ${ALWAYS_A_PERSON}` },
+	'apps.environments.delete': {
+		exempt: 'deleting a protected environment: a person in the console, or a request of this kind one confirms with a passkey',
+	},
 	'apps.environments.protect': { exempt: `the approval configuration: ${ALWAYS_A_PERSON}` },
 	'apps.environments.protectChallenge': {
 		exempt: `a passkey challenge for a change of the approval configuration, which IAM issues and nothing else changes: ${ALWAYS_A_PERSON}`,
@@ -176,7 +180,9 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 			const kind = PRODUCTION_REQUEST_KINDS.get(method)
 			const judgedBy: string | null = 'category' in entry ? entry.category : null
 			const kindCategory: string | null = kind?.category ?? null
-			if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
+			// One that always takes a passkey is only ever asked for: no write turns into it by itself.
+			if (kind?.alwaysPasskey === true) expect({ method, exempt: 'exempt' in entry }).toEqual({ method, exempt: true })
+			else if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
 		}
 	})
 

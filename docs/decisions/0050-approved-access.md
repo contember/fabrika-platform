@@ -519,7 +519,7 @@ newer deploy does not wait for it.
 The flag outlives its environment. Deleting the environment or the application writes the flag and
 both counters, `generation` advanced, to `app_env_protection`. Nothing deletes that row. A recreated
 environment starts from it, else from the default. Deleting a protected environment, or an application
-with one, takes the same human with `access.approve`.
+with one, takes the same human with `access.approve`, directly or as an approval request confirmed with a passkey (ADR-0083 §8).
 
 Unprotected environments do not wait. On an environment with `protected = true`, whatever its name or role, what
 waits is decided by one gate over a mode per change category that the environment chooses

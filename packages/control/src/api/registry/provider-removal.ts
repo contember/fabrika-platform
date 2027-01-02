@@ -4,10 +4,52 @@ import type { AppEnvRow, ClaimReleaseFence } from '../../db'
 import { acquireEachLease, type Lease, runLeaseKey } from '../../lease'
 import { providerEnvironment } from '../../run-lifecycle'
 import { ControlApiError, fail } from '../domain'
+import { toProviderNamespace } from '../namespaces'
 import type { RegistryUseCaseContext } from './context'
+
+/** What an approved request's execution deletes under: the leases it holds, and the environments a person saw. */
+export interface ApprovedDeletion {
+	readonly lease: Lease
+	readonly generations: Readonly<Record<string, number>>
+}
+
+/** The run lease of each of `rows` that the execution holds; refuses rows other than the ones the request bound. */
+export function approvedLeases(approved: ApprovedDeletion, rows: readonly AppEnvRow[]): readonly Lease[] {
+	const changed = (): never => fail(409, 'the environments changed since the request was approved; nothing was deleted, ask again')
+	if (Object.keys(approved.generations).length !== rows.length) changed()
+	return rows.map((row) => {
+		if (approved.generations[row.env] !== row.generation) changed()
+		return approved.lease.each.find((lease) => lease.key === runLeaseKey(row.app_id, row.env)) ?? changed()
+	})
+}
 
 /** How long the provider may take to remove what it deletes of one environment. */
 const REMOVAL_TIMEOUT_MS = 60_000
+
+/**
+ * Whether the provider would let `rows` be deleted now, asked before a person is asked to confirm it: refuses while one
+ * still runs and binds what its removal deletes, or while a resource whose name it holds still exists. Deletes nothing;
+ * the deletion asks again.
+ */
+export async function assertRemovable(c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>, rows: readonly AppEnvRow[]): Promise<void> {
+	const signal = AbortSignal.timeout(REMOVAL_TIMEOUT_MS)
+	const unanswered = (): never => fail(502, 'the provider could not say whether what is to be deleted still runs; nothing was asked, retry')
+	const check = c.provider.namespaces?.claimedResources
+	for (const row of rows) {
+		const label = `app env ${row.app_id}/${row.env}`
+		const answer = await c.provider.removeEnvironment?.({ environment: await providerEnvironment(c.repositories, row), signal, check: true })
+			.catch(unanswered)
+		if (answer?.state === 'running') fail(409, `${label}: ${answer.running}`)
+		const keys = (await c.repositories.registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).map((claim) => claim.resource_key)
+		const namespace = row.namespace_id === null ? null : await c.repositories.registry.getDeploymentNamespace(row.namespace_id)
+		if (keys.length === 0 || namespace === null || check === undefined) continue
+		const live = (await check({ namespace: toProviderNamespace(namespace), resourceKeys: keys, signal }).catch(unanswered))
+			.filter((resource) => resource.exists).map((resource) => resource.resourceKey)
+		if (live.length > 0) {
+			fail(409, `${label} still has ${live.join(', ')}; delete ${live.length === 1 ? 'it' : 'them'} at the provider first, fabrika deletes none`)
+		}
+	}
+}
 
 /**
  * What the provider deletes of the environments a delete removes (`ControlProvider.removeEnvironment`: the Cloudflare
@@ -19,7 +61,8 @@ const REMOVAL_TIMEOUT_MS = 60_000
  * during the call would bind a config the call deleted. The leases are held until the registry delete (`deleteUnder`)
  * has committed, which takes them over (`runLeaseFence`), so no run starts between the removal and the delete and
  * deploys an environment Control no longer knows. A provider that removes nothing (no `removeEnvironment`) takes no
- * lease: `deleteUnder` gets null and the delete takes the leases itself, as before.
+ * lease: `deleteUnder` gets null and the delete takes the leases itself, as before. An approved request's execution holds
+ * the leases already (`held`, those of `rows`): they are used instead, and stay its own to release.
  *
  * A provider that answers `running` refuses the delete with 409, one that fails with 502, and a lease lost during the
  * call or before the delete with 409; each names the environment and deletes nothing in Control. A refusal or failure
@@ -31,10 +74,13 @@ export async function removeFromProvider<T>(
 	c: RegistryUseCaseContext,
 	rows: readonly AppEnvRow[],
 	deleteUnder: (leases: readonly Lease[] | null) => Promise<T>,
+	held: readonly Lease[] | null = null,
 ): Promise<{ readonly lines: ProviderRemovalLines; readonly result: T }> {
 	const remove = c.provider.removeEnvironment?.bind(c.provider)
-	if (remove === undefined || rows.length === 0) return { lines: {}, result: await deleteUnder(null) }
-	const leases = await acquireEachLease(c.repositories.registry.namespaceLocks(), rows.map((row) => runLeaseKey(row.app_id, row.env)))
+	// Without an environment there is no run lease to delete under, whoever asks.
+	if (rows.length === 0) return { lines: {}, result: await deleteUnder(null) }
+	if (remove === undefined) return { lines: {}, result: await deleteUnder(held) }
+	const leases = held ?? await acquireEachLease(c.repositories.registry.namespaceLocks(), rows.map((row) => runLeaseKey(row.app_id, row.env)))
 	if (leases === null) {
 		fail(
 			409,
@@ -67,7 +113,7 @@ export async function removeFromProvider<T>(
 			throw cause
 		}
 	} finally {
-		await Promise.all(leases.map((lease) => lease.release()))
+		if (held === null) await Promise.all(leases.map((lease) => lease.release()))
 	}
 }
 

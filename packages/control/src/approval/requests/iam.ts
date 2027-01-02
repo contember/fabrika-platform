@@ -9,6 +9,7 @@ import {
 	type CreateGrantRequest,
 	type CreatePolicyInput,
 	type DeleteGrantInput,
+	type DeletePolicyInput,
 	type IamAdministrationScope,
 	iamAdministrationScope,
 	type IamAdminRpcContract,
@@ -426,6 +427,7 @@ export interface IamApprover {
 	sendSignInLink(input: SendLinkInput): Promise<void>
 	createPolicy(input: CreatePolicyInput): Promise<void>
 	updatePolicy(input: UpdatePolicyInput): Promise<void>
+	deletePolicy(input: DeletePolicyInput): Promise<void>
 	/**
 	 * A key the person approved for the agent that asked (`apiKeys.provisionRequested`), encrypted to the agent's public
 	 * key; a repeat under the same request answers the same key. IAM's refusal throws as an `RpcError` with its status.
@@ -504,6 +506,9 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 		},
 		async updatePolicy(input) {
 			await client.policies.update(input)
+		},
+		async deletePolicy(input) {
+			await client.policies.delete(input)
 		},
 		async provisionRequestedKey(input, signal) {
 			return requestedKeySchema.parse(await clientFor(signal).apiKeys.provisionRequested(input))

@@ -5,11 +5,11 @@ const ALWAYS_A_PERSON = 'it always takes a person in the console, whatever the m
 const CONFIGURATION = `the approval configuration (the flag, the modes, the settings): ${ALWAYS_A_PERSON}`
 const TOOLS = `who an environment serves its MCP tools to, which sends its data to a model (ADR-0109): ${ALWAYS_A_PERSON}`
 const DECIDING = `deciding a pending item: ${ALWAYS_A_PERSON}`
-const PROTECTED_DELETE = `deleting a protected environment, or an application with one: ${ALWAYS_A_PERSON}`
 const SOURCE = 'source connections are a browser flow with GitHub, which a person completes'
 const PAIRING = 'builder pairing is a browser flow, which a person completes'
 const INSTALLATION = "installation administration in IAM keeps its own rule: a person's session, or a key a person gave `iam.admin`"
 const PEOPLE = 'ask for it as a request of kind `people`, which names the application it is for'
+const POLICY_DELETE = 'ask for it as a request of kind `policy.delete`, which names the application it is for'
 const FREES_RESOURCES = 'it frees resources the next application could adopt with their old secrets (ADR-0034), so it keeps its own rule'
 const RELEASES_NAMES = 'it frees the resource names of an environment that stays, once the provider confirms them gone (ADR-0014): '
 	+ "the installation's namespace.manage decides that, so it keeps its own rule"
@@ -26,8 +26,6 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'approvals.challenge': DECIDING,
 	'approvals.requests.challenge': DECIDING,
 	'iam.grantRequests.decide': DECIDING,
-	'apps.environments.delete': PROTECTED_DELETE,
-	'apps.delete': PROTECTED_DELETE,
 	'sourceConnection.start': SOURCE,
 	'sourceConnection.handoff': SOURCE,
 	'sourceConnection.cancel': SOURCE,
@@ -50,7 +48,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'iam.apps.setReturnOrigins': INSTALLATION,
 	'iam.policies.create': INSTALLATION,
 	'iam.policies.update': INSTALLATION,
-	'iam.policies.delete': INSTALLATION,
+	'iam.policies.delete': POLICY_DELETE,
 	'iam.terminals.setProfile': INSTALLATION,
 	'iam.brand.set': INSTALLATION,
 	'iam.brand.clear': INSTALLATION,

@@ -1273,7 +1273,7 @@ other environment, before the provider prepares anything, and the write maps a r
   proxy admitted the session's POST from the console itself. The decision is written under the run lease
   (a busy environment answers 409); it is never an unfenced run write. Runs record their actor (`runActor`).
   Deleting a protected environment, or an app with one, takes the same human (`requireHumanForProtectedDelete`,
-  over `RegistryUseCaseContext.admission`). A manual run of a protected environment is a person's only from the
+  over `RegistryUseCaseContext.admission`); a request of it runs as that human. A manual run of a protected environment is a person's only from the
   console (`isConsolePerson`: `isPerson` and no `Authorization` header); every bearer, a person's own `px_` key
   included, is a non-person, judged by `deploy-request` (`protectedRunDecision`): `refuse` is a 403, `off` runs, and
   `person` takes a 40-hex SHA and makes the run a request (`src/approval/request.ts`: who asked and the commit message
@@ -1365,7 +1365,10 @@ other environment, before the provider prepares anything, and the write maps a r
   `refuseApprover` compares what the request gives with `iamStandingAt`, so nobody approves more than they hold; keep a new
   way to give access behind that check. Its `mail` step (`mailProblem`, `mailRefusal`) never holds a link, and a mail nobody confirmed
   is an outcome, since `observe` could not tell either. `policy` (`kinds/policies.ts`) sets one named policy whole; only an installation administrator
-  sees or decides it, and its before-state holds everyone the key reaches. `setup` and `people` walk their steps with `kinds/steps.ts`. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
+  sees or decides it, and its before-state holds everyone the key reaches. A deletion (`kinds/deletions.ts`,
+  `kinds/policy-deletion.ts`) sets `alwaysPasskey`: `decidersOf` and `stricterPolicy` then ask for a passkey where nothing is
+  protected, too. It hands the delete the leases the execution holds (`ApprovedDeletion`, `Lease.each`), and the registry batch
+  hands them back (`keepLeases`), or the outcome could not be written. `setup` and `people` walk their steps with `kinds/steps.ts`. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
   version may have served, `applyNarrowing` then writes the whole schema before it publishes. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;

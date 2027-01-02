@@ -17,16 +17,19 @@ import { ControlApiError } from '../api/domain'
 import { storedPolicy } from '../approval/categories'
 import {
 	type ApprovalRequestContext,
+	challengeApprovalRequestUseCase,
 	createApprovalRequestUseCase,
 	decideApprovalRequestUseCase,
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
 import { consoleIamApprover, iamGrantsReader } from '../approval/requests/iam'
+import { iamPasskeyStepUp } from '../approval/step-up'
 import { appScope } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
 import { iamAndControl, iamTransport, PROVISIONING_KEY } from './helpers/iam-and-control'
 import { fixtureProtect } from './helpers/lock'
+import { answerChallenge, consoleTokenHeaders, fakePasskeyIam } from './helpers/passkeys'
 import { hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider, providerEnvironment } from './helpers/provider'
 
@@ -93,6 +96,7 @@ for (const backend of iamAndControl) {
 				.bind(crypto.randomUUID(), JSON.stringify({ version: 1, contract: CONTRACT, migrations: [], checker: '0.9.0' }), 'notes', 'prod').run()
 			await fixtureProtect(db.registry, locks, { appId: 'notes', env: 'prod' }, true, Date.now, storedPolicy(STRICT_POLICY))
 
+			const passkeys = fakePasskeyIam([ada.id, uma.id])
 			const shared = { repositories: db, reservedHosts: [], provider: fakeControlProvider, lock: locks, consoleOrigin: CONSOLE, iamGrants, now }
 			const authOf = (id: string, action: string, scope: ReturnType<typeof appScope> | null): AuthContext => ({
 				ok: true,
@@ -105,7 +109,14 @@ for (const backend of iamAndControl) {
 				const token = await adminTokenFor(iam, who.id, { issuer: IAM_ORIGIN })
 				const request = new Request(`${CONSOLE}/api/rpc`, { method: 'POST', headers: { 'X-Fabrika-Token': token, 'Sec-Fetch-Site': 'same-origin' } })
 				const iamApprover = consoleIamApprover(transport, request)
-				return { ...shared, auth: authOf(who.id, '*', null), admission: { request }, ...(iamApprover === null ? {} : { iamApprover }) }
+				const stepUp = iamPasskeyStepUp(passkeys.gateway, new Request(request.url, { headers: consoleTokenHeaders(who.id) }))
+				return {
+					...shared,
+					auth: authOf(who.id, '*', null),
+					admission: { request },
+					...(iamApprover === null ? {} : { iamApprover }),
+					...(stepUp === null ? {} : { stepUp }),
+				}
 			}
 			/** The agent of `ada`, which may only ask. */
 			const agent: ApprovalRequestContext = {
@@ -122,6 +133,15 @@ for (const backend of iamAndControl) {
 			async function decide(id: string, who: Person, context?: ApprovalRequestContext) {
 				const { inputDigest } = await shownTo(ada, id)
 				return decideApprovalRequestUseCase(context ?? await person(who), { id, decision: 'approve', inputDigest })
+			}
+			const askDelete = (key = 'ops') => createApprovalRequestUseCase(agent, { kind: 'policy.delete', input: { appId: 'notes', env: 'prod', key } })
+			/** Approve with the passkey of `who`, answered for exactly this decision. */
+			async function confirm(id: string, who: Person, changed: Partial<ApprovalRequestContext> = {}) {
+				const context = { ...await person(who), ...changed }
+				const { inputDigest } = await shownTo(ada, id)
+				const input = { id, decision: 'approve' as const, inputDigest }
+				const stepUp = answerChallenge(await challengeApprovalRequestUseCase(context, input), who.id)
+				return decideApprovalRequestUseCase(context, { ...input, stepUp })
 			}
 			const policies = async () =>
 				(await provisioning.policies.list({ app: APP })).items.map(({ key, name, description, permissions }) => ({
@@ -142,7 +162,27 @@ for (const backend of iamAndControl) {
 			const auditorBy = async (who: Person) =>
 				(await consoleRpc(fixture, who.id, 'appPeople.grant', { app: APP, email: 'uma@example.test', role: 'auditor' })).status
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
-			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, fixture, auditorBy, sweep }
+			return {
+				iam,
+				provisioning,
+				iamGrants,
+				ada,
+				uma,
+				cy,
+				agent,
+				person,
+				ask,
+				askDelete,
+				shownTo,
+				decide,
+				confirm,
+				policies,
+				factsOf,
+				publish,
+				fixture,
+				auditorBy,
+				sweep,
+			}
 		}
 
 		test('neither the agent nor one who only administers the people of the application may confirm a policy, and nobody else reads whom it reaches', async () => {
@@ -502,6 +542,106 @@ for (const backend of iamAndControl) {
 				OPS.permissions,
 				old.permissions,
 			])
+		})
+
+		describe('its deletion', () => {
+			const KEPT = { key: 'kept', name: 'Kept', permissions: ['notes.read'] }
+			async function seeded() {
+				const w = await world()
+				for (const policy of [OPS, KEPT]) await w.provisioning.policies.create({ app: APP, policy })
+				await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops' })
+				return w
+			}
+			const keys = async (w: Awaited<ReturnType<typeof world>>) => (await w.policies()).map(({ key }) => key).sort()
+
+			test('only an administrator of the installation confirms it, with a passkey, and whoever asked learns nothing of it', async () => {
+				const w = await seeded()
+				const { id } = await w.askDelete()
+				expect((await w.shownTo(w.ada, id)).stepUp).toBe('webauthn')
+				expect((await status(w.decide(id, w.ada, w.agent))).status).toBe(403)
+				const without = await status(w.decide(id, w.ada))
+				expect([without.status, without.message]).toEqual([403, expect.stringContaining('passkey')])
+				expect((await status(w.confirm(id, w.uma))).status).toBe(404)
+				expect((await status(w.shownTo(w.uma, id))).status).toBe(404)
+				const shown = JSON.stringify(await getApprovalRequestUseCase(w.agent, id))
+				for (const hidden of ['cy@example.test', 'Loses it', 'notes.write']) expect(shown).not.toContain(hidden)
+				const missing = JSON.stringify(await getApprovalRequestUseCase(w.agent, (await w.askDelete('nothing')).id))
+				expect(missing).not.toContain('nothing to delete')
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test('it says what goes and who loses it, and deletes that one policy, with the request in the audit record', async () => {
+				const w = await seeded()
+				const { id } = await w.askDelete()
+				expect(await w.factsOf(id)).toEqual(expect.arrayContaining([
+					'Name: Ops',
+					'Allowed: notes.read, notes.write',
+					'Loses it: cy@example.test: ops',
+				]))
+				expect((await w.confirm(id, w.ada)).state).toBe('executed')
+				expect(await keys(w)).toEqual(['kept'])
+				const { items } = await w.provisioning.audit.list({ action: 'iam.policy.delete' })
+				expect(items[0]?.principalId).toBe(w.ada.id)
+				expect(JSON.stringify(items[0])).toContain(id)
+			})
+
+			test('a policy, or who holds it, that changed since the page was drawn is not deleted', async () => {
+				const w = await seeded()
+				const changed = await w.askDelete()
+				await w.provisioning.policies.update({ app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] } })
+				expect((await w.confirm(changed.id, w.ada)).state).toBe('stale')
+				const held = await w.askDelete()
+				await w.iam.grants.createGrant({ principalId: w.uma.id, app: APP, roleKey: 'ops' })
+				expect((await w.confirm(held.id, w.ada)).state).toBe('stale')
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test('IAM refuses one that changed after Control read it', async () => {
+				const w = await seeded()
+				const { id } = await w.askDelete()
+				const { iamApprover } = await w.person(w.ada)
+				if (iamApprover === undefined) throw new Error('no approver')
+				const late = {
+					...iamApprover,
+					deletePolicy: async (input: Parameters<typeof iamApprover.deletePolicy>[0]) => {
+						await w.provisioning.policies.update({ app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] } })
+						await iamApprover.deletePolicy(input)
+					},
+				}
+				expect((await w.confirm(id, w.ada, { iamApprover: late })).state).toBe('failed')
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test("a key IAM has no policy of, a role of the application's own included, deletes nothing", async () => {
+				const w = await seeded()
+				for (const key of ['nothing', 'staff']) {
+					const { id } = await w.askDelete(key)
+					expect(JSON.stringify((await w.shownTo(w.ada, id)).description)).toContain('There is nothing to delete')
+					expect((await w.confirm(id, w.ada)).state).toBe('failed')
+				}
+				expect((await status(w.askDelete('two words'))).status).toBe(400)
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test('a deletion cut off is settled by what IAM holds', async () => {
+				const w = await seeded()
+				for (const [key, written] of [['ops', true], ['kept', false]] as const) {
+					const { id } = await w.askDelete(key)
+					const { iamApprover } = await w.person(w.ada)
+					if (iamApprover === undefined) throw new Error('no approver')
+					const lost = {
+						...iamApprover,
+						deletePolicy: async (input: Parameters<typeof iamApprover.deletePolicy>[0]) => {
+							if (written) await iamApprover.deletePolicy(input)
+							throw new Error('the connection was lost')
+						},
+					}
+					expect((await w.confirm(id, w.ada, { iamApprover: lost })).state).toBe('unknown')
+					await w.sweep()
+					expect((await w.shownTo(w.ada, id)).state).toBe(written ? 'executed' : 'failed')
+				}
+				expect(await keys(w)).toEqual(['kept'])
+			})
 		})
 	})
 }

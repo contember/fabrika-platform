@@ -181,6 +181,9 @@ export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind'
 	if (kind === 'register' || kind === 'setup') return 'A new application'
 	if (kind === 'people') return 'People and their roles'
 	if (kind === 'policy') return 'A named policy'
+	if (kind === 'policy.delete') return 'Deletion of a named policy'
+	if (kind === 'apps.environments.delete') return 'Deletion of an environment'
+	if (kind === 'apps.delete') return 'Deletion of an application'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }

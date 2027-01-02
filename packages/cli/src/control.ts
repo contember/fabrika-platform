@@ -107,13 +107,14 @@ Usage:
   fabrika control key issue --label=<name> --permissions=<a,b,c> --expires-in=<seconds> [--iam-url=<origin>]
   fabrika control apps list
   fabrika control apps get --app=<id>
+  fabrika control apps delete --app=<id> --request [--wait]
   fabrika control apps environments list --app=<id>
   fabrika control apps environments put --provider=<name> --app=<id> --env=<name> --manifest=<path>
                            [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>] [--namespace=<id>]
                            [--cross-origin=<origin> ...] [--kind=standard|dev] [--wait]
   fabrika control apps environments suspend --app=<id> --env=<name> [--wait]
   fabrika control apps environments resume  --app=<id> --env=<name> [--wait]
-  fabrika control apps environments delete --app=<id> --env=<name>
+  fabrika control apps environments delete --app=<id> --env=<name> [--request] [--wait]
   fabrika control apps variables list --app=<id>
   fabrika control apps variables put --app=<id> --name=<name> --value=<text> [--env=<name>] [--not-secret] [--request] [--wait]
   fabrika control apps variables delete --app=<id> --name=<name> [--env=<name>] [--request] [--wait]
@@ -146,6 +147,7 @@ Usage:
   fabrika control access request-people --app=<id> --env=<name> --file=<changes.json> [--wait]
   fabrika control access request-policy --app=<id> --env=<name> --key=<key> --name=<text> [--description=<text>]
                            --action=<action> [--action=<action>…] [--wait]
+  fabrika control access request-policy-deletion --app=<id> --env=<name> --key=<key> [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -196,8 +198,13 @@ names of its services; the delete first asks the provider whether each one still
 deletes in one step, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is refused,
 naming it: delete it at the provider first. Only for an environment holding such names, a read-back that fails or a run
 of the environment that is pending, running or waiting for approval refuses it too; nothing is released or deleted then.
-A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused, and no
-approval request can ask for it.
+A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused.
+\`--request\` asks a person to delete it instead, whatever its protection; that needs \`access.request\` at the app. They
+see what goes, what stays at the provider and what nothing can restore or erase afterwards, and confirm it with a
+passkey. What would refuse the delete refuses the request when it is asked.
+
+\`apps delete --request\` asks the same for an application with every environment it has. There is no direct form here:
+without \`--request\` it is refused.
 
 A variable's value is stored and printed in clear, so \`apps variables put\` refuses one that looks like a
 credential (by its name, such as \`*_TOKEN\` or \`*_PASSWORD\`, or by its value) and names \`apps secrets put\` instead.
@@ -301,6 +308,8 @@ actions that people and keys there can be given. \`--action\` repeats and names 
 action the approved contract declares; what an existing policy of that \`--key\` allows beside them is gone once it is
 approved, and so is its description without \`--description\`. It needs \`access.request\` at the app, and only an
 installation administrator decides it. Nothing says whether a policy of that key is there.
+\`access request-policy-deletion\` asks the same way for the policy of a \`--key\` to be deleted: who holds it loses what it
+allows, and the person confirms it with a passkey.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
@@ -360,8 +369,9 @@ actions at one application, never more than that person may:
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
-  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\` and \`request-key\` ask a person,
-            as does \`register\` stored as a request; nothing else
+  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\` and
+            \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
+            \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant
@@ -1139,7 +1149,8 @@ const runEnvironments = async (
 	}
 	if (verb === 'delete') {
 		const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
-		// Never a request: no approval request may name a delete, so a protected environment's refusal comes back as it is.
+		if (flags.request) return requestChange(client, flags, 'apps.environments.delete', target)
+		// Never turned into a request by itself: a protected environment's refusal comes back as it is.
 		const result = await client.apps.environments.delete(target)
 		// The delete committed; an audit entry Control could not record is the operator's to follow up, not a failure.
 		if (result.warning !== undefined) console.warn(`warning\t${result.warning}`)
@@ -1330,6 +1341,11 @@ const runApps = async (
 		const result = await client.apps.get({ appId: required(flags, 'app') })
 		emit(flags, result, () => appLine(result))
 		return
+	}
+	if (verb === 'delete') {
+		const target = { appId: required(flags, 'app') }
+		if (!flags.request) throw new Error('`control apps delete` only asks a person to delete the application: add --request')
+		return requestChange(client, flags, 'apps.delete', target)
 	}
 	throw new Error(`Unknown \`control apps\` verb: ${verb ?? '(missing)'}`)
 }
@@ -1966,12 +1982,16 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
 /**
  * `access request-grant`: ask a person to give a principal one role of an application environment; `access request-key`:
  * ask a person for a key; `access request-people`: ask for a change of the people of one environment;
- * `access request-policy`: ask for a named policy there (ADR-0083 §8).
+ * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
 	if (verb === 'request-people') return requestPeople(flags, env)
 	if (verb === 'request-policy') return requestPolicy(flags, env)
+	if (verb === 'request-policy-deletion') {
+		const input = { appId: required(flags, 'app'), env: required(flags, 'env'), key: required(flags, 'key') }
+		return requestChange(controlClient(flags, env), flags, 'policy.delete', input)
+	}
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
 	const expiresIn = Number(required(flags, 'expires-in'))
 	if (!Number.isSafeInteger(expiresIn) || expiresIn <= 0) throw new Error('--expires-in must be a positive whole number of seconds')
@@ -2153,7 +2173,11 @@ export const followRequest = async (
  */
 /** Whether a command takes `--request`: only the writes it routes through an approval request. */
 const takesRequest = (command: string | undefined, positional: readonly string[]): boolean =>
-	command === 'apps' && (positional[0] === 'secrets' || positional[0] === 'variables') && (positional[1] === 'put' || positional[1] === 'delete')
+	command === 'apps' && (
+		((positional[0] === 'secrets' || positional[0] === 'variables') && (positional[1] === 'put' || positional[1] === 'delete'))
+		|| (positional[0] === 'environments' && positional[1] === 'delete')
+		|| positional[0] === 'delete'
+	)
 
 export const runControlCli = async (
 	command: string | undefined,
@@ -2167,7 +2191,7 @@ export const runControlCli = async (
 		const verb = flags.positional[0]
 		if (flags.request && !takesRequest(command, flags.positional)) {
 			throw new Error(
-				'--request is taken only by apps secrets put|delete and apps variables put|delete; anywhere else it would be ignored and the write made directly',
+				'--request is taken only by apps secrets put|delete, apps variables put|delete, apps environments delete and apps delete; anywhere else it would be ignored and the write made directly',
 			)
 		}
 		switch (command) {

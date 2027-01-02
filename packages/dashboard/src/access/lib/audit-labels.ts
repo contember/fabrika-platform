@@ -150,6 +150,9 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['iam.grants.create', 'Approved request: agent access'],
 	['people', 'Approved request: people and their roles'],
 	['policy', 'Approved request: named policy'],
+	['policy.delete', 'Approved request: named policy deleted'],
+	['apps.environments.delete', 'Approved request: environment deleted'],
+	['apps.delete', 'Approved request: application deleted'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

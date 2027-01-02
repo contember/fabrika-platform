@@ -172,7 +172,8 @@ function problemsOf(input: PolicyInput, before: PolicyBefore): string[] {
 	]
 }
 
-const refusalOf = async (approver: RequestApprover): Promise<string | null> =>
+/** A policy is an installation administrator's in IAM too (`policies.create`). */
+export const policyRefusal = async (approver: RequestApprover): Promise<string | null> =>
 	(await approver.iamAdministration())?.kind === 'installation'
 		? null
 		: 'a policy is changed only by an administrator of the installation in IAM; another person decides it'
@@ -271,9 +272,8 @@ export const policyKind = requestKind<PolicyInput, PolicyBefore>({
 	requesterAction: CONTROL_ACTIONS.ACCESS_REQUEST,
 	requesterAt: 'app',
 	shownToApprover: true,
-	// A policy is an installation administrator's in IAM too (`policies.create`).
-	approverMayDecide: async (approver) => await refusalOf(approver) === null,
-	refuseApprover: (approver) => refusalOf(approver),
+	approverMayDecide: async (approver) => await policyRefusal(approver) === null,
+	refuseApprover: (approver) => policyRefusal(approver),
 	admit: async (c, input) => {
 		readerOf(c)
 		if (new Set(input.permissions).size !== input.permissions.length) fail(400, 'permissions names an action twice')

@@ -566,7 +566,7 @@ async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | 
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
 	const kind = kindsOf(c).get(row.kind)
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row), kind)
 }
 
 async function auditDecision(

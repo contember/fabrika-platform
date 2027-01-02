@@ -244,6 +244,8 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * protection while neither exists, whether or not that protection is on, since the kind always waits for a person.
 	 */
 	readonly createsApplication?: true
+	/** Set when a decision of the kind takes a passkey whatever the environment's settings, protected or not: what it does is not undone. */
+	readonly alwaysPasskey?: true
 	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
 	readonly raw?: (input: Input) => RequestRaw | null
 }
@@ -311,6 +313,8 @@ export interface RequestKind {
 	readonly createsEnvironment?: true
 	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
 	readonly createsApplication?: true
+	/** Deciding a request of the kind takes a passkey whatever the settings (`RequestKindDefinition.alwaysPasskey`). */
+	readonly alwaysPasskey?: true
 	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
 	readonly carriedOutBy?: readonly CarriedOutBy[]
 	/** Release what a stored request held; a throw is the caller's to log. */
@@ -365,6 +369,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...(definition.shownToApprover === undefined ? {} : { shownToApprover: definition.shownToApprover }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
+		...(definition.alwaysPasskey === undefined ? {} : { alwaysPasskey: definition.alwaysPasskey }),
 		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),
 		...(unchanged === undefined || asked !== undefined ? {} : {
 			changesNothing: async (c, raw) => {

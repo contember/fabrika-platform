@@ -25,7 +25,7 @@ import { assertNamespaceHostsFree, type CommittedClaimRelease, namespaceMemberRo
 import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
-import { removeFromProvider, runLeaseFence } from './provider-removal'
+import { type ApprovedDeletion, approvedLeases, removeFromProvider, runLeaseFence } from './provider-removal'
 import {
 	assertTargetFree,
 	normalizeRegistration,
@@ -283,12 +283,19 @@ async function assertTriggerRefFree(c: RegistryAdmissionContext, appId: string, 
 	if (holder !== null && holder.env !== env) fail(409, new AppEnvTriggerRefConflictError(appId, env, triggerRef, holder.env).message)
 }
 
-export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<DeleteAppEnvResponse> {
+/** Delete an environment; `approved` when an approved request does, under the lease it holds and keeps. */
+export async function deleteAppEnvUseCase(
+	c: RegistryUseCaseContext,
+	appId: string,
+	env: string,
+	approved?: ApprovedDeletion,
+): Promise<DeleteAppEnvResponse> {
 	const registry = c.repositories.registry
 	const existing = await registry.getAppEnv(appId, env)
 	if (existing !== null) await assertNoDevSandboxes(c, [existing])
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
+	const held = approved === undefined ? null : approvedLeases(approved, [existing])
 	const routed = existing.namespace_id
 	const changed = async (): Promise<never> => {
 		const now = await registry.getAppEnv(appId, env)
@@ -302,7 +309,7 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 		if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
 			// At the generation whose protection was checked: a protection change in between refuses the delete.
 			if (leases !== null) {
-				if ((await registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, runLeaseFence(leases))) === null) await changed()
+				if ((await registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, runLeaseFence(leases), held !== null)) === null) await changed()
 				return { released: [], auditFailures: [] }
 			}
 			try {
@@ -319,12 +326,12 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 			`app env ${appId}/${env}`,
 			[{ appId, env }],
 			'app.env.delete',
-			(fence) => registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, fence),
+			(fence) => registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, fence, held !== null),
 			leases,
 		)
 		return done ?? changed()
 	}
-	const { lines: provider, result: committed } = await removeFromProvider(c, [existing], deleteUnder)
+	const { lines: provider, result: committed } = await removeFromProvider(c, [existing], deleteUnder, held)
 	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
 	const deleteAuditFailure = await auditCommitted(
 		'app.env.delete',

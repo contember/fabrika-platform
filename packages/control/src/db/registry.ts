@@ -112,6 +112,10 @@ interface SqlPart {
 	readonly values: readonly (string | number)[]
 }
 
+/** Hands leases a deletion took over back to who held them, so what is fenced on them after the deletion still writes. */
+const leaseReturnStatements = (d1: SqlDatabase, leases: readonly HeldLeaseFence[], deletion: string): SqlStatement[] =>
+	leases.map((lease) => d1.prepare('UPDATE deploy_locks SET holder = ? WHERE lock_key = ? AND holder = ?').bind(lease.holder, lease.key, deletion))
+
 /** Matches exactly the given lease rows; no lease matches none, never every row. */
 const leasePairs = (leases: readonly HeldLeaseFence[]): SqlPart => ({
 	sql: leases.length === 0 ? '1 = 0' : leases.map(() => '(lock_key = ? AND holder = ?)').join(' OR '),
@@ -356,13 +360,15 @@ export class ControlRegistryRepository {
 	/**
 	 * `deleteApp` releasing the fence's claims in the same transaction, under the caller's run leases of every environment
 	 * (handed to the deletion): only at `expected`, with no sandbox, exclusive namespace or claim beyond the fence's.
+	 * `keepLeases` hands them back in the same transaction: an approved request records its outcome under its lease.
 	 */
 	async deleteAppReleasingClaims(
 		id: string,
 		expected: readonly { readonly env: string; readonly generation: number }[],
 		release: ClaimReleaseFence,
+		keepLeases = false,
 	): Promise<NamespaceResourceClaimRow[] | null> {
-		const result = await this.deleteAppBatch(id, expected, release)
+		const result = await this.deleteAppBatch(id, expected, release, keepLeases)
 		return result.deleted ? result.released : null
 	}
 
@@ -395,6 +401,7 @@ export class ControlRegistryRepository {
 		id: string,
 		expected: readonly { readonly env: string; readonly generation: number }[] | undefined,
 		release: ClaimReleaseFence | undefined,
+		keepLeases = false,
 	): Promise<{ deleted: boolean; released: NamespaceResourceClaimRow[] }> {
 		const unchanged = expected === undefined
 			? { sql: '', values: [] }
@@ -454,7 +461,9 @@ export class ControlRegistryRepository {
 					.bind(this.now(), id, holder, id, id, ...unchanged.values)
 			),
 			this.d1.prepare(`DELETE FROM apps WHERE id = ? AND ${held}${unchanged.sql} RETURNING id`).bind(id, holder, id, ...unchanged.values),
-			this.d1.prepare('DELETE FROM deploy_locks WHERE holder = ?').bind(holder),
+			...(keepLeases && release !== undefined
+				? leaseReturnStatements(this.d1, release.runLeases, holder)
+				: [this.d1.prepare('DELETE FROM deploy_locks WHERE holder = ?').bind(holder)]),
 		])
 		const deleted = (results[leading.length + releasing.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0
 		return { deleted, released: releasing.length === 0 ? [] : (results[leading.length]?.results ?? []) }
@@ -1310,15 +1319,17 @@ export class ControlRegistryRepository {
 
 	/**
 	 * `deleteAppEnv` releasing the fence's claims in the same transaction, under the caller's run lease (handed to the
-	 * deletion): only at `expected`, with no sandbox or claim beyond the fence's. Null when it did not apply.
+	 * deletion, and back with `keepLeases`): only at `expected`, with no sandbox or claim beyond the fence's. Null when it
+	 * did not apply.
 	 */
 	async deleteAppEnvReleasingClaims(
 		appId: string,
 		env: string,
 		expected: number,
 		release: ClaimReleaseFence,
+		keepLeases = false,
 	): Promise<NamespaceResourceClaimRow[] | null> {
-		const result = await this.deleteAppEnvBatch(appId, env, expected, release)
+		const result = await this.deleteAppEnvBatch(appId, env, expected, release, keepLeases)
 		return result.deleted ? result.released : null
 	}
 
@@ -1327,6 +1338,7 @@ export class ControlRegistryRepository {
 		env: string,
 		expected: number | undefined,
 		release: ClaimReleaseFence | undefined,
+		keepLeases = false,
 	): Promise<{ deleted: boolean; released: NamespaceResourceClaimRow[] }> {
 		const at = expected === undefined ? { sql: '', values: [] } : { sql: ' AND generation = ?', values: [expected] }
 		// The environment's lease, claimed and released in this batch: no run or renewal is issuing a key it would miss.
@@ -1384,7 +1396,9 @@ export class ControlRegistryRepository {
 			this.d1
 				.prepare(`DELETE FROM app_envs WHERE app_id = ? AND env = ?${at.sql} AND ${held} RETURNING app_id`)
 				.bind(appId, env, ...at.values, key, holder),
-			this.d1.prepare('DELETE FROM deploy_locks WHERE lock_key = ? AND holder = ?').bind(key, holder),
+			...(keepLeases && release !== undefined
+				? leaseReturnStatements(this.d1, release.runLeases, holder)
+				: [this.d1.prepare('DELETE FROM deploy_locks WHERE lock_key = ? AND holder = ?').bind(key, holder)]),
 		])
 		const deleted = (results[leading.length + releasing.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0
 		return { deleted, released: releasing.length === 0 ? [] : (results[leading.length]?.results ?? []) }
