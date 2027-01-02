@@ -172,10 +172,13 @@ asked, in the same sentence as a commit that cannot be read.
 A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, and roles given,
 changed and removed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
 
-- One request carries at most 8 entries, or 5 removals; a removal of everything counts each role it takes away. On
-  Cloudflare one request runs at most 32 Workers, and every call from Control to IAM is one: an entry takes a read and a
-  write. A setup sets at most 10 variables, secrets and roles together for the same reason. A list that is longer is
-  refused when it is asked, never cut off in the middle.
+- One request carries at most 8 entries, or 5 removals of one role. On Cloudflare one request runs at most 32 Workers, and
+  every call from Control to IAM is one: an entry takes a read and a write, a removal one more read. A setup sets at most
+  10 variables, secrets and roles together for the same reason. A list that is longer is refused when it is asked, never
+  cut off in the middle.
+- A removal of everything a person holds takes a write for each role, so alone in a request it reaches 7. How many they
+  hold is IAM's to know: the requester is not told that there are more, the page warns the approver, and approved as it
+  is it does nothing.
 - Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
 - An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
   reaches every application. An end of the approver's own role is not compared. Both are checked before the
