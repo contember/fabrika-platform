@@ -53,6 +53,7 @@ import {
 	holdsAtReach,
 	holdsKindAction,
 	jsonDigest,
+	type JudgedEnvironment,
 	judging,
 	mayExecute,
 	reachOf,
@@ -167,12 +168,15 @@ export async function createApprovalRequestUseCase(
 	}
 	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
-	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
-		const refusing = refusingEnvironment(reach, categories)
+	const refuseRefused = (categories: readonly PolicyCategory[], reached: readonly JudgedEnvironment[] = reach): void => {
+		const refusing = refusingEnvironment(reached, categories)
 		if (refusing === null) return
+		if (refusing.appId !== appId) {
+			fail(403, 'an environment this reaches refuses it to an agent or a key: only a person makes the change, in the console')
+		}
 		fail(
 			403,
-			env !== ALL_ENVIRONMENTS || readsReach(c, kind, appId)
+			refusing.env === env || readsReach(c, kind, appId)
 				? refusedToNonPerson(refusing.env, refusing.category)
 				: `an environment of \`${appId}\` refuses this to an agent or a key: only a person makes the change, in the console`,
 		)
@@ -188,7 +192,8 @@ export async function createApprovalRequestUseCase(
 	try {
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
-		refuseRefused(action.categories(beforeJson))
+		const reached = [...reach, ...(await action.alsoReaches(c.repositories.registry))]
+		refuseRefused(action.categories(beforeJson), reached)
 		await action.admitBefore(beforeJson, c.auth)
 		row = await c.repositories.approvalRequests.create({
 			id,
@@ -210,7 +215,7 @@ export async function createApprovalRequestUseCase(
 			},
 			beforeJson,
 			beforeDigest: jsonDigest(beforeJson),
-			ttlSeconds: requestTtlHoursOf(reach) * 3600,
+			ttlSeconds: requestTtlHoursOf(reached) * 3600,
 		})
 	} catch (cause) {
 		await held.release().catch(() => console.warn(`approval request ${id}: kind ${kind.kind} could not release what it sealed`))
@@ -474,6 +479,7 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
 		...(c.commits === undefined ? {} : { commits: c.commits }),
 		...(c.queue === undefined ? {} : { queue: c.queue }),
+		...(c.mailRelay === undefined ? {} : { mailRelay: c.mailRelay }),
 	}
 }
 
@@ -594,7 +600,11 @@ async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | 
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
 	const kind = kindsOf(c).get(row.kind)
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row), kind)
+	const { registry } = c.repositories
+	const reach = (await requestReachOf(registry, { appId: row.app_id, env: row.env }, kind)) ?? []
+	const action = actionOf(kind, row)
+	const also = typeof action === 'string' ? [] : await action.alsoReaches(registry)
+	return decidersOf([...reach, ...also], categoriesOf(kind, row), kind)
 }
 
 async function auditDecision(

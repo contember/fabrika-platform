@@ -438,6 +438,18 @@ checks the approver as it does today.
   `access.request` and approved by who would set it: a person with a global `access.approve`. The page names each tool the
   environment's contract declares, or a dev environment's workspaces each declare, and says whose model reads the answers.
   Another tool deployed meanwhile closes the request `stale`.
+- **A deployment namespace** (`namespaces.create`, `namespaces.adopt`, `namespaces.update`) is asked for an application's
+  environment, neither of which need exist before the first two (only an application it is exclusive to), and carried out with a global `namespace.manage`. The
+  request carries the options of a plan, never a provider target: Control plans it, so the proxy, the one enforcement point
+  (ADR-0022), is always the installation's own. A change reaches every application in the namespace, so the page names them
+  and the strictest of their settings judges it; one that joined or left meanwhile closes the request `stale`. A resource
+  that a namespace or an environment here lives in already cannot be taken over, and the page says, in the provider's words,
+  what a takeover does to what the resource holds.
+- **The mail gate** (`mail.rules.set`, `mail.rules.remove`, `mail.messages.release`, `mail.messages.requeue`, ADR-0019 §8) is
+  asked for an application's environment and carried out with a global `mail.manage`. A rule is the environment's own;
+  one of every application takes a global `access.request` or `mail.manage` to ask for, and every environment judges it. The page names the
+  rules that decide before it and in its place, and says where no transport exists, so no rule decides. A message is one the environment sent: an installation service's, which
+  carries one-time links, no request reaches, and no page shows a recipient, a subject or a text.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -585,8 +597,8 @@ These are not categories, and no mode or plan lets one through. They always take
   promotion and enabling or disabling a person are asked for as part of a `people` request (§8), decided by the same administrators;
 - source connections and builder pairing, a browser flow anyway.
 
-The request of a deletion or of serving MCP tools is a registry change to the gate in one respect: an environment whose
-`registry` mode is `refuse` refuses it when it is asked. Save those two, no request may name any of them, nor these, which
+The request of a deletion, of serving MCP tools, of a namespace or of the mail gate is a registry change to the gate in one respect: an environment whose
+`registry` mode is `refuse` refuses it when it is asked. Save those, no request may name any of them, nor these, which
 keep the rule they have today: namespace removal and claim release (ADR-0034 frees resources the next application could adopt with their old secrets), reading data content (an approval
 would deliver production content to the agent), and anything that would return a secret to the agent in a form Control
 could read. A request of such a kind is refused when it is created (400 naming the kind), not at approval.
@@ -597,7 +609,7 @@ a grant to a key or to a key's issuer, re-enabling a principal and the change of
 provisioning key's two exceptions with their reason, and it checks that each gated one refuses a machine `iam.admin`
 key under `person`. No mode applies to the installation's own
 resources, which keep their rule: namespaces and the mail gate (`namespace.manage` and `mail.manage`, global, which no
-command-line preset carries), and IAM's named policies and an application's return origins (`iam.admin`), save that a
+command-line preset carries; each has its requests, which the environments they reach judge as `registry`, §8), and IAM's named policies and an application's return origins (`iam.admin`), save that a
 machine caller's creation or edit of a policy at an application, or at Control's console audience, meets `credentials` (§8).
 
 ### Rollout

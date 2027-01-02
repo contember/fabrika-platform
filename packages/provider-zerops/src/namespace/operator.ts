@@ -3,6 +3,7 @@ import type {
 	ProviderDeploymentNamespace,
 	ProviderNamespaceFact,
 	ProviderNamespaceOperator,
+	ProviderNamespacePlan,
 	ProviderNamespacePlanInput,
 	ProviderNamespacePresentation,
 	ProviderNamespacePreset,
@@ -128,43 +129,73 @@ export const defaultZeropsNamespaceProjectName = (namespace: { readonly id: stri
 export const createZeropsNamespaceOperator = (
 	options: ZeropsNamespaceOperatorOptions,
 ): ProviderNamespaceOperator => {
+	const plan = (input: ProviderNamespacePlanInput): ProviderNamespacePlan => {
+		if (input.id.trim() === '' || input.env.trim() === '') {
+			throw new Error('Zerops namespace plan id and env must be non-empty')
+		}
+		if (input.preset !== 'cheap' && input.preset !== 'mid' && input.preset !== 'full') {
+			throw new Error(`Zerops namespace preset ${input.preset} is not supported`)
+		}
+		const exclusiveAppId = input.exclusiveAppId?.trim()
+		if (input.preset === 'full' && (exclusiveAppId === undefined || exclusiveAppId === '')) {
+			throw new Error('Zerops full namespace plan requires exclusiveAppId')
+		}
+		if (input.preset !== 'full' && exclusiveAppId !== undefined) {
+			throw new Error(`Zerops ${input.preset} namespace plan cannot reserve an exclusive app`)
+		}
+		const planOptions = parsePlanOptions(input.options)
+		if (input.preset !== 'cheap' && planOptions.postgres !== undefined) {
+			throw new Error(`Zerops ${input.preset} namespace plan cannot own PostgreSQL`)
+		}
+		const target = zeropsNamespacePreset({
+			preset: input.preset,
+			env: input.env,
+			projectName: planOptions.projectName ?? defaultZeropsNamespaceProjectName(input),
+			proxySource: options.proxySource,
+			...(planOptions.corePackage === undefined ? {} : { corePackage: planOptions.corePackage }),
+			...(planOptions.publicAccess === undefined ? {} : { publicAccess: planOptions.publicAccess }),
+			...(planOptions.postgres === undefined ? {} : { postgres: planOptions.postgres }),
+		})
+		const namespace: ProviderDeploymentNamespace = {
+			id: input.id,
+			env: input.env,
+			...(exclusiveAppId === undefined ? {} : { exclusiveAppId }),
+			target: envelope(target),
+		}
+		return { namespace, presentation: namespacePresentation(namespace, target) }
+	}
 	return {
 		presets: ZEROPS_NAMESPACE_PRESETS,
 		publicAccess: { choices: ZEROPS_NAMESPACE_PUBLIC_ACCESS, installation: options.installationPublicAccess ?? null },
-		plan(input: ProviderNamespacePlanInput) {
-			if (input.id.trim() === '' || input.env.trim() === '') {
-				throw new Error('Zerops namespace plan id and env must be non-empty')
-			}
-			if (input.preset !== 'cheap' && input.preset !== 'mid' && input.preset !== 'full') {
-				throw new Error(`Zerops namespace preset ${input.preset} is not supported`)
-			}
-			const exclusiveAppId = input.exclusiveAppId?.trim()
-			if (input.preset === 'full' && (exclusiveAppId === undefined || exclusiveAppId === '')) {
-				throw new Error('Zerops full namespace plan requires exclusiveAppId')
-			}
-			if (input.preset !== 'full' && exclusiveAppId !== undefined) {
-				throw new Error(`Zerops ${input.preset} namespace plan cannot reserve an exclusive app`)
-			}
-			const planOptions = parsePlanOptions(input.options)
-			if (input.preset !== 'cheap' && planOptions.postgres !== undefined) {
-				throw new Error(`Zerops ${input.preset} namespace plan cannot own PostgreSQL`)
-			}
-			const target = zeropsNamespacePreset({
-				preset: input.preset,
-				env: input.env,
-				projectName: planOptions.projectName ?? defaultZeropsNamespaceProjectName(input),
-				proxySource: options.proxySource,
-				...(planOptions.corePackage === undefined ? {} : { corePackage: planOptions.corePackage }),
-				...(planOptions.publicAccess === undefined ? {} : { publicAccess: planOptions.publicAccess }),
-				...(planOptions.postgres === undefined ? {} : { postgres: planOptions.postgres }),
-			})
-			const namespace: ProviderDeploymentNamespace = {
-				id: input.id,
-				env: input.env,
-				...(exclusiveAppId === undefined ? {} : { exclusiveAppId }),
-				target: envelope(target),
-			}
-			return { namespace, presentation: namespacePresentation(namespace, target) }
+		plan,
+		adoption: {
+			effect: ({ preset }) =>
+				'the Zerops project must hold a service `proxy` already. Fabrika deploys its own proxy in place of what it runs, so whatever is reached '
+				+ 'through it now stops being served. '
+				+ (preset === 'cheap'
+					? 'The project must hold a service `postgres` too: it stays with its data, and every application placed here later shares it'
+					: 'A project that holds a service `postgres` is refused'),
+			plan(input, resource) {
+				const projectId = resource.trim()
+				if (projectId === '') throw new Error('Zerops namespace adoption takes the id of the project it takes over')
+				const planned = plan(input)
+				const named = parsePlanOptions(input.options).projectName
+				// An adopted project keeps its own name, so the plan's default for a created one does not apply.
+				const target: ZeropsNamespaceTarget = {
+					...decodeEnvelope(planned.namespace.target),
+					projectName: named ?? input.id,
+					managed: false,
+					projectId,
+					ready: false,
+				}
+				const namespace: ProviderDeploymentNamespace = { ...planned.namespace, target: envelope(target) }
+				return { namespace, presentation: namespacePresentation(namespace, target) }
+			},
+			resourceOf(target) {
+				const { payload } = target
+				if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined
+				return typeof payload['projectId'] === 'string' ? payload['projectId'] : undefined
+			},
 		},
 		present(namespace) {
 			return namespacePresentation(namespace, decodeEnvelope(namespace.target))

@@ -28,8 +28,10 @@ type Judged = { readonly category: PolicyCategory } | { readonly exempt: string 
 
 const ALWAYS_A_PERSON = 'always a person, whatever the mode (ADR-0083 §9)'
 const NARROWS = 'takes access away; nothing to approve'
-const NAMESPACE = 'an installation resource under the global `namespace.manage`, which no command-line preset carries (ADR-0083 §9)'
-const MAIL = "the installation's mail gate under the global `mail.manage`, which no command-line preset carries (ADR-0083 §9)"
+const NAMESPACE =
+	'an installation resource under the global `namespace.manage`, which no command-line preset carries; one who may only ask has a request of this kind (ADR-0083 §8)'
+const MAIL =
+	"the installation's mail gate under the global `mail.manage`, which no command-line preset carries; one who may only ask has a request of this kind (ADR-0083 §8)"
 
 /** Control's mutations. A non-person's action of a category waits or is refused by its mode (`gateDirectWrite`, D8). */
 const CONTROL: Readonly<Record<string, Judged>> = {

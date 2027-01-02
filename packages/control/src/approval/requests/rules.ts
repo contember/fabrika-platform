@@ -104,21 +104,22 @@ export async function reachOf(
  * protected (`absentStartingProtected`), which inherits the layer once created. For a kind that creates its environment
  * (`createsEnvironment`) an absent one that starts protected: its starting protection, the tombstone's or `prod`'s
  * (`getStartingProtection`), judges the request until the environment exists. One that creates its application too
- * (`createsApplication`) reaches the absent environment of an absent application, protected or not. Null otherwise when
- * absent.
+ * (`createsApplication`) reaches the absent environment of an absent application, protected or not, and one that comes
+ * before its environment (`precedesEnvironment`) any absent one. Null otherwise when absent.
  */
 export async function requestReachOf(
 	registry: Pick<ControlRegistryRepository, 'getApp' | 'getAppEnv' | 'listAppEnvs' | 'getStartingProtection' | 'listKeptProtectedEnvs'>,
 	coordinates: RequestCoordinates,
-	kind: Pick<RequestKind, 'createsEnvironment' | 'createsApplication'> | undefined,
+	kind: Pick<RequestKind, 'createsEnvironment' | 'createsApplication' | 'precedesEnvironment'> | undefined,
 ): Promise<readonly JudgedEnvironment[] | null> {
 	const reach = await reachOf(registry, coordinates)
 	if (reach !== null && coordinates.env === ALL_ENVIRONMENTS) return [...reach, ...(await absentStartingProtected(registry, coordinates.appId, reach))]
-	if (reach !== null || kind?.createsEnvironment !== true || coordinates.env === ALL_ENVIRONMENTS) return reach
+	const precedes = kind?.precedesEnvironment === true
+	if (reach !== null || (kind?.createsEnvironment !== true && !precedes) || coordinates.env === ALL_ENVIRONMENTS) return reach
 	const newApplication = (await registry.getApp(coordinates.appId)) === null
-	if (newApplication && kind.createsApplication !== true) return null
+	if (newApplication && kind?.createsApplication !== true && !precedes) return null
 	const starting = await registry.getStartingProtection(coordinates.appId, coordinates.env)
-	if (starting.protected !== 1 && !newApplication) return null
+	if (starting.protected !== 1 && !newApplication && !precedes) return null
 	return [{ ...starting, app_id: coordinates.appId, env: coordinates.env }]
 }
 
@@ -146,12 +147,12 @@ export function judging<T extends JudgedEnvironment>(reach: readonly T[]): reado
 export function refusingEnvironment<T extends JudgedEnvironment>(
 	reach: readonly T[],
 	categories: readonly PolicyCategory[],
-): { readonly env: string; readonly category: ActionCategory } | null {
+): { readonly appId: string; readonly env: string; readonly category: ActionCategory } | null {
 	const actions = ACTION_CATEGORIES.filter((category) => categories.includes(category))
 	for (const appEnv of judging(reach)) {
 		const outcome = gate({ lines: [], actions }, policyOf(appEnv))
 		const category = outcome.kind === 'refuse' ? outcome.categories[0] : undefined
-		if (category !== undefined) return { env: appEnv.env, category }
+		if (category !== undefined) return { appId: appEnv.app_id, env: appEnv.env, category }
 	}
 	return null
 }

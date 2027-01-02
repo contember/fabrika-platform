@@ -1019,6 +1019,30 @@ describe('control apps environments', () => {
 				kind: 'apps.environments.setMcp',
 				input: { appId: 'notes', env: 'prod', mcp: 'cli' },
 			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=notes-prod', '--preset=full', '--exclusive-app=notes'], {
+				kind: 'namespaces.create',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'notes-prod', preset: 'full', exclusive: true },
+			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=old', '--preset=mid', '--project=Old', '--resource=p-1'], {
+				kind: 'namespaces.adopt',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'old', preset: 'mid', options: { projectName: 'Old' }, resource: 'p-1' },
+			}],
+			['access', ['request-mail-rule', '--app=notes', '--env=prod', '--domain=*', '--action=hold', '--scope=*'], {
+				kind: 'mail.rules.set',
+				input: { appId: 'notes', env: 'prod', domain: '*', everyApplication: true, action: 'hold' },
+			}],
+			['access', ['request-mail-rule', '--app=notes', '--env=prod', '--domain=example.com', '--action=remove'], {
+				kind: 'mail.rules.remove',
+				input: { appId: 'notes', env: 'prod', domain: 'example.com' },
+			}],
+			['access', ['request-mail', '--app=notes', '--env=prod', '--message=m-1', '--action=release'], {
+				kind: 'mail.messages.release',
+				input: { appId: 'notes', env: 'prod', messageId: 'm-1' },
+			}],
+			['access', ['request-namespace-update', '--app=notes', '--env=prod', '--namespace=apps', '--proxy-source=current'], {
+				kind: 'namespaces.update',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'apps', change: { proxySource: 'current' } },
+			}],
 			['access', ['request-policy-deletion', '--app=notes', '--env=prod', '--key=ops'], {
 				kind: 'policy.delete',
 				input: { appId: 'notes', env: 'prod', key: 'ops' },
