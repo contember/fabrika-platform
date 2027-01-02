@@ -1109,7 +1109,7 @@ function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepNa
 					label: 'The link',
 					value: ownText(
 						'goes only to the address IAM holds for the person and works once; neither you nor whoever asked sees it. '
-							+ 'With it they sign in as themselves, with all they hold, at other applications too. An earlier link of the same kind stops working',
+							+ 'With it they sign in as themselves, with all they hold, at other applications too. An earlier link of this kind that an administrator sent stops working',
 					),
 				},
 			]
