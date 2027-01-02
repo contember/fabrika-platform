@@ -384,9 +384,12 @@ describe('a new deployment namespace as an approval request', () => {
 	})
 
 	test('a creation whose end was not seen is settled by whether the namespace is there', async () => {
-		for (const created of [true, false]) {
+		const cases = [true, false].flatMap((created) =>
+			[[created, 'namespaces.create', CREATE], [created, 'namespaces.adopt', { ...CREATE, resource: 'project-7' }]] as const
+		)
+		for (const [created, kind, input] of cases) {
 			const w = await world()
-			const { id } = await w.ask('namespaces.create', CREATE)
+			const { id } = await w.ask(kind, input)
 			const { registry } = w.db
 			const write = registry.createDeploymentNamespaceWithResourceClaims.bind(registry)
 			registry.createDeploymentNamespaceWithResourceClaims = async (...of) => {

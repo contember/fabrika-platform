@@ -146,7 +146,8 @@ async function followNew(c: RequestKindContext, input: CreateInput, before: Plan
 	const now = row === null || operator === undefined ? [] : operator.present(toProviderNamespace(row)).facts
 	const other = 'facts' in before && before.facts.some((was) => {
 		const same = now.filter((fact) => fact.label === was.label)
-		return same.length > 0 && !same.some((fact) => stillSays(fact, was.value))
+		// A takeover's page named the live resource itself.
+		return same.length > 0 && !same.some((fact) => resource === undefined ? stillSays(fact, was.value) : fact.value === was.value)
 	})
 	if (
 		row === null || other || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)

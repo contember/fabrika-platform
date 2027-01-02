@@ -411,7 +411,7 @@ async function writeNamespace(
 	row: DeploymentNamespaceRow,
 	namespace: ProviderDeploymentNamespace,
 	state: DeploymentNamespaceState,
-	options: { lastError?: string; claim?: true; acquire?: ProviderNamespaceCapabilities } = {},
+	options: { lastError?: string; claim?: true; acquire?: ProviderNamespaceCapabilities; alsoHeld?: Lease } = {},
 ): Promise<void> {
 	const resourceKeys = options.acquire?.namespaceResourceClaims(namespace) ?? []
 	let written: boolean
@@ -420,6 +420,7 @@ async function writeNamespace(
 			id: row.id,
 			createdAt: row.created_at,
 			fence: lease.fence(),
+			...(options.alsoHeld === undefined ? {} : { alsoHeld: { key: options.alsoHeld.key, fence: options.alsoHeld.fence() } }),
 			providerTargetJson: JSON.stringify(namespace.target),
 			state,
 			lastError: options.lastError ?? null,
@@ -683,13 +684,12 @@ async function recordResource(
 	stored: ProviderDeploymentNamespace,
 	next: ProviderDeploymentNamespace,
 	signal: AbortSignal,
-	write: () => Promise<void>,
+	write: (claim?: Lease) => Promise<void>,
 ): Promise<void> {
 	if (deps.provider.namespaces?.operator?.adoption?.resourceOf(next.target) === undefined) return write()
 	await claimingResource(deps.repositories.registry.namespaceLocks(), signal, async (lease) => {
 		await assertResourceNotHeld(deps, row, stored, next)
-		lease.assertHeld()
-		await write()
+		await write(lease)
 	})
 }
 
@@ -729,7 +729,11 @@ async function mutateNamespace(
 					current,
 					namespace,
 					lease.signal,
-					() => writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities }),
+					(alsoHeld) =>
+						writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', {
+							acquire: capabilities,
+							...(alsoHeld === undefined ? {} : { alsoHeld }),
+						}),
 				)
 				current = namespace
 			},
@@ -747,7 +751,11 @@ async function mutateNamespace(
 			current,
 			result,
 			lease.signal,
-			() => writeNamespace(deps.repositories, lease, row, result, 'ready', { acquire: capabilities }),
+			(alsoHeld) =>
+				writeNamespace(deps.repositories, lease, row, result, 'ready', {
+					acquire: capabilities,
+					...(alsoHeld === undefined ? {} : { alsoHeld }),
+				}),
 		)
 		current = result
 		return 'ready'

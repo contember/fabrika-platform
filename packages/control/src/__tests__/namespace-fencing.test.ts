@@ -46,6 +46,34 @@ test('a namespace write lands only for the live holder of its lease and the same
 	sqlite.close()
 })
 
+test('a write under a second lease lands only while that one is held too', async () => {
+	const { db, clock, locks, sqlite } = await fixture()
+	const row = await db.registry.getDeploymentNamespace('ns')
+	const lease = await acquireLease(locks, namespaceLeaseKey('ns'), clock)
+	const second = await acquireLease(locks, 'namespace-resource', clock)
+	if (row === null || lease === null || second === null) throw new Error('fixture missing')
+	const write = (fence: { holder: string; nowMs: number }, providerTargetJson: string) =>
+		db.registry.writeDeploymentNamespace({
+			id: 'ns',
+			createdAt: row.created_at,
+			fence: lease.fence(),
+			alsoHeld: { key: second.key, fence },
+			providerTargetJson,
+			state: 'provisioning',
+			lastError: null,
+			claim: true,
+			resourceKeys: [],
+		})
+	const fence = second.fence()
+	expect(await write({ ...fence, holder: 'foreign' }, '{"foreign":true}')).toBe(false)
+	expect(await write({ ...fence, nowMs: fence.nowMs + LEASE_TTL_MS }, '{"expired":true}')).toBe(false)
+	expect(await write(fence, '{"held":true}')).toBe(true)
+	expect((await db.registry.getDeploymentNamespace('ns'))?.provider_target_json).toBe('{"held":true}')
+	await second.release()
+	await lease.release()
+	sqlite.close()
+})
+
 test('a namespace write acquires the claims of its target under the same fence, or lands nothing', async () => {
 	const { db, clock, locks, sqlite } = await fixture()
 	const row = await db.registry.getDeploymentNamespace('ns')

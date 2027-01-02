@@ -552,9 +552,9 @@ export class ControlRegistryRepository {
 	}
 
 	/** Lock the holder's lease row for the batch it leads: an EXISTS alone races takeover on Postgres. */
-	private namespaceLeaseLockStatement(id: string, fence: LeaseFence): SqlStatement {
+	private leaseLockStatement(key: string, fence: LeaseFence): SqlStatement {
 		return this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?')
-			.bind(namespaceLeaseKey(id), fence.holder, fence.nowMs)
+			.bind(key, fence.holder, fence.nowMs)
 	}
 
 	/**
@@ -566,6 +566,8 @@ export class ControlRegistryRepository {
 		id: string
 		createdAt: number
 		fence: LeaseFence
+		/** A second lease the write holds only under: the one over who holds a provider resource. */
+		alsoHeld?: { readonly key: string; readonly fence: LeaseFence }
 		providerTargetJson: string
 		state: DeploymentNamespaceState
 		lastError: string | null
@@ -574,12 +576,16 @@ export class ControlRegistryRepository {
 		resourceKeys: readonly string[]
 	}): Promise<boolean> {
 		const key = namespaceLeaseKey(input.id)
+		// Without a second lease the namespace's own is checked twice.
+		const also = input.alsoHeld ?? { key, fence: input.fence }
 		const owner: NamespaceResourceClaimOwner = { namespaceId: input.id, ownerAppId: null, ownerEnv: null, resourceKeys: input.resourceKeys }
 		const statements = [
-			this.namespaceLeaseLockStatement(input.id, input.fence),
+			this.leaseLockStatement(key, input.fence),
+			...(input.alsoHeld === undefined ? [] : [this.leaseLockStatement(also.key, also.fence)]),
 			this.d1.prepare(`UPDATE deployment_namespaces
 				SET provider_target_json = ?, state = CASE WHEN state = 'pending' AND ? = 0 THEN 'pending' ELSE ? END, last_error = ?
 				WHERE id = ? AND created_at = ?
+					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING id`)
 				.bind(
@@ -592,11 +598,14 @@ export class ControlRegistryRepository {
 					key,
 					input.fence.holder,
 					input.fence.nowMs,
+					also.key,
+					also.fence.holder,
+					also.fence.nowMs,
 				),
 			...this.namespaceResourceClaimStatements(owner, { createdAt: input.createdAt, providerTargetJson: input.providerTargetJson, fence: input.fence }),
 		]
 		const results = await this.withNamespaceResourceClaimConflict(owner, () => this.d1.batch<{ id: string } | NamespaceResourceClaimRow>(statements))
-		return (results[1]?.results.length ?? 0) > 0
+		return (results[input.alsoHeld === undefined ? 1 : 2]?.results.length ?? 0) > 0
 	}
 
 	/**
@@ -617,7 +626,7 @@ export class ControlRegistryRepository {
 		const clearing = input.to.state === 'ready' ? 1 : 0
 		const owner: NamespaceResourceClaimOwner = { namespaceId: input.id, ownerAppId: null, ownerEnv: null, resourceKeys: input.resourceKeys }
 		const statements = [
-			this.namespaceLeaseLockStatement(input.id, input.fence),
+			this.leaseLockStatement(namespaceLeaseKey(input.id), input.fence),
 			this.d1.prepare(`UPDATE deployment_namespaces
 				SET state = CASE WHEN ? = 1 AND repair_requested = 1 THEN 'pending' ELSE ? END,
 					provider_target_json = ?, last_error = ?, update_target_json = ?,
