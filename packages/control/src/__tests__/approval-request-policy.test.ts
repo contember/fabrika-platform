@@ -140,7 +140,7 @@ for (const backend of iamAndControl) {
 			const auditorBy = async (who: Person) =>
 				(await consoleRpc(fixture, who.id, 'appPeople.grant', { app: APP, email: 'uma@example.test', role: 'auditor' })).status
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
-			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, auditorBy, sweep }
+			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, fixture, auditorBy, sweep }
 		}
 
 		test('neither the agent nor one who only administers the people of the application may confirm a policy, and nobody else reads whom it reaches', async () => {
@@ -235,6 +235,39 @@ for (const backend of iamAndControl) {
 			}
 		})
 
+		test('the administrator of the application holds no action of a public procedure, so one gained counts', async () => {
+			const w = await world()
+			const auditor = { name: 'Auditor', permissions: ['notes.read'], via: { author: ['form.submit'] } }
+			const schema = {
+				...PEOPLE_SCHEMA,
+				actions: [...PEOPLE_SCHEMA.actions, { action: 'form.submit' }],
+				roles: { ...PEOPLE_SCHEMA.roles, auditor },
+				workloads: [{ kind: 'public' as const, name: 'site.forms.submit', actions: ['form.submit'] }],
+			}
+			expect((await w.fixture.putSchema(schema)).status).toBe(200)
+			await w.publish({ ...CONTRACT, actions: { ...CONTRACT.actions, 'form.submit': 'form.submit' } })
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			for (const roleKey of ['ops', 'admin']) await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey })
+			expect(await w.auditorBy(w.cy)).toBe(403)
+			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'form.submit'] })
+			expect((await w.factsOf(request.id)).join('\n')).toContain(
+				'cy@example.test may newly give others, with what else they hold: auditor application-wide',
+			)
+			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+			expect(await w.auditorBy(w.cy)).toBe(200)
+		})
+
+		test('a share link that an action gained counts towards is named', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.write'] } })
+			const gaining = await w.ask({ ...OPS, permissions: ['notes.write', 'notes.read'] })
+			expect((await w.factsOf(gaining.id)).join('\n')).toContain(
+				'Share link shared: whoever holds all it takes makes one for a note, which lets anybody who has the link notes.read',
+			)
+			const other = await w.ask({ ...OPS, permissions: ['notes.write', 'notes.publish'] })
+			expect((await w.factsOf(other.id)).join('\n')).not.toContain('Share link')
+		})
+
 		test('what a holder could give only until sooner is named', async () => {
 			const w = await world()
 			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
@@ -260,6 +293,9 @@ for (const backend of iamAndControl) {
 				'Name in IAM: Old',
 				'Description in IAM, removed: On call',
 			]))
+			// Whoever wrote the stored text, it is not Fabrika's own.
+			const stored = (await w.shownTo(w.ada, request.id)).description.facts.filter(({ label }) => label.includes('in IAM') && label !== 'In IAM')
+			expect(JSON.stringify(stored).match(/"agent":true/g)).toHaveLength(2)
 			const decided = await w.decide(request.id, w.ada)
 			expect([decided.state, decided.result]).toEqual(['executed', { key: 'ops' }])
 			expect(await w.policies()).toEqual([OPS])

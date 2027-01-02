@@ -216,7 +216,9 @@ nobody anything, so only people are judged. What the policy gives others by itse
 - A change of the policy, of who holds it, of what they may newly give, or a contract that stops declaring an action of it,
   before the approval closes the request `stale`. IAM writes only over the policy the page showed. A grant left from a policy
   or role of the same key that is gone counts at once, so the page names it. A holder whose grant ends before the approval
-  does not close the request: fewer hold the policy than the page said.
+  does not close the request by itself: fewer hold the policy than the page said. It does when the page names a role that
+  holder may newly give.
+- A share link that an action gained counts towards is named with what it gives anybody who has it.
 - A key that is a role's is never taken. More grants at the application than IAM answers at once refuse the approval.
 - Deleting a policy comes with the other deletions, since a deletion takes a passkey.
 

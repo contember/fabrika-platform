@@ -1,7 +1,7 @@
 // A named policy of an application environment as a request (ADR-0083 §8): IAM's own role of chosen actions, created, or
 // changed for everyone who holds it. Whoever asks is not told whether one of that key is there, or who holds it.
 
-import { appEnvironmentId, canonicalJson, declaredActions } from '@fabrika/auth-core'
+import { appEnvironmentId, declaredActions } from '@fabrika/auth-core'
 import { type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
@@ -39,6 +39,8 @@ const policyBefore = z.object({
 	gives: z.array(heldGives).optional(),
 	/** What each holder may newly give others, judged with everything else they hold there. */
 	unlocks: z.array(z.object({ principalId: z.string(), label: z.string(), gives: z.array(givenRole) })),
+	/** The share links an action gained counts towards: whoever makes one lets anybody who has it do what it gives. */
+	links: z.array(z.object({ mount: z.string(), dimension: z.string(), grants: z.array(z.string()) })),
 	/** Set when IAM does not know the application, so it takes no policy. */
 	unknownApp: z.literal(true).optional(),
 	/** What of the policy the approved contract does not declare now. */
@@ -66,21 +68,21 @@ async function grantableOf(c: RequestKindContext, { appId, env }: PolicyInput): 
 	return access === undefined ? null : declaredActions(access.schema).filter(({ held }) => held !== 'relation').map(({ action }) => action)
 }
 
-/**
- * What counts of `grants` now, the policy `key` giving `policy`; nothing for null. At an application with a contract IAM
- * counts no wildcard of a stored grant (`exactActions`), the built-in administrator's apart; `wildcards` counts them, as
- * IAM does until it takes the application's first contract.
- */
+/** What counts of `grants` now as IAM resolves it (`computeAuthority`), the policy `key` giving `policy`; nothing for null. */
 function countedGrants(
 	grants: readonly AppGrant[],
 	roles: readonly IamRole[],
-	{ key, policy, wildcards }: { key: string; policy: readonly string[] | null; wildcards: boolean },
+	{ adminActions }: IamAppAccess,
+	{ key, policy }: { key: string; policy: readonly string[] | null },
 ): CountedGrant[] {
 	const now = nowSeconds()
 	return grants.flatMap(({ roleKey, permissions, scopeType, scopeValues, expiresAt, valueExpiresAt }) => {
 		const given = roleKey === key ? policy : permissions ?? roles.find((role) => role.key === roleKey)?.permissions ?? null
 		if (given === null) return []
-		const counted = { roleKey, permissions: given.filter((action) => wildcards || roleKey === ADMIN_ROLE || !action.includes('*')) }
+		const counted = {
+			roleKey,
+			permissions: adminActions === null ? given : roleKey === ADMIN_ROLE ? adminActions : given.filter((action) => !action.includes('*')),
+		}
 		const places = scopeType === null
 			? [{ ...counted, place: null, until: expiresAt }]
 			: (scopeValues ?? []).map((value, index) => ({
@@ -108,15 +110,12 @@ function unlocksOf(
 	)
 	return [...holders].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([principalId, label]) => {
 		const theirs = grants.filter(({ principal }) => principal.id === principalId)
-		const gives = [false, true].flatMap((wildcards) =>
-			newlyGivable(
-				access,
-				countedGrants(theirs, roles, { key: input.key, policy: policy?.permissions ?? null, wildcards }),
-				countedGrants(theirs, roles, { key: input.key, policy: input.permissions, wildcards }),
-			)
+		const gives = newlyGivable(
+			access,
+			countedGrants(theirs, roles, access, { key: input.key, policy: policy?.permissions ?? null }),
+			countedGrants(theirs, roles, access, { key: input.key, policy: input.permissions }),
 		)
-		const distinct = [...new Map(gives.map((given) => [canonicalJson(given), given])).values()]
-		return distinct.length === 0 ? [] : [{ principalId, label, gives: distinct }]
+		return gives.length === 0 ? [] : [{ principalId, label, gives }]
 	})
 }
 
@@ -135,6 +134,7 @@ async function beforeOf(c: RequestKindContext, input: PolicyInput): Promise<Poli
 	const held = [{ roleKey: input.key, scopeType: null, expiresAt: null, permissions: input.permissions }]
 	const gives = access === null ? [] : givesByGrants(access, held)
 	const policy = policies?.find(({ key }) => key === input.key) ?? null
+	const gained = without(input.permissions, policy?.permissions ?? [])
 	const taken = roles.some(({ key, origin }) => key === input.key && origin !== 'custom')
 	return {
 		policy,
@@ -143,6 +143,8 @@ async function beforeOf(c: RequestKindContext, input: PolicyInput): Promise<Poli
 		more: granted.more,
 		...(gives.length === 0 ? {} : { gives }),
 		unlocks: access === null || taken ? [] : unlocksOf(input, policy, access, { grants: granted.items, roles }),
+		links: [...access?.links ?? []].filter(([, { issuedBy, grants }]) => [issuedBy, ...grants].some((action) => gained.includes(action)))
+			.map(([mount, { dimension, grants }]) => ({ mount, dimension, grants })),
 		...(policies === null ? { unknownApp: true } : {}),
 		undeclared: without(input.permissions, declared ?? []),
 	}
@@ -213,6 +215,13 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 		...(before.unlocks.length === 0
 			? []
 			: [{ label: 'Open invitations', value: ownText('one that they sent to a role they may newly give can be accepted') }]),
+		...before.links.map(({ mount, dimension, grants }) => ({
+			label: `Share link ${mount}`,
+			value: ownText(
+				`whoever holds all it takes makes one for a ${dimension}, which lets anybody who has the link ${grants.join(', ')}; `
+					+ 'an action gained here is part of what it takes',
+			),
+		})),
 		...(holders.length === 0
 			? [{ label: 'Who holds it', value: ownText('nobody') }]
 			: [

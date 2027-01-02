@@ -18,6 +18,8 @@ const access: IamAppAccess = {
 	]),
 	manage: 'people.manage',
 	placeManage: new Map([['workspace', 'notes.admin']]),
+	adminActions: null,
+	links: new Map(),
 	relationOnly: ['notes.own'],
 	creates: [{ action: 'workspaces.create', role: 'owner' }],
 }
@@ -81,6 +83,17 @@ describe('what an action gained lets its holder give', () => {
 		// The assigning role's own end counts as well.
 		const staff = everywhere(['notes.admin'], 'staff', 100)
 		expect(given([staff], [staff, everywhere(['notes.read', 'notes.write'])])).toEqual(['editor in any workspace until 100'])
+	})
+
+	test('of two ways to create a place the one that lasts longer counts, in either order', () => {
+		const create = { action: 'workspaces.create', role: 'owner' }
+		const clone = { action: 'workspaces.clone', role: 'owner' }
+		const short = everywhere(['workspaces.create'], null, 100)
+		for (const creates of [[create, clone], [clone, create]]) {
+			const both = { ...access, creates }
+			const named = newlyGivable(both, [short], [short, everywhere(['workspaces.clone'])]).map(({ role, until, longer }) => [role, until, longer])
+			expect(named).toEqual([['owner', null, true], ['owner', null, true]])
+		}
 	})
 
 	test('a membership role counts in a place of its own dimension only', () => {

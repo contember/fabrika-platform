@@ -61,7 +61,8 @@ function givable(access: IamAppAccess, grants: readonly CountedGrant[]): Map<str
 	const global = counted.filter(({ place }) => place === null)
 	const given = new Map<string, Given>()
 	const add = (key: string, until: End, rest: Omit<Given, 'until'>): void => {
-		if (until !== undefined) given.set(key, { ...rest, until })
+		// Two endpoints may create the same place: what lasts longer counts.
+		if (until !== undefined && ends(until) > ends(given.get(key)?.until)) given.set(key, { ...rest, until })
 	}
 
 	const placesOf = (type: string): { key: string; where: string; grants: readonly CountedGrant[] }[] => {
