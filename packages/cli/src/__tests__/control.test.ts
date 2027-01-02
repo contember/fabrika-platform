@@ -1647,6 +1647,49 @@ describe('control access request-grant', () => {
 	})
 })
 
+describe('control access request-people', () => {
+	const args = (path: string, ...extra: string[]): string[] => ['request-people', '--app=notes', '--env=prod', `--file=${path}`, ...extra]
+
+	const withFile = async (text: string, run: (path: string) => Promise<void>): Promise<void> => {
+		const directory = await mkdtemp(join(tmpdir(), 'fabrika-cli-people-'))
+		try {
+			const path = join(directory, 'people.json')
+			await Bun.write(path, text)
+			await run(path)
+		} finally {
+			await rm(directory, { recursive: true, force: true })
+		}
+	}
+
+	test('sends the file as one request for the named environment and prints its link', async () => {
+		const url = 'https://console.example.test/approvals/requests/p1'
+		const changes = { give: [{ email: 'cy@example.test', role: 'staff' }], remove: [{ email: 'di@example.test' }] }
+		await withFile(JSON.stringify(changes), async (path) => {
+			const asked = captureFetch({ result: { id: 'p1', url, state: 'pending' } })
+			let out = ''
+			await captureStderr(async () => {
+				out = await captureStdout(() => runControlCli('access', args(path), undefined, CONTROL_ENV))
+			})
+			expect(asked.calls[0]?.body).toEqual({
+				method: 'approvals.requests.create',
+				input: { kind: 'people', input: { ...changes, appId: 'notes', env: 'prod' } },
+			})
+			expect(out).toBe(`p1\tpending\t${url}`)
+		})
+	})
+
+	test.each([['[]', 'must be a JSON object of changes'], ['{"env":"stage","give":[]}', 'as --app and --env']])(
+		'refuses %s before anything is sent',
+		async (text, message) => {
+			await withFile(text, async (path) => {
+				const asked = captureFetch({ result: {} })
+				await expect(runControlCli('access', args(path), undefined, CONTROL_ENV)).rejects.toThrow(message)
+				expect(asked.calls).toEqual([])
+			})
+		},
+	)
+})
+
 describe('control access request-key', () => {
 	const url = 'https://console.example.test/approvals/requests/k1'
 	const executed: ApprovalRequestDto = {

@@ -237,6 +237,16 @@ export class ApprovalRequestRepository {
 		)
 	}
 
+	/** What of an execution is done so far, while it runs; `finish` replaces it with the result. */
+	async recordProgress(id: string, operationId: string, progressJson: string, fence: LeaseFence): Promise<boolean> {
+		return this.fenced(
+			id,
+			`UPDATE approval_requests SET result_json = ?, updated_at = ? WHERE id = ? AND state = 'executing' AND operation_id = ?`,
+			[progressJson, this.now(), id, operationId],
+			fence,
+		)
+	}
+
 	/** `executing` or `unknown` → `executed` with the result, or `failed` with why, for the operation the row records. */
 	async finish(
 		id: string,

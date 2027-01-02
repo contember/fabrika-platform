@@ -143,6 +143,7 @@ Usage:
                            [--scope=<dimension>:<value>] --expires-in=<seconds> [--wait]
   fabrika control access request-key --app=<id> --action=<action> [--action=<action>…] --label=<text>
                            --expires-in=<seconds> --wait
+  fabrika control access request-people --app=<id> --env=<name> --file=<changes.json> [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -163,7 +164,8 @@ fingerprint, computed here, which the page shows beside its length. \`--deploy\`
 merged into the trigger ref (or the default branch) where the environment starts protected, and then every secret the
 manifest declares must be in the request. \`--grant\` repeats and goes with \`--deploy\`: on approval the person IAM knows
 by that address gains a role that commit's contract declares, in one value of its dimension for a membership role, as
-given by the approver, who must administer the application in IAM. stdout prints the request and the command exits 75; \`--wait\` follows it and
+given by the approver, who must administer the application in IAM. One request sets at most 10 variables, secrets and
+roles together. stdout prints the request and the command exits 75; \`--wait\` follows it and
 succeeds only when every step was done, the deploy started, not finished: \`runs list --app=<id>\` follows that. A step
 that fails stops the rest and undoes nothing; \`requests get\` says what was done.
 
@@ -273,6 +275,22 @@ encrypts the key to that public key, and Control hands it out once. \`--wait\` i
 this process, so the key cannot be fetched later; the command waits for the decision, fetches the key, decrypts it, and
 prints it once on stdout. A request that issues no key (refused, expired, failed) fails with why.
 
+\`access request-people\` asks a person to change who holds what in one application environment, in ONE request: people
+are invited, their accounts changed, and roles given, changed and removed, in that order. It needs \`access.request\` at the
+app and always waits for a person, whatever the environment's modes. \`--file\` is a JSON object with any of these lists,
+people named by their address:
+  "invite":   [{"email": "a@example.com", "affiliation": "internal|external", "emailSignIn": true}]
+  "accounts": [{"email": "a@example.com", "to": "enabled|disabled|internal"}]
+  "give":     [{"email": "a@example.com", "role": "editor", "scope": {"type": "workspace", "value": "ws-1"}, "expiresAt": 1900000000}]
+  "change":   [{"email": "a@example.com", "role": "editor", "to": {"role": "viewer"}}]
+  "remove":   [{"email": "a@example.com", "role": "editor"}]
+Without \`scope\` a role is application-wide, and without \`expiresAt\` (Unix seconds) it has no end: what a \`change\` leaves
+out of \`to\` is gone. A \`remove\` without \`role\` takes everything the person holds in the environment. An account's change
+reaches every application, so only an installation administrator approves one. An invited person signs in by an e-mailed link only
+with \`emailSignIn\`. One request carries at most 8 entries, or 5 removals; send more as several. The person who approves
+carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link;
+\`--wait\` follows it instead and prints what \`requests get --wait\` does.
+
 Namespace placement options, each defaulting to what the preset would choose:
 
   --project=<name>                  the provider project the namespace owns; on Zerops the default is
@@ -331,7 +349,7 @@ actions at one application, never more than that person may:
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
-  request   access.request: \`access request-grant\` and \`request-key\` ask a person, and nothing else
+  request   access.request: \`access request-grant\`, \`request-people\` and \`request-key\` ask a person, and nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant
@@ -1935,10 +1953,11 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
 
 /**
  * `access request-grant`: ask a person to give a principal one role of an application environment; `access request-key`:
- * ask a person for a key (ADR-0083 §8).
+ * ask a person for a key; `access request-people`: ask for a change of the people of one environment (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
+	if (verb === 'request-people') return requestPeople(flags, env)
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
 	const expiresIn = Number(required(flags, 'expires-in'))
 	if (!Number.isSafeInteger(expiresIn) || expiresIn <= 0) throw new Error('--expires-in must be a positive whole number of seconds')
@@ -1956,6 +1975,19 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
 	}
 	await requestChange(controlClient(flags, env), flags, 'iam.grants.create', input)
+}
+
+/** The file holds only the lists of changes: the application and the environment come from the flags, so one cannot hide in it. */
+const requestPeople = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
+	const { path, value } = await fileArgument(flags)
+	const parsed = z.record(jsonValueSchema).safeParse(value)
+	if (!parsed.success) throw new Error(`${path} must be a JSON object of changes: invite, accounts, give, change, remove`)
+	const changes = parsed.data
+	if ('appId' in changes || 'env' in changes) {
+		throw new Error(`${path} names the changes only: give the application and environment as --app and --env`)
+	}
+	await requestChange(controlClient(flags, env), flags, 'people', { ...changes, ...target })
 }
 
 /**

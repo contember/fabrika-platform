@@ -1,3 +1,4 @@
+import type { PrincipalType } from '@fabrika/auth-core'
 import { ID_SET, idSet, type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
@@ -124,6 +125,13 @@ export interface ListedGrantRow extends GrantRow {
 	role_declared: 0 | 1
 }
 
+/** A grant at an application with its holder (`listGrantsAtApp`). */
+export interface AppGrantRow extends GrantRow {
+	principal_type: PrincipalType
+	principal_label: string
+	principal_disabled_at: number | null
+}
+
 export interface CreateGrantInput {
 	principalId: string
 	app?: string | null
@@ -224,6 +232,17 @@ export class GrantRepository {
 				WHERE g.principal_id IN (${ID_SET}) ORDER BY g.created_at DESC, g.id DESC`)
 			.bind(idSet(principalIds))
 			.all<ListedGrantRow>()
+		return results
+	}
+
+	/** The first `limit` grant rows at an application, each with its holder, the rows of one grant together. */
+	async listGrantsAtApp(app: string, limit: number): Promise<AppGrantRow[]> {
+		const { results } = await this.db
+			.prepare(`SELECT g.*, p.type AS principal_type, p.label AS principal_label, p.disabled_at AS principal_disabled_at
+				FROM grants g JOIN principals p ON p.id = g.principal_id
+				WHERE g.app = ? ORDER BY COALESCE(g.scope_set, g.id), g.id LIMIT ?`)
+			.bind(app, limit)
+			.all<AppGrantRow>()
 		return results
 	}
 

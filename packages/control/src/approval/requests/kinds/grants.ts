@@ -12,15 +12,7 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { accessMap } from '../../access-map'
 import { approvedSnapshot } from '../../snapshot'
-import {
-	administers,
-	type CurrentGrant,
-	type GrantOutcome,
-	type HeldGrant,
-	heldGrantSchema,
-	type IamGrantsReader,
-	type OpenGrantRequest,
-} from '../iam'
+import { administers, type GrantOutcome, type HeldGrant, heldGrantSchema, type IamGrantsReader, type OpenGrantRequest } from '../iam'
 import { requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import { policyOf } from '../rules'
 import { agentText, appIdField, approvalRequestOf, envField, ownText, timeText } from './shared'
@@ -41,6 +33,12 @@ const grantInput = z.object({
 })
 type GrantInput = z.infer<typeof grantInput>
 
+const givenRoles = z.array(
+	z.object({ role: z.string(), scope: z.string().nullable(), created: z.literal(true).optional(), may: z.array(z.string()) }),
+).optional()
+/** What some access lets its holder give others (`Gives`). */
+export const givesFields = { mayGive: givenRoles, mayCreate: givenRoles, managesPeople: z.literal(true).optional() }
+
 /** The role as the environment's approved contract declares it, in the shape the approval pages show it. */
 export const roleSchema = z.object({
 	role: z.string(),
@@ -48,6 +46,7 @@ export const roleSchema = z.object({
 	assignableBy: z.array(z.string()),
 	creatorOf: z.array(z.string()),
 	external: z.boolean(),
+	...givesFields,
 	actions: z.array(z.string()),
 	via: z.array(z.object({ relation: z.string(), dimension: z.string(), actions: z.array(z.string()), conferredBy: z.array(z.string()) })),
 })
@@ -80,14 +79,15 @@ async function principalOf(c: RequestKindContext, input: GrantInput): Promise<Gr
 }
 
 /** What a request binds of held grants, in one order, without who made each, which `follow` alone reads. */
-export function heldGrants(grants: readonly CurrentGrant[]): HeldGrant[] {
-	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt }) => ({
+export function heldGrants(grants: readonly HeldGrant[]): HeldGrant[] {
+	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt, valueExpiresAt }) => ({
 		id,
 		roleKey,
 		permissions,
 		scopeType,
 		scopeValues,
 		expiresAt,
+		...(valueExpiresAt === undefined ? {} : { valueExpiresAt }),
 	})).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
@@ -111,11 +111,20 @@ export function scopeText(scope: GrantInput['scope']): string {
 	return scope === null ? 'application-wide' : `in ${scope.type} ${scope.value}`
 }
 
+/** When a held grant ends in the asked place, which an assignment may have moved for that place alone. */
+export function endAt(grant: Pick<HeldGrant, 'scopeValues' | 'expiresAt' | 'valueExpiresAt'>, scope: GrantInput['scope']): number | null {
+	const place = scope === null ? -1 : (grant.scopeValues?.indexOf(scope.value) ?? -1)
+	const own = grant.valueExpiresAt?.[place]
+	return own === undefined ? grant.expiresAt : own
+}
+
 export function heldText(grant: HeldGrant): string {
 	const what = grant.roleKey ?? `actions ${(grant.permissions ?? []).join(', ')}`
-	const where = grant.scopeType === null ? '' : ` in ${grant.scopeType} ${(grant.scopeValues ?? []).join(', ')}`
-	const until = grant.expiresAt === null ? '' : ` until ${new Date(grant.expiresAt * 1000).toISOString()}`
-	return `${what}${where}${until}`
+	const until = (end: number | null): string => end === null ? '' : ` until ${new Date(end * 1000).toISOString()}`
+	const ends = grant.valueExpiresAt
+	const places = (grant.scopeValues ?? []).map((value, index) => `${value}${ends === undefined ? '' : until(ends[index] ?? null)}`).join(', ')
+	const where = grant.scopeType === null ? '' : ` in ${grant.scopeType} ${places}`
+	return `${what}${where}${ends === undefined ? until(grant.expiresAt) : ''}`
 }
 
 export const createGrantKind = requestKind<GrantInput, GrantBefore>({

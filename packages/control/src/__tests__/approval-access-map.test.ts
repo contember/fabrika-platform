@@ -4,7 +4,8 @@
 import type { ContractArtifact, EndpointRow, TablePolicyArtifact } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { accessMap, snapshotAccessMap } from '../approval/access-map'
+import { accessMap, givingOf, snapshotAccessMap } from '../approval/access-map'
+import { givesByGrants } from '../approval/requests/kinds/access'
 import { EMPTY_SNAPSHOT } from '../approval/snapshot'
 
 const notes = notesArtifact.tables['notes']
@@ -25,6 +26,83 @@ describe('the access map', () => {
 		})
 		expect(roles[1]).toMatchObject({ role: 'owner', creatorOf: ['workspace'] })
 		expect(roles[2]).toMatchObject({ role: 'starter', scope: null, assignableBy: [], actions: ['workspaces.create'] })
+	})
+
+	test('a role says which roles its holder may give others, through those it gives too, and whether it manages the people', () => {
+		const contract: ContractArtifact = {
+			...notesArtifact,
+			members: { manage: 'people.manage', list: 'people.manage' },
+			relationActions: ['notes.delete'],
+			roles: {
+				boss: { grants: ['people.manage', 'notes.read'], member: null },
+				reader: { grants: ['notes.read'], member: null, via: { author: ['notes.delete'] } },
+				writer: { grants: ['notes.read', 'notes.write'], member: null },
+				lead: { grants: ['notes.write'], member: { scope: 'workspace', assignableBy: ['reader', 'lead'] } },
+				helper: { grants: ['notes.share'], member: { scope: 'workspace', assignableBy: ['lead'] } },
+			},
+		}
+		const gives = Object.fromEntries(accessMap(contract).roles.map(({ role, mayGive, managesPeople }) => [role, [mayGive, managesPeople]]))
+		const [helper, lead] = [{ role: 'helper', scope: 'workspace', may: ['notes.share'] }, { role: 'lead', scope: 'workspace', may: ['notes.write'] }]
+		expect(gives).toEqual({
+			// Not `writer`, which does more than `boss`; an action held through a relation only does not count.
+			boss: [
+				[
+					{ role: 'boss', scope: null, may: ['notes.read', 'people.manage'] },
+					helper,
+					lead,
+					{ role: 'reader', scope: null, may: ['notes.delete through author', 'notes.read'] },
+				],
+				true,
+			],
+			reader: [[helper, lead], undefined],
+			writer: [undefined, undefined],
+			lead: [[helper, lead], undefined],
+			helper: [undefined, undefined],
+		})
+	})
+
+	test('a role that creates a place says what its creator gets and gives there, and one that gives that role says it too', () => {
+		const inCreated = (role: string) => expect.objectContaining({ role, scope: 'workspace', created: true })
+		const roleOf = (contract: ContractArtifact, key: string) => accessMap(contract).roles.find(({ role }) => role === key)
+		expect(roleOf(notesArtifact, 'starter')).toMatchObject({ mayCreate: [inCreated('owner')], mayGive: [inCreated('editor'), inCreated('owner')] })
+		// An owner who assigns no other owner: the creator holds the role without giving it.
+		const owner = { grants: ['notes.admin'], member: { scope: 'workspace', assignableBy: [] } }
+		const starter = roleOf({ ...notesArtifact, roles: { ...notesArtifact.roles, owner } }, 'starter')
+		expect([starter?.mayGive, starter?.mayCreate]).toEqual([[inCreated('editor')], [inCreated('owner')]])
+		const boss = { grants: ['people.manage', 'workspaces.create'], member: null }
+		const people = { manage: 'people.manage', list: 'people.manage' }
+		expect(roleOf({ ...notesArtifact, members: people, roles: { ...notesArtifact.roles, boss } }, 'boss')).toMatchObject({
+			mayCreate: [inCreated('owner')],
+			mayGive: [{ role: 'boss', scope: null }, inCreated('editor'), inCreated('owner'), { role: 'starter', scope: null }],
+		})
+		// Held in one place only it creates none, and an owner's own places are not ones they create.
+		const inPlace = { ...notesArtifact.roles, editor: { grants: ['workspaces.create'], member: { scope: 'workspace', assignableBy: [] } } }
+		expect(accessMap({ ...notesArtifact, roles: inPlace }).roles.find(({ role }) => role === 'editor')?.mayGive).toBeUndefined()
+	})
+
+	test('access held through the built-in administrator, a named policy or single actions says what it lets its holder give', () => {
+		const giving = givingOf({ ...notesArtifact, members: { manage: 'notes.admin', list: 'notes.read' } })
+		const held = (roleKey: string | null, permissions: string[], scopeType: string | null = null) => ({
+			roleKey,
+			permissions,
+			scopeType,
+			expiresAt: null,
+		})
+		const named = givesByGrants(giving, [
+			held('admin', ['*'], 'app'),
+			held('admin', ['*']),
+			held('ops', ['notes.admin']),
+			held(null, ['notes.admin', 'notes.read']),
+			held(null, ['notes.read']),
+			held('quiet', ['notes.admin'], 'workspace'),
+		])
+		expect(named.map((gives) => [gives.held, gives.managesPeople])).toEqual([
+			['Actions notes.admin, notes.read', true],
+			['Policy ops', true],
+			['Role admin', true],
+		])
+		expect(named[2]?.mayGive?.map(({ role }) => role)).toEqual(['editor', 'owner', 'starter', 'support'])
+		expect(named[2]?.mayCreate?.map(({ role }) => role)).toEqual(['owner'])
 	})
 
 	test('an action lists the endpoints that require it, where, and what it does in each table and to stored files', () => {

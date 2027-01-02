@@ -110,9 +110,15 @@ export type IssuerCover = { readonly kind: 'all' } | { readonly kind: 'admin' } 
  * Where the live keys `issuerId` issued for someone else act, as far as `cover` widens them. A key bound to another
  * principal acts where its holder's grants do, inside its own app binding; one whose holder is disabled, missing or a
  * workload holds nothing its issuer decides. An anonymous key acts where its inline grants do. A share link is issued
- * through its mount, which the mode does not judge, so it is not counted.
+ * through its mount, which the mode does not judge, so it is not counted. A holder's ended grants count, since one may
+ * be extended, unless only the `active` ones are asked for.
  */
-export async function issuedKeysReach(services: Services, issuerId: string, cover: IssuerCover): Promise<KeyReach[]> {
+export async function issuedKeysReach(
+	services: Services,
+	issuerId: string,
+	cover: IssuerCover,
+	held: 'listed' | 'active' = 'listed',
+): Promise<KeyReach[]> {
 	const { credentials, principals, workloads, grants } = services.repositories
 	const reach: KeyReach[] = []
 	for (const key of await credentials.listLiveIssuedForOthers(issuerId)) {
@@ -124,7 +130,7 @@ export async function issuedKeysReach(services: Services, issuerId: string, cove
 		}
 		const holder = await principals.getPrincipalById(key.principal_id)
 		if (holder === null || principalStatus(holder) === 'disabled' || (await workloads.getByPrincipal(holder.id)) !== null) continue
-		for (const grant of await grants.listGrants(holder.id)) {
+		for (const grant of await (held === 'active' ? grants.getActiveGrants(holder.id) : grants.listGrants(holder.id))) {
 			// A key bound to one app acts there alone, with the cross-app grants a platform audience sees.
 			const app = bound === null
 				? grant.app

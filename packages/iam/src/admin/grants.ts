@@ -1,11 +1,14 @@
 import { type PermissionEntry, permits } from '@fabrika/auth-core'
 import {
+	type AppGrantsDto,
+	type AppInput,
 	type CreateGrantRequest,
-	type GrantApprovalRequestRef,
+	type DeleteGrantInput,
 	type GrantChangeResponse,
 	type GrantDto,
 	IAM_ACTIONS,
 	IAM_APP_ID,
+	MAX_APP_GRANT_ROWS,
 	type OkResponse,
 	type PendingGrantChange,
 	type UpdateGrantInput,
@@ -17,7 +20,19 @@ import { storedExpiryProblem } from '../issue'
 import { parseStoredPermissions } from '../stored-permissions'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { type GrantChangeRequest, grantsWait, requestGrantChange } from './grant-requests'
-import { appField, grantIdOf, grantPatterns, parseRoleOrInline, parseScope, RoleKnownCache, toGrantDto } from './grant-support'
+import {
+	appField,
+	approvalRequestOf,
+	grantEnds,
+	grantIdOf,
+	grantPatterns,
+	grantSets,
+	parseRoleOrInline,
+	parseScope,
+	placesOf,
+	RoleKnownCache,
+	toGrantDto,
+} from './grant-support'
 import { requireGrantablePrincipal, requireManagedApp } from './user-admin'
 
 export async function createGrantUseCase(c: AdminContext, input: CreateGrantRequest): Promise<GrantChangeResponse> {
@@ -150,7 +165,7 @@ function grantDto(rows: readonly GrantRow[], cache: RoleKnownCache): Promise<Gra
 	return toGrantDto([first, ...rest], cache)
 }
 
-export async function deleteGrantUseCase(c: AdminContext, input: { id: string }): Promise<OkResponse & Partial<PendingGrantChange>> {
+export async function deleteGrantUseCase(c: AdminContext, input: DeleteGrantInput): Promise<OkResponse & Partial<PendingGrantChange>> {
 	const read = await c.services.repositories.grants.getGrantSet(input.id)
 	if (read === null) {
 		return fail(404, 'grant not found')
@@ -178,7 +193,7 @@ export async function deleteGrantUseCase(c: AdminContext, input: { id: string })
 				scopeValues,
 				grantExpiresAt: grant.expires_at,
 				requestedBy: c.admin.id,
-			}),
+			}, approvalRequestOf(input)),
 		}
 	}
 	await c.services.repositories.grants.deleteGrantSet(
@@ -195,10 +210,41 @@ export async function deleteGrantUseCase(c: AdminContext, input: { id: string })
 				scopeType: grant.scope_type,
 				scopeValue: scopeValues?.[0] ?? null,
 				...(scopeValues !== null && scopeValues.length > 1 ? { scopeValues } : {}),
+				...approvalRequestOf(input),
 			},
 		}),
 	)
 	return { ok: true }
+}
+
+/** Every grant at one application the caller administers, whether IAM knows the application or not. */
+export async function listGrantsAtAppUseCase(c: AdminContext, input: AppInput): Promise<AppGrantsDto> {
+	requireManagedApp(c, input.app)
+	const rows = await c.services.repositories.grants.listGrantsAtApp(input.app, MAX_APP_GRANT_ROWS + 1)
+	const more = rows.length > MAX_APP_GRANT_ROWS
+	// The rows of one grant follow each other, so a cut may fall inside the last one, which is then left out whole.
+	const cut = rows[MAX_APP_GRANT_ROWS]
+	const whole = cut === undefined ? rows : rows.filter((row) => grantIdOf(row) !== grantIdOf(cut))
+	const items = grantSets(whole).map(placesOf).flatMap((set) => {
+		const [first] = set
+		if (first === undefined) return []
+		const principal = {
+			id: first.principal_id,
+			type: first.principal_type,
+			label: first.principal_label,
+			disabled: first.principal_disabled_at !== null,
+		}
+		return [{
+			id: grantIdOf(first),
+			principal,
+			roleKey: first.role_key,
+			permissions: first.permissions === null ? null : parseStoredPermissions(first.permissions),
+			scopeType: first.scope_type,
+			scopeValues: scopeValuesOf(set),
+			...grantEnds(set),
+		}]
+	})
+	return { items, more }
 }
 
 /** Edit a grant in place within its original application. Both paths use the same role, scope and external-person rules. */
@@ -261,7 +307,7 @@ export async function updateGrantUseCase(c: AdminContext, input: UpdateGrantInpu
 			scopeValues,
 			grantExpiresAt: expiresAt,
 			requestedBy: c.admin.id,
-		})
+		}, approvalRequestOf(input))
 	}
 	let updated: GrantRow[] | null
 	try {
@@ -281,7 +327,7 @@ export async function updateGrantUseCase(c: AdminContext, input: UpdateGrantInpu
 				action: 'iam.grant.update',
 				resourceType: 'grant',
 				resourceId: id,
-				metadata: { principalId: principal.id, app: grant.app },
+				metadata: { principalId: principal.id, app: grant.app, ...approvalRequestOf(input) },
 				diff: {
 					before: {
 						roleKey: grant.role_key,
@@ -388,9 +434,4 @@ async function pendingChange(c: AdminContext, change: GrantChangeRequest, record
 			adminEvent(c, { action: 'iam.grant.request', resourceType: 'grant_request', resourceId: requestId, metadata: { ...metadata, ...recorded } }),
 	)
 	return { pending }
-}
-
-/** The Control approval request a grant carries out, as its audit rows name it; nothing when it carries out none. */
-function approvalRequestOf(input: CreateGrantRequest): { approvalRequest?: GrantApprovalRequestRef } {
-	return input.approvalRequest === undefined ? {} : { approvalRequest: input.approvalRequest }
 }

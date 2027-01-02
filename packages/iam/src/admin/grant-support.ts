@@ -1,9 +1,9 @@
 import { isActionAllowed, isReservedScopeType, parseJsonStringArray, type RoleDef } from '@fabrika/auth-core'
-import { type CreateGrantRequest, type GrantDto, MAX_GRANT_SCOPE_VALUES } from '@fabrika/iam-contract'
+import { type CreateGrantRequest, type GrantApprovalRequestRef, type GrantDto, MAX_GRANT_SCOPE_VALUES } from '@fabrika/iam-contract'
 import { type GrantRow, type ListedGrantRow, type RoleRow } from '../db'
 import { BUILTIN_ROLES, isKnownRole, makeRoleSource } from '../roles'
 import { type Services } from '../services'
-import { parseStoredPermissions } from '../stored-permissions'
+import { parseStoredPermissions, parseStoredVia } from '../stored-permissions'
 import { type AdminContext } from './context'
 
 /** Parse a `roles` row's JSON permissions into a string array (fail-closed on junk, incl. unparseable text). */
@@ -54,8 +54,8 @@ export function grantIdOf(row: Pick<GrantRow, 'id' | 'scope_set'>): string {
 }
 
 /** Rows grouped into grants by `grantIdOf`, in the order each grant's first row appears. */
-export function grantSets(rows: readonly GrantRow[]): GrantRow[][] {
-	const sets = new Map<string, GrantRow[]>()
+export function grantSets<Row extends GrantRow>(rows: readonly Row[]): Row[][] {
+	const sets = new Map<string, Row[]>()
 	for (const row of rows) {
 		const id = grantIdOf(row)
 		const set = sets.get(id)
@@ -65,6 +65,19 @@ export function grantSets(rows: readonly GrantRow[]): GrantRow[][] {
 	return [...sets.values()]
 }
 
+/** A grant's rows in the order its DTO lists their places. */
+export function placesOf<Row extends Pick<GrantRow, 'scope_value'>>(rows: readonly Row[]): Row[] {
+	const place = (row: Row): string => row.scope_value ?? ''
+	return [...rows].sort((a, b) => place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : 0)
+}
+
+/** The latest end of a grant's rows, none winning, and each place's own where they differ, for rows in `placesOf` order. */
+export function grantEnds(rows: readonly Pick<GrantRow, 'expires_at'>[]): { expiresAt: number | null; valueExpiresAt?: (number | null)[] } {
+	const ends = rows.map((row) => row.expires_at)
+	const expiresAt = ends.includes(null) ? null : Math.max(...ends.flatMap((end) => end ?? []))
+	return { expiresAt, ...(ends.every((end) => end === ends[0]) ? {} : { valueExpiresAt: ends }) }
+}
+
 /**
  * One grant's DTO from the rows of its set. A row an assignment renewed may expire later than the rest, so the latest
  * expiry counts (none wins): the grant reads as expired only once none of its values grants anything.
@@ -72,9 +85,8 @@ export function grantSets(rows: readonly GrantRow[]): GrantRow[][] {
 export async function toGrantDto(rows: readonly [GrantRow, ...GrantRow[]], roleCache: RoleKnownCache): Promise<GrantDto> {
 	const [row] = rows
 	const dangling = row.role_key !== null && !(await roleCache.isKnown(row.role_key, row.app))
-	const scopeValues = row.scope_type === null
-		? null
-		: rows.flatMap((each) => each.scope_value === null ? [] : [each.scope_value]).sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+	const places = placesOf(rows)
+	const scopeValues = row.scope_type === null ? null : places.flatMap((each) => each.scope_value === null ? [] : [each.scope_value])
 	return {
 		id: grantIdOf(row),
 		principalId: row.principal_id,
@@ -85,7 +97,7 @@ export async function toGrantDto(rows: readonly [GrantRow, ...GrantRow[]], roleC
 		scopeValues,
 		app: row.app,
 		grantedBy: row.granted_by,
-		expiresAt: rows.some((each) => each.expires_at === null) ? null : Math.max(...rows.flatMap((each) => each.expires_at ?? [])),
+		...grantEnds(places),
 		createdAt: Math.min(...rows.map((each) => each.created_at)),
 		dangling,
 	}
@@ -131,6 +143,7 @@ export function dbRoleToDef(row: RoleRow): RoleDef {
 			? { member: { scope: row.member_scope, ...(row.assignable_by === null ? {} : { assignableBy: parseJsonStringArray(row.assignable_by) }) } }
 			: {}),
 		...(row.external === 1 ? { external: true } : {}),
+		...(row.via === null ? {} : { via: parseStoredVia(row.via) }),
 	}
 }
 
@@ -248,4 +261,9 @@ async function actionCatalog(c: AdminContext, app: string | null): Promise<strin
 		}
 	}
 	return [...catalog]
+}
+
+/** The Control approval request a change carries out, as its audit rows name it; nothing when it carries out none. */
+export function approvalRequestOf(input: { readonly approvalRequest?: GrantApprovalRequestRef }): { approvalRequest?: GrantApprovalRequestRef } {
+	return input.approvalRequest === undefined ? {} : { approvalRequest: input.approvalRequest }
 }

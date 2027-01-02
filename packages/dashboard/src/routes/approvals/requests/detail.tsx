@@ -179,6 +179,7 @@ export function requestEnvLabel(env: string): string {
 /** What a request is about: a new application by its kind, else its category; one a later release added reads as its name. */
 export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind' | 'category'>): string {
 	if (kind === 'register' || kind === 'setup') return 'A new application'
+	if (kind === 'people') return 'People and their roles'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }
@@ -357,6 +358,18 @@ function RequestedRole({ role }: { role: AccessMapRoleDto }) {
 				<Chip>{role.role}</Chip> <span className="small">{roleSummary(role)}</span>
 			</p>
 			{held.length > 0 && <p className="muted small">{held.join(', ')}</p>}
+			{(role.mayGive ?? []).map((given) => (
+				<p key={given.role} className="small">
+					May give others {given.role}, {given.scope === null ? 'application-wide' : `in a ${given.scope}${given.created === true ? ' they create' : ''}`}:
+					{' '}
+					{given.may.join(', ')}
+				</p>
+			))}
+			{(role.mayCreate ?? []).map((given) => (
+				<p key={given.role} className="small">
+					Who creates a {given.scope ?? 'place'} holds {given.role} there: {given.may.join(', ')}
+				</p>
+			))}
 		</div>
 	)
 }

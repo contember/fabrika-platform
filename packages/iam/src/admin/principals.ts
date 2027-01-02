@@ -1,14 +1,20 @@
 import {
+	type AccountReachDto,
+	type AccountsDto,
+	type AccountsInput,
 	type CursorList,
 	ERASE_AFTER_DISABLED_SECONDS,
 	IAM_FEATURES,
 	type InviteRequest,
 	type ListPrincipalsInput,
+	MAX_REACH_INVITATIONS,
 	type MeDto,
+	type OpenInvitationDto,
 	type PrincipalDetail,
 	type PrincipalGrantDto,
 	type PrincipalIdInput,
 	type PrincipalListItem,
+	type PromotePrincipalInput,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
 import { openMailSignIns } from '../auth'
@@ -17,11 +23,12 @@ import { prefetchedRepositories, type PrincipalRow, principalStatus } from '../d
 import { normalizeEmailIdentity } from '../email-identity'
 import { unixNow } from '../repositories/sql'
 import { type AuthorityServices, reachesCrossAppAuthority, resolvePermissionsAt } from '../resolve'
+import { parseStoredVia } from '../stored-permissions'
 import { heldReach } from './api-keys'
 import { grantableRoles } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
-import { grantAuthorLabels, toGrantDtos } from './grant-support'
+import { approvalRequestOf, grantAuthorLabels, rolePermissions, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
 import { managesApp, managesPrincipal, requireActableTarget, requireInvitableMailbox } from './user-admin'
 
@@ -64,7 +71,10 @@ export async function listPrincipalsUseCase(c: AdminContext, input: ListPrincipa
 }
 
 export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalDetail> {
-	const id = input.principalId
+	return (await principalOrNull(c, input.principalId)) ?? fail(404, 'principal not found')
+}
+
+async function principalOrNull(c: AdminContext, id: string): Promise<PrincipalDetail | null> {
 	const { config, repositories } = c.services
 	const passwordEnabled = config.authentication.password.enabled
 	// Read together, whether the principal exists or not; `authority` is one batch on D1 over every application below.
@@ -78,7 +88,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 	const reads: AuthorityServices = { repositories: prefetchedRepositories(authority, repositories), config }
 	const row = await reads.repositories.principals.getPrincipalById(id)
 	if (!row) {
-		return fail(404, 'principal not found')
+		return null
 	}
 
 	const permissions = row.disabled_at === null ? await resolvePermissionsAt(reads, row, c.app) : []
@@ -109,6 +119,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 			...grant,
 			roleName: role?.name ?? null,
 			rolePermissions: role?.permissions ?? [],
+			...(role?.via === undefined ? {} : { roleVia: role.via }),
 			grantedByLabel: grant.grantedBy === null ? null : authors.get(grant.grantedBy) ?? grant.grantedBy,
 			canManage: (c.administration.kind === 'installation' || row.type === 'user') && managesApp(c.services, c.administration, grant.app),
 		}
@@ -161,7 +172,8 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	if (email === '') return fail(400, 'email required')
 	const normalizedEmail = normalizeEmailIdentity(email)
 	requireInvitableMailbox(c, normalizedEmail)
-	const existing = await c.services.repositories.passwords.lookupActionUser(normalizedEmail)
+	// The repositories normalize the address themselves, and twice is not the same as once (`isNormalizedMailbox`).
+	const existing = await c.services.repositories.passwords.lookupActionUser(email)
 	if (existing.status !== 'missing') {
 		return fail(409, 'a user with this email already exists')
 	}
@@ -172,20 +184,20 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	try {
 		// The mailbox is what identifies the human; the spelling the admin typed survives as the label.
 		principal = await c.services.repositories.principals.inviteUser(
-			normalizedEmail,
+			email,
 			email,
 			(principalId) =>
 				adminEvent(c, {
 					action: 'iam.principal.invite',
 					resourceType: 'principal',
 					resourceId: principalId,
-					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}) },
+					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}), ...approvalRequestOf(input) },
 				}),
 			affiliation,
 			emailSignIn,
 		)
 	} catch (cause) {
-		if ((await c.services.repositories.passwords.lookupActionUser(normalizedEmail)).status !== 'missing') {
+		if ((await c.services.repositories.passwords.lookupActionUser(email)).status !== 'missing') {
 			return fail(409, 'a user with this email already exists')
 		}
 		throw cause
@@ -195,6 +207,7 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 
 export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrincipalInput): Promise<PrincipalListItem> {
 	const { principalId: id, disabled } = input
+	const carriedOut = input.approvalRequest === undefined ? {} : { metadata: approvalRequestOf(input) }
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
@@ -206,7 +219,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 		if (row.disabled_at === null) {
 			const disabling = audit.writer.changed(
 				[await openMailSignIns(c.services, row), principals.disablePrincipalChange(id)],
-				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
+				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id, ...carriedOut }),
 			)
 			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.
 			await audit.commit([...principals.lockStatements(id), ...disabling.statements])
@@ -223,7 +236,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 		}
 		await c.services.repositories.principals.enablePrincipal(
 			id,
-			adminEvent(c, { action: 'iam.principal.enable', resourceType: 'principal', resourceId: id }),
+			adminEvent(c, { action: 'iam.principal.enable', resourceType: 'principal', resourceId: id, ...carriedOut }),
 		)
 	}
 	const updated = await c.services.repositories.principals.getPrincipalById(id)
@@ -238,7 +251,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
  * password actions in the same transaction, and its record says whether the mailbox is a bootstrap admin. There is no
  * demotion.
  */
-export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalListItem> {
+export async function promotePrincipalUseCase(c: AdminContext, input: PromotePrincipalInput): Promise<PrincipalListItem> {
 	const id = input.principalId
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
@@ -250,7 +263,7 @@ export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalI
 			action: 'iam.principal.promote',
 			resourceType: 'principal',
 			resourceId: id,
-			metadata: { bootstrapAdmin: bootstrapMailbox(c, row) },
+			metadata: { bootstrapAdmin: bootstrapMailbox(c, row), ...approvalRequestOf(input) },
 		}),
 	)
 	if (!promoted) {
@@ -295,6 +308,49 @@ export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdI
 	}
 	return { principalId: id }
 }
+
+/** The accounts of several mailboxes at once: who each is, and what an account of it brings beside its grants. */
+export async function accountsUseCase(c: AdminContext, input: AccountsInput): Promise<AccountsDto> {
+	const items: AccountsDto['items'] = []
+	for (const email of input.emails) {
+		// The lookup normalizes the address itself, and twice is not the same as once (`isNormalizedMailbox`).
+		const user = await c.services.repositories.passwords.lookupActionUser(email)
+		// An unknown mailbox is asked about too: only issued keys, each read on its own, make a known one take longer.
+		const id = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
+		items.push({ person: await principalOrNull(c, id), reach: await accountReach(c, normalizeEmailIdentity(email), id) })
+	}
+	return { items, principal: input.principalId === undefined ? null : await principalOrNull(c, input.principalId) }
+}
+
+async function accountReach(c: AdminContext, mailbox: string, issuer: string): Promise<AccountReachDto> {
+	const reach = await issuedKeysReach(c.services, issuer, { kind: 'all' }, 'active')
+	const { enabled, audience } = c.services.config.authentication.email
+	const { membership } = c.services.repositories
+	const sent = await membership.listOpenInvitationsOf({ invitedBy: issuer }, MAX_REACH_INVITATIONS + 1)
+	const received = await membership.listOpenInvitationsOf({ email: mailbox }, MAX_REACH_INVITATIONS + 1)
+	const answered = (rows: typeof sent): OpenInvitationDto[] =>
+		rows.slice(0, MAX_REACH_INVITATIONS).map((row) => ({
+			id: row.id,
+			app: row.app,
+			roleKey: row.role_key,
+			scopeType: row.scope_type,
+			scopeValue: row.scope_value,
+			email: row.email,
+			permissions: row.permissions === null ? null : rolePermissions(row.permissions),
+			...(row.via === null ? {} : { via: parseStoredVia(row.via) }),
+		}))
+	return {
+		bootstrap: c.services.config.bootstrapAdmins.has(mailbox),
+		issuedKeysAt: [...new Set(reach.map(({ app }) => app))].sort((a, b) => (a ?? '').localeCompare(b ?? '')),
+		issuedLinksAt: await c.services.repositories.credentials.listLiveLinkApps(issuer),
+		emailSignInFor: !enabled ? [] : audience === 'external' ? ['external'] : ['internal', 'external'],
+		invitationsSent: answered(sent),
+		invitationsReceived: answered(received),
+		moreInvitations: Math.max(sent.length, received.length) > MAX_REACH_INVITATIONS,
+	}
+}
+
+const NO_PRINCIPAL = 'nobody'
 
 /** Whether the user's mailbox is listed in `IAM_BOOTSTRAP_ADMINS`: internal, it is an installation admin. */
 function bootstrapMailbox(c: AdminContext, row: PrincipalRow): boolean {

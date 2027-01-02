@@ -4,10 +4,12 @@ import {
 	type ContractArtifact,
 	type EndpointRow,
 	type FileCollectionArtifact,
+	matchAction,
+	type RoleDef,
 	tableActions,
 	type TablePolicyArtifact,
 } from '@fabrika/auth-core'
-import type { AccessMapActionDto, AccessMapDto, AccessMapEndpointDto, AccessMapRoleDto } from '@fabrika/control-contract'
+import type { AccessMapActionDto, AccessMapDto, AccessMapEndpointDto, AccessMapRoleDto, GivenOnRoleDto } from '@fabrika/control-contract'
 import { type AccessSnapshot, compareText } from './snapshot'
 
 /** A snapshot's access by role: what each role holds, and what each of those actions reaches. Empty without a contract. */
@@ -16,7 +18,105 @@ export function snapshotAccessMap(snapshot: AccessSnapshot): AccessMapDto {
 	return contract === null ? { roles: [], actions: [], memberEndpoints: [] } : accessMap(contract)
 }
 
+type GivingRole = Pick<RoleDef, 'permissions' | 'via' | 'member'>
+
+/** What decides whom a holder of some access may give which role, of a contract or of the schema IAM holds. */
+export interface Giving {
+	readonly roles: ReadonlyMap<string, GivingRole>
+	/** The action whose holder gives the application's people its application-wide roles; null where none does. */
+	readonly manage: string | null
+	readonly relationOnly: readonly string[]
+	/** The actions that create a value of a dimension, each with the role its creator gets there. */
+	readonly creates: readonly { readonly action: string; readonly role: string }[]
+}
+
+/** Access somebody holds: what it permits, and the role it is of, null for actions named one by one. */
+export interface Giver {
+	readonly role: string | null
+	readonly permissions: readonly string[]
+	/** Whether it counts application-wide, not in one place only. */
+	readonly global: boolean
+}
+
+export type Gives = Pick<AccessMapRoleDto, 'mayGive' | 'mayCreate' | 'managesPeople'>
+
+export function givingOf(contract: ContractArtifact): Giving {
+	return {
+		roles: new Map(
+			Object.entries(contract.roles).map(([role, { grants, via, member }]): [string, GivingRole] => [role, {
+				permissions: [...grants],
+				via: Object.fromEntries(Object.entries(via ?? {}).map(([relation, actions]) => [relation, [...actions]])),
+				...(member === null ? {} : { member: { scope: member.scope, assignableBy: [...member.assignableBy] } }),
+			}]),
+		),
+		manage: contract.members?.manage ?? null,
+		relationOnly: contract.relationActions ?? [],
+		creates: contract.endpoints.flatMap(({ requirement }) => {
+			if (requirement?.kind !== 'action' || requirement.access.form !== 'creates') return []
+			const role = contract.dimensions[requirement.access.dimension]?.creator ?? null
+			return role === null ? [] : [{ action: requirement.action, role }]
+		}),
+	}
+}
+
+const giverOf = (role: string, { permissions, member }: GivingRole): Giver => ({ role, permissions, global: member === undefined })
+
+/**
+ * The roles somebody may give others by this access alone, and those that whoever gets one may give in turn, as IAM
+ * decides it (`roleAuthorityProblem`, `grantableRoles`, `createScope`). A membership role counts once its `assignableBy`
+ * names the giver, though IAM also asks for its actions: another role of the person's may hold them.
+ */
+export function givesOf({ roles, manage, relationOnly, creates }: Giving, giver: Giver): Gives {
+	const may = (from: Giver, action: string): boolean => from.permissions.some((held) => matchAction(held, action))
+	const manages = (from: Giver): boolean => manage !== null && from.global && may(from, manage)
+	const givenBy = (from: Giver): string[] =>
+		[...roles].filter(([, { member, permissions, via }]) =>
+			member !== undefined
+				? from.role !== null && member.assignableBy?.includes(from.role) === true
+				: manages(from) && [...permissions, ...Object.values(via ?? {}).flat()].every((action) => relationOnly.includes(action) || may(from, action))
+		).map(([role]) => role)
+	const giversOf = (keys: Iterable<string>): Giver[] =>
+		[...keys].flatMap((key) => {
+			const role = roles.get(key)
+			return role === undefined ? [] : [giverOf(key, role)]
+		})
+	const closed = (first: Iterable<string>): Set<string> => {
+		const reached = new Set(first)
+		for (const role of reached) for (const from of giversOf([role])) for (const next of givenBy(from)) reached.add(next)
+		return reached
+	}
+	const given = closed(givenBy(giver))
+	// Who creates a place holds its creator's role there, and gives others what that role assigns.
+	const creating = [giver, ...giversOf(given)].filter(({ global }) => global)
+	const creators = new Set(creates.filter(({ action }) => creating.some((from) => may(from, action))).map(({ role }) => role))
+	const created = closed(giversOf(creators).flatMap(givenBy))
+	const described = (role: string, inCreated: boolean): GivenOnRoleDto => {
+		const { permissions = [], via, member } = roles.get(role) ?? {}
+		const through = Object.entries(via ?? {}).flatMap(([relation, actions]) => actions.map((action) => `${action} through ${relation}`))
+		return {
+			role,
+			scope: member?.scope ?? null,
+			...(inCreated ? { created: true } : {}),
+			may: [...permissions, ...through].sort(compareText),
+		}
+	}
+	const mayGive = [...new Set([...given, ...created])].sort(compareText).map((role) => described(role, !given.has(role)))
+	const mayCreate = [...creators].sort(compareText).map((role) => described(role, true))
+	return {
+		...(mayGive.length === 0 ? {} : { mayGive }),
+		...(mayCreate.length === 0 ? {} : { mayCreate }),
+		...(manages(giver) ? { managesPeople: true } : {}),
+	}
+}
+
+/** What the role `key` lets its holder give; nothing for one that is not there. */
+export function roleGives(giving: Giving, key: string): Gives {
+	const role = giving.roles.get(key)
+	return role === undefined ? {} : givesOf(giving, giverOf(key, role))
+}
+
 export function accessMap(contract: ContractArtifact): AccessMapDto {
+	const giving = givingOf(contract)
 	const roles = Object.entries(contract.roles)
 		.sort(([left], [right]) => compareText(left, right))
 		.map(([role, artifact]): AccessMapRoleDto => ({
@@ -28,6 +128,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 				.map(([dimension]) => dimension)
 				.sort(compareText),
 			external: artifact.external === true,
+			...roleGives(giving, role),
 			actions: [...artifact.grants].sort(compareText),
 			via: Object.entries(artifact.via ?? {})
 				.sort(([left], [right]) => compareText(left, right))

@@ -14,7 +14,6 @@ import {
 	CONTROL_ACTIONS,
 	type PolicyCategory,
 } from '@fabrika/control-contract'
-import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { assertAppVarWritable, putAppVarUseCase } from '../../../api/registry/configuration'
@@ -23,7 +22,7 @@ import { createManualRun } from '../../../api/runs'
 import { putAppSecretUseCase, requireVault } from '../../../api/vault'
 import { SourceFailure, SourceRateLimited } from '../../../github/source/failure'
 import { VaultSecretNotFoundError } from '../../../vault'
-import { snapshotAccessMap } from '../../access-map'
+import { type Giving, givingOf, snapshotAccessMap } from '../../access-map'
 import { grantsWait } from '../../categories'
 import { classifyAccess } from '../../diff'
 import { MAX_CHANGES_BYTES } from '../../plans/api'
@@ -33,26 +32,25 @@ import { AppliedMigrationsChanged, ContractMissing, SnapshotRefused } from '../.
 import { FrameworkReleaseRefused } from '../../readers'
 import { MAX_REQUEST_MESSAGE_CHARS, mergeTarget } from '../../request'
 import { type AccessSnapshot, EMPTY_SNAPSHOT, snapshotDigest } from '../../snapshot'
-import {
-	type RequestActionContext,
-	type RequestExecution,
-	type RequestExecutionContext,
-	requestKind,
-	type RequestKindContext,
-	type RequestOutcome,
-} from '../kind'
+import { administers } from '../iam'
+import { type RequestActionContext, type RequestExecution, type RequestExecutionContext, requestKind, type RequestKindContext } from '../kind'
 import {
 	accessBefore,
 	accessBeforeOf,
 	accessFacts,
 	accessProblems,
 	assertFirstGrants,
+	earlierFacts,
+	earlierHolders,
+	earlierHoldersOf,
+	earlierProblems,
 	type FirstGrant,
 	firstGrantsField,
 	givenRoles,
 	giveRole,
 	grantName,
 	peopleIn,
+	reachesEarlierHolders,
 	refuseNonAdministrator,
 	rolesOf,
 	writeFirstSchema,
@@ -69,21 +67,20 @@ import {
 } from './registration'
 import { afterCreation, environmentRaw } from './registry'
 import { holdsNewSecret, requestSecretPurpose, requireFollowableNewSecrets, secretFingerprint } from './secrets'
-import { agentText, outcomeOf, ownText, registryContext } from './shared'
+import { agentText, MAX_LISTED, MAX_SETUP_CALLS, outcomeOf, ownText, registryContext } from './shared'
+import { splitStep, type StepOutcome, walkSteps, writeEach } from './steps'
 
-/** The values one request may set; an application that needs more asks for the rest once it is registered. */
-const MAX_VALUES = 50
 const COMMIT_READ_TIMEOUT_MS = 60_000
 
 const valueName = z.string().min(1).max(256)
-const variablesField = z.array(z.object({ name: valueName, value: z.string().min(1), notSecret: z.boolean().optional() })).max(MAX_VALUES).optional()
+const variablesField = z.array(z.object({ name: valueName, value: z.string().min(1), notSecret: z.boolean().optional() })).max(MAX_LISTED).optional()
 const deployField = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/, 'a deploy names one commit by its full SHA, 40 hex characters') })
 	.optional()
 
 const setupAsked = z.object({
 	application: registrationInput,
 	variables: variablesField,
-	secrets: z.array(z.object({ name: valueName, value: z.string() })).max(MAX_VALUES).optional(),
+	secrets: z.array(z.object({ name: valueName, value: z.string() })).max(MAX_LISTED).optional(),
 	grants: firstGrantsField,
 	deploy: deployField,
 })
@@ -112,7 +109,7 @@ const deployBefore = z.object({
 type DeployBefore = z.infer<typeof deployBefore>
 
 const setupBefore = z.union([
-	newRegistration.extend({ deploy: deployBefore.nullable(), access: accessBefore.optional() }),
+	newRegistration.extend({ deploy: deployBefore.nullable(), access: accessBefore.optional(), earlier: earlierHolders.optional() }),
 	z.object({ exists: z.literal(true) }),
 ])
 type SetupBefore = z.infer<typeof setupBefore>
@@ -217,7 +214,7 @@ async function deployBeforeOf(
 	input: SetupInput,
 	commit: string,
 	registration: z.infer<typeof newRegistration>,
-): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[] }> {
+): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[]; readonly giving: Giving }> {
 	const { application } = input
 	const { source } = registration
 	try {
@@ -236,6 +233,8 @@ async function deployBeforeOf(
 		const candidate = await readSetupCommit(c, application, source, commit)
 		const refusal = unpublishable(candidate, { protected: registration.starting.protected, servesServices: c.provider.servesServices === true })
 		if (refusal !== null) throw new CommitRefused(refusal)
+		if (candidate.contract === null) throw new CommitRefused('it declares no contract')
+		const access = snapshotAccessMap(candidate)
 		const changes = [...classifyAccess(EMPTY_SNAPSHOT, candidate).changes]
 		if (new TextEncoder().encode(JSON.stringify(changes)).length > MAX_CHANGES_BYTES) throw new CommitRefused('its access is too large for one request')
 		return {
@@ -245,7 +244,8 @@ async function deployBeforeOf(
 				message: requested.message.slice(0, MAX_REQUEST_MESSAGE_CHARS),
 				changes,
 			},
-			roles: rolesOf(grantsOf(input), snapshotAccessMap(candidate), (reason) => new CommitRefused(reason)),
+			roles: rolesOf(grantsOf(input), access, (reason) => new CommitRefused(reason)),
+			giving: givingOf(candidate.contract),
 		}
 	} catch (cause) {
 		// The reason tells what the repository holds, which the requester may not read through Control: the log keeps it.
@@ -263,10 +263,15 @@ async function setupBeforeOf(c: RequestActionContext, input: SetupInput): Promis
 	const registration = await registrationBeforeOf(c, input.application)
 	if ('exists' in registration) return registration
 	if (input.deploy === undefined) return { ...registration, deploy: null }
-	const { deploy, roles } = await deployBeforeOf(c, input, input.deploy.commit, registration)
-	if (grantsOf(input).length === 0) return { ...registration, deploy }
+	const { deploy, roles, giving } = await deployBeforeOf(c, input, input.deploy.commit, registration)
 	const app = appEnvironmentId(input.application.id, input.application.env)
-	return { ...registration, deploy, access: await accessBeforeOf(c, app, grantsOf(input), roles) }
+	const earlier = await earlierHoldersOf(c, app, giving)
+	return {
+		...registration,
+		deploy,
+		...(earlier === null ? {} : { earlier }),
+		...(grantsOf(input).length === 0 ? {} : { access: await accessBeforeOf(c, app, grantsOf(input), roles) }),
+	}
 }
 
 const sealedValues = z.array(z.object({ name: z.string(), value: z.string() }))
@@ -281,27 +286,6 @@ async function openValues(c: RequestKindContext, ref: string, requestId: string)
 		// Never the error itself: a parse failure quotes the text it read.
 		throw new Error('the sealed values cannot be read')
 	}
-}
-
-/** One step's outcome: what it answered, or why it failed with what it had written by then. */
-type StepOutcome = { readonly done: true; readonly runId?: string } | {
-	readonly done: false
-	readonly error: string
-	readonly set?: readonly string[]
-}
-
-/** Write the values one by one; the first refusal stops. */
-async function writeEach<T extends { readonly name: string }>(values: readonly T[], write: (value: T) => Promise<unknown>): Promise<StepOutcome> {
-	const set: string[] = []
-	for (const value of values) {
-		const outcome = await outcomeOf(async () => {
-			await write(value)
-			return null
-		})
-		if (outcome.state === 'failed') return { done: false, error: `${value.name}: ${outcome.error}`, set }
-		set.push(value.name)
-	}
-	return { done: true }
 }
 
 async function carryOut(
@@ -409,38 +393,10 @@ async function carryOut(
 	}
 }
 
-/** Walk the steps in order until one is not done; `reached` answers one, or null where its outcome cannot be told yet. */
-async function walk(
-	input: SetupInput,
-	reached: (step: StepName) => Promise<StepOutcome | null>,
-): Promise<RequestOutcome | { readonly state: 'unknown' }> {
-	const steps: SetupResult['steps'] = []
-	let failed: { readonly step: StepName; readonly error: string } | null = null
-	let runId: string | undefined
-	for (const step of stepsOf(input)) {
-		if (failed !== null) {
-			steps.push({ step, outcome: 'not-started' })
-			continue
-		}
-		const outcome = await reached(step)
-		if (outcome === null) return { state: 'unknown' }
-		if (outcome.done) {
-			steps.push({ step, outcome: 'done' })
-			if (outcome.runId !== undefined) runId = outcome.runId
-			continue
-		}
-		failed = { step, error: outcome.error }
-		steps.push({ step, outcome: 'failed', ...(outcome.set === undefined ? {} : { set: [...outcome.set] }) })
-	}
-	const result: JsonValue = {
-		steps: steps.map(({ step, outcome, set }) => ({ step, outcome, ...(set === undefined ? {} : { set }) })),
-		...(runId === undefined ? {} : { runId }),
-	}
-	if (failed === null) return { state: 'executed', result }
-	const rest = failed.step === 'register'
-		? 'Nothing else was done.'
-		: 'What was done before it stays; ask for the rest one by one.'
-	return { state: 'failed', error: `${STEP_FAILED[failed.step]}: ${failed.error}. ${rest}`, result }
+/** Why the request failed, as its page says it. */
+function stepFailure(step: StepName, error: string): string {
+	const rest = step === 'register' ? 'Nothing else was done.' : 'What was done before it stays; ask for the rest one by one.'
+	return `${STEP_FAILED[step]}: ${error}. ${rest}`
 }
 
 const STEP_FAILED: Readonly<Record<StepName, string>> = {
@@ -460,8 +416,6 @@ async function observe(
 	step: StepName,
 ): Promise<StepOutcome | null> {
 	const { id: appId, env } = input.application
-	const split = (names: readonly string[], set: readonly string[]): StepOutcome =>
-		set.length === names.length ? { done: true } : { done: false, error: 'Control stopped before every value was set', set }
 	switch (step) {
 		case 'register': {
 			const outcome = await followRegistration(c, input.application, before)
@@ -471,7 +425,7 @@ async function observe(
 			const rows = (await c.repositories.registry.listAppVars(appId)).filter((row) => row.env === env)
 			const variables = input.variables ?? []
 			const set = variables.filter(({ name, value }) => rows.some((row) => row.name === name && row.value === value))
-			return split(variables.map(({ name }) => name), set.map(({ name }) => name))
+			return splitStep(variables.map(({ name }) => name), set.map(({ name }) => name))
 		}
 		case 'secrets': {
 			if (input.secrets === undefined) return { done: true }
@@ -480,7 +434,7 @@ async function observe(
 			if (values === null) return null
 			const set: string[] = []
 			for (const secret of values) if (await holdsNewSecret(c, { appId, env, ...secret })) set.push(secret.name)
-			return split(values.map(({ name }) => name), set)
+			return splitStep(values.map(({ name }) => name), set)
 		}
 		case 'access': {
 			if (before.access === undefined) return { done: false, error: 'there is no role to give' }
@@ -489,7 +443,7 @@ async function observe(
 				return { done: false, error: 'Control stopped before it gave anyone a role', set: [] }
 			}
 			const given = await givenRoles(c, execution.requestId, appEnvironmentId(appId, env), grantsOf(input), before.access)
-			return given === null ? null : split(grantsOf(input).map(grantName), given)
+			return given === null ? null : splitStep(grantsOf(input).map(grantName), given)
 		}
 		case 'deploy': {
 			const run = await c.repositories.runs.getRun(execution.operationId)
@@ -591,11 +545,13 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 							value: ownText(
 								`${
 									grantsOf(input).length === 0 ? 'this request gives no role to anyone' : 'the addresses above, with the roles named there'
-								}. The lines below say `
-									+ `what each role may do once a person holds it; a person who held one of them at ${where} in an earlier application of this name holds `
-									+ 'it again',
+								}. The lines below say what each role may do once a person holds it`
+									+ (known !== null && known.earlier !== undefined
+										? ''
+										: `; a person who held one of them at ${where} in an earlier application of this name holds it again`),
 							),
 						},
+						...earlierFacts(known?.earlier, where),
 						...(deploy === null || !deploy.changes.some((change) => changeCategories(change).includes('public')) ? [] : [{
 							label: 'Open to anyone',
 							value: ownText('the application answers somebody who is not signed in; the lines below name where'),
@@ -605,6 +561,9 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 							value: ownText(approvedByDeploy(known)),
 						},
 					],
+					...(known === null || earlierProblems(known.earlier).length === 0
+						? {}
+						: { warnings: earlierProblems(known.earlier).map((problem) => ownText(`${problem}. Approved as it is, nothing is done`)) }),
 					...(deploy === null ? {} : { access: deploy.changes }),
 					...outcome,
 					...(full && result?.runId !== undefined ? { runId: result.runId } : {}),
@@ -671,8 +630,13 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	categories: categoriesOfSetup,
 	// Whom IAM knows and what they hold is its administrators' to read, whatever Control lets the reader do.
 	shownToApprover: true,
-	refuseApprover: (approver, input) =>
-		grantsOf(input).length === 0 ? null : refuseNonAdministrator(approver, appEnvironmentId(input.application.id, input.application.env)),
+	refuseApprover: async (approver, input, stored) => {
+		const app = appEnvironmentId(input.application.id, input.application.env)
+		if (grantsOf(input).length > 0) return refuseNonAdministrator(approver, app)
+		const before = stored()
+		if ('exists' in before || !reachesEarlierHolders(before.earlier) || administers(await approver.iamAdministration(), app)) return null
+		return `the deploy gives people of an earlier application ${app} their roles again, and you do not administer it in IAM; another person decides it`
+	},
 	asked: {
 		schema: setupAsked,
 		coordinates: ({ application }) => ({ appId: application.id, env: application.env }),
@@ -680,6 +644,12 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 			const secrets = asked.secrets ?? []
 			if ((asked.variables ?? []).length === 0 && secrets.length === 0 && asked.deploy === undefined && grantsOf(asked).length === 0) {
 				fail(400, 'a request of a registration alone is `register`; this one sets a variable or a secret too, or deploys a commit')
+			}
+			if ((asked.variables ?? []).length + secrets.length + grantsOf(asked).length > MAX_SETUP_CALLS) {
+				fail(
+					400,
+					`one decision sets at most ${MAX_SETUP_CALLS} variables, secrets and roles together; ask for the rest once the application is registered`,
+				)
 			}
 			if (grantsOf(asked).length > 0) {
 				if (asked.deploy === undefined) fail(400, 'a role comes from the contract of a commit: name the one to deploy too')
@@ -726,15 +696,17 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	captureBefore: setupBeforeOf,
 	execute: async (c, input, execution, before) => {
 		if ('exists' in before) return { state: 'failed', error: 'an app with this id already exists' }
-		const problems = accessProblems(grantsOf(input), before.access ?? [])
+		const access = accessProblems(grantsOf(input), before.access ?? [])
+		const problems = [...access, ...earlierProblems(before.earlier)]
 		if (problems.length > 0) {
-			const steps = stepsOf(input).map((step) => ({ step, outcome: step === 'access' ? 'failed' : 'not-started' }))
+			const failed = access.length > 0 ? 'access' : 'deploy'
+			const steps = stepsOf(input).map((step) => ({ step, outcome: step === failed ? 'failed' : 'not-started' }))
 			return { state: 'failed', error: `nothing was done: ${problems.join('; ')}`, result: { steps } }
 		}
-		const outcome = await walk(input, (step) => {
+		const outcome = await walkSteps(stepsOf(input), (step) => {
 			execution.lease.assertHeld()
 			return carryOut(c, input, execution, before, step)
-		})
+		}, stepFailure)
 		if (outcome.state === 'unknown') throw new Error('a step of the setup reported no outcome')
 		return outcome
 	},
@@ -742,7 +714,11 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 		if ('exists' in before) return { state: 'failed', error: 'an app with this id already exists' }
 		// The run is recorded only once every step before it is done, and what those wrote may have changed since.
 		const deployed = input.deploy !== undefined && (await c.repositories.runs.getRun(execution.operationId)) !== null
-		return walk(input, (step) => deployed && step !== 'deploy' ? Promise.resolve({ done: true }) : observe(c, input, execution, before, step))
+		return walkSteps(
+			stepsOf(input),
+			(step) => deployed && step !== 'deploy' ? Promise.resolve({ done: true }) : observe(c, input, execution, before, step),
+			stepFailure,
+		)
 	},
 	discard: async (c, input) => {
 		if (input.secrets === undefined) return

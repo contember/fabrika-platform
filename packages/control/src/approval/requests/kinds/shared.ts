@@ -116,3 +116,14 @@ export function approvalRequestOf(row: ApprovalRequestRow) {
 		requester: { id: row.requester_id, label: row.requester_label, ...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }) },
 	}
 }
+
+/**
+ * The calls to IAM one decision's entries may take. On Workers a request runs at most 32 Workers, each call over a service
+ * binding one of them, and the 33rd throws. The proxy and Control with their own calls (token, revocations, keys, passkey,
+ * two audit rows) take up to 8, and a kind's reading before its first entry up to 5; the rest is a margin.
+ */
+export const MAX_IAM_CALLS = 16
+/** The same for a setup, each of whose values and roles is one call: its other steps, the gates IAM gets and the catalog Operations is told take more. */
+export const MAX_SETUP_CALLS = 10
+/** The entries one list of an asked request is read with: above what it may hold, so that its kind answers a longer one in words. */
+export const MAX_LISTED = 1000

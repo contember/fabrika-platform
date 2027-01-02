@@ -248,6 +248,17 @@ export class CredentialRepository {
 		return results
 	}
 
+	/** The applications of the live share links `issuerId` issued. */
+	async listLiveLinkApps(issuerId: string): Promise<string[]> {
+		const { results } = await this.db
+			.prepare(`SELECT DISTINCT app FROM credentials
+				WHERE issued_by = ? AND link_mount IS NOT NULL AND app IS NOT NULL AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+				ORDER BY app`)
+			.bind(issuerId, unixNow())
+			.all<{ app: string }>()
+		return results.map(({ app }) => app)
+	}
+
 	/**
 	 * The live credential of each of a PAGE of principals, in one statement: an admin list needs each key's expiry, and
 	 * one query per row would cost 1+N round trips (SEC-22). Newest first, like `listCredentialsForPrincipal`; rotation

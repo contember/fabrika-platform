@@ -155,7 +155,9 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   provider had it, IAM takes the schema once the next version is live, as today: until then people may hold more than
   that version gives their role.
 - A grant an earlier application of the same name left takes effect again when its role comes back, as with any deploy.
-  The page says so, without names: IAM has no list of such grants yet.
+  So does a grant of a named policy IAM kept. The page names who holds it, the request binds them, and only who administers the application in IAM approves it. IAM
+  reads at most 500 such grants, one of several places counted for each; with more, the request fails before its first
+  step.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
 
@@ -164,6 +166,42 @@ told only to a person who administers the application in IAM and may carry the r
 with nothing done. The requester never reads the reason. That the access step failed, or that it was done, they do read,
 as of every step: it takes a person's approval each time. A role the commit's contract does not declare is refused when
 asked, in the same sentence as a commit that cannot be read.
+
+### People and roles
+
+A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, and roles given,
+changed and removed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
+
+- One request carries at most 8 entries, or 5 removals of one role. On Cloudflare one request runs at most 32 Workers, and
+  every call from Control to IAM is one: an entry takes a read and a write, a removal one more read. A setup sets at most
+  10 variables, secrets and roles together for the same reason. A list that is longer is refused when it is asked, never
+  cut off in the middle.
+- A removal of everything a person holds takes a write for each role, so alone in a request it reaches 7. How many they
+  hold is IAM's to know: the requester is not told that there are more, the page warns the approver, and approved as it
+  is it does nothing.
+- Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
+- An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
+  reaches every application. An end of the approver's own role is not compared. Both are checked before the
+  approval is recorded and again before each write.
+- A grant of several places changes only whole, in the console, or goes with everything the person holds.
+- A role that gives something else in IAM than the approved contract says, or lets its holder give other roles, as after a
+  deploy IAM refused, is not given.
+- Keys and share links a person issued for others hold no more than the person does, so they gain when the person does.
+  The page says where they are, not what each holds. An open invitation a person sent can be accepted only while they
+  could give its role, so the page names each that becomes acceptable, with its role and address, and those an invited or
+  enabled person may accept. More than 100 in one direction refuses the request.
+- Before each write that gives something, IAM is read again. Anything about the person that the page did not show, and
+  this request did not do, stops it.
+- What an approver must hold is the role's actions. The page also names the roles that its holder may give others without
+  an approval, and what each of those may do, those of a place the holder creates included. It counts the role alone:
+  with another role of the person's it can reach further, so a membership role is named once the role may assign it,
+  though its holder may lack an action IAM asks for too. An account that counts again says the same of its roles here. Of an account's roles at other applications and of an open invitation it says only what they may do.
+- An environment whose grants wait for a second administrator refuses it.
+- Erasing a person stays a person's act.
+
+Each finished entry is recorded before the next one starts. An interrupted execution is settled by that record and one
+look at the entry after it, so a later change of another person's is never read as its failure, and the requester never
+reads of an entry that was not reached. Of the one entry it looks at, the outcome can say that it was so already.
 
 ### Execution and its outcome
 
@@ -244,8 +282,8 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 1. Registration as a request of its own, with the direct `register` becoming it, and a bound on open requests.
 2. The `setup` request: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
-4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting, named policies.
-   Started right after 3, without waiting for its trial.
+4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting. Started right after
+   3, without waiting for its trial. Named policies and the sign-in and enrolment mails follow in one of their own.
 5. Deleting a protected environment or its application, and the MCP audience.
 6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 

@@ -405,6 +405,21 @@ checks the approver as it does today.
   commit that cannot be the first deploy is refused in one sentence that never says why, since the requester may not be
   one who may read the repository; Control's log says it. A step that fails stops the rest and takes nothing back; the
   result names each step as done, failed or not started, and the agent asks for the rest one by one.
+  A grant that an earlier application of the same name left takes effect again once the commit brings its role back: the
+  page names those people, and another one before the approval closes the request `stale`. Whoever approves such a
+  request administers the application in IAM, whether it gives a role itself or not.
+- **The people of an environment** (`people`) are one request: who is invited, whose account changes, and who gains,
+  changes or loses a role there, done in that order, each as the approver's own change in IAM. It always waits, on an
+  unprotected environment too; `agent-grants` judges who decides it, and under `refuse` it is refused when asked. People are
+  named by their address, and whether IAM knows one is never told to the requester. Its deciders are the application's IAM administrators. An
+  approver who does not administer the installation gives only what they hold: every action of the role, in the place it is
+  given, or the same role there. An end of the approver's own role is not compared, since they can give a role without an
+  end in the console too. Taking a role away or ending it sooner needs nothing more. An account reaches every application, so
+  only an installation administrator approves its change: enabled, disabled, or a person from outside made one of the
+  organization. The page names what an enabled person gets back everywhere. A role is changed only whole: a grant of several
+  places is changed in the console. An application whose grants wait for a second administrator (`grants: person`) refuses
+  the request, since IAM would hold each change for someone else. An application's own people administrators
+  (`members.manage`, ADR-0012) do not decide it: they act inside the application.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -538,7 +553,7 @@ These are not categories, and no mode or plan applies to them. They always take 
 - the approval configuration itself (the flag, the modes, the settings), deciding a pending item, approving or revoking
   a plan entry;
 - deleting a protected environment;
-- installation administration in IAM (promotion, `iam.admin` grants, terminals, brand, password policy, bootstrap
+- installation administration in IAM (`iam.admin` grants, terminals, brand, password policy, bootstrap
   administrators, signing and vault keys, the provisioning key, the second-factor reset), which keeps its rule: a
   session where it needs one, and a `px_` key holding `iam.admin` where it accepts one, because a person chose to give
   that key `iam.admin`. Issuing a key is not installation administration where the key acts at an application: there it
@@ -547,7 +562,8 @@ These are not categories, and no mode or plan applies to them. They always take 
   `admin` device grant) may give one `iam.admin`. That makes every holder an installation administrator, and so restores
   the whole set of every key a holder issued for someone else (§8), past the `credentials` mode of where those keys act.
   It is trusted for the same reason: `iam.admin` is the right meant to administer IAM, and a person gave it to that
-  key. A grant of `iam.admin` to one principal is still judged by the reach of its issued keys (§8);
+  key. A grant of `iam.admin` to one principal is still judged by the reach of its issued keys (§8). Invitations,
+  promotion and enabling or disabling a person are asked for as part of a `people` request (§8), decided by the same administrators;
 - source connections and builder pairing, a browser flow anyway.
 
 No request may name any of them, nor these, which keep the rule they have today: namespace removal and claim release

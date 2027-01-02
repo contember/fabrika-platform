@@ -98,6 +98,11 @@ export interface GrantDto {
 	app: string | null
 	grantedBy: string | null
 	expiresAt: number | null
+	/**
+	 * When each of `scopeValues` ends, in their order; absent where all end with `expiresAt`, which is otherwise the
+	 * latest of them. What the grant gives in one place ends with that place's own.
+	 */
+	valueExpiresAt?: (number | null)[]
 	createdAt: number
 	/** True when `roleKey` is set but no longer resolves to a known role (zero perms). */
 	dangling: boolean
@@ -134,6 +139,8 @@ export interface PrincipalDetail extends PrincipalListItem {
 export interface PrincipalGrantDto extends GrantDto {
 	roleName: string | null
 	rolePermissions: string[]
+	/** What the role gives through a relation, by the relation; absent for a role that gives nothing so. */
+	roleVia?: Record<string, string[]>
 	grantedByLabel: string | null
 	canManage: boolean
 }
@@ -151,10 +158,13 @@ export interface InviteRequest {
 	affiliation?: PrincipalAffiliation
 	/** Let the person sign in with an e-mailed link or code from the start (ADR-0102). A 409 where the method does not serve them. */
 	emailSignIn?: boolean
+	/** The approval request in Control this carries out, as a grant names it (`CreateGrantRequest.approvalRequest`). */
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface UpdatePrincipalRequest {
 	disabled: boolean
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
@@ -250,8 +260,30 @@ export interface GrantApprovalRequestRef {
 }
 
 /** Change access within its original application, preserving the grant's identity and author. */
-export interface UpdateGrantInput extends Omit<CreateGrantRequest, 'principalId' | 'app' | 'approvalRequest'> {
+export interface UpdateGrantInput extends Omit<CreateGrantRequest, 'principalId' | 'app'> {
 	id: string
+}
+
+/** The most grant rows `grants.atApp` answers; a grant of several values counts one per value. */
+export const MAX_APP_GRANT_ROWS = 500
+
+/** One grant at an application with who holds it, whether the application declares the role or not, an ended one too. */
+export interface AppGrantDto {
+	id: string
+	principal: { id: string; type: 'user' | 'service'; label: string; disabled: boolean }
+	roleKey: string | null
+	permissions: string[] | null
+	scopeType: string | null
+	scopeValues: string[] | null
+	expiresAt: number | null
+	/** As `GrantDto.valueExpiresAt`. */
+	valueExpiresAt?: (number | null)[]
+}
+
+export interface AppGrantsDto {
+	items: AppGrantDto[]
+	/** Set when the application holds more than `MAX_APP_GRANT_ROWS`, so `items` is not all of them. */
+	more: boolean
 }
 
 // ── Grant requests: a console grant that waits for a second administrator (ADR-0083) ───────
@@ -751,6 +783,68 @@ export interface GrantIdInput {
 	id: string
 }
 
+export interface DeleteGrantInput extends GrantIdInput {
+	approvalRequest?: GrantApprovalRequestRef
+}
+
+export interface PromotePrincipalInput extends PrincipalIdInput {
+	approvalRequest?: GrantApprovalRequestRef
+}
+
+/** The most mailboxes one `principals.accounts` answers. */
+export const MAX_ACCOUNTS = 50
+
+export interface AccountsInput {
+	/** In any spelling IAM takes for the same mailbox. */
+	emails: string[]
+	/** A principal read along with them: the person for whom the others are asked. */
+	principalId?: string
+}
+
+/** The accounts of several mailboxes, in the order asked, in one call: a caller on Workers may make only so many. */
+export interface AccountsDto {
+	items: {
+		/** Null for a mailbox IAM knows nobody by. */
+		person: PrincipalDetail | null
+		reach: AccountReachDto
+	}[]
+	/** Null for none asked, or one IAM does not know. */
+	principal: PrincipalDetail | null
+}
+
+/** What an account of a mailbox brings beside its grants, whether IAM knows the mailbox yet or not. */
+export interface AccountReachDto {
+	/** Listed in `IAM_BOOTSTRAP_ADMINS`: internal and enabled, the person administers the installation. */
+	bootstrap: boolean
+	/** Where the live keys they issued for others act, which hold no more than their issuer does; null for everywhere. */
+	issuedKeysAt: (string | null)[]
+	/** The applications of the live share links they issued, which open nothing once their issuer may not. */
+	issuedLinksAt: string[]
+	/** Whom an invitation here may let sign in by e-mail; empty where the method is off. */
+	emailSignInFor: PrincipalAffiliation[]
+	/** The open invitations to a role they sent: each is accepted only while its sender could give the role. */
+	invitationsSent: OpenInvitationDto[]
+	/** The open invitations addressed to the mailbox, which an enabled account may accept. */
+	invitationsReceived: OpenInvitationDto[]
+	/** Set when there are more than `MAX_REACH_INVITATIONS` of either, so the lists are not all of them. */
+	moreInvitations: boolean
+}
+
+/** The most open invitations `principals.accounts` answers of one mailbox in each direction. */
+export const MAX_REACH_INVITATIONS = 100
+
+/** An invitation nobody accepted yet, and what its role gives now; null where the application no longer declares it. */
+export interface OpenInvitationDto {
+	id: string
+	app: string
+	roleKey: string
+	scopeType: string
+	scopeValue: string
+	email: string
+	permissions: string[] | null
+	via?: Record<string, string[]>
+}
+
 export interface AppInput {
 	app: string
 }
@@ -1070,7 +1164,9 @@ export interface IamAdminRpcContract {
 		 * Make an external user internal, revoking its sessions and pending password actions. A bootstrap mailbox becomes
 		 * an installation admin. There is no way back; promoting an internal principal is a 409.
 		 */
-		promote: RpcProcedure<PrincipalIdInput, PrincipalListItem>
+		promote: RpcProcedure<PromotePrincipalInput, PrincipalListItem>
+		/** Who the people of some mailboxes are, and what inviting or enabling them gives beside their grants. */
+		accounts: RpcProcedure<AccountsInput, AccountsDto>
 		/**
 		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
 		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in
@@ -1117,7 +1213,12 @@ export interface IamAdminRpcContract {
 		/** A role grant the principal already holds — same role, scope and app — answers 409 naming it. */
 		create: RpcProcedure<CreateGrantRequest, GrantChangeResponse>
 		update: RpcProcedure<UpdateGrantInput, GrantChangeResponse>
-		delete: RpcProcedure<GrantIdInput, OkResponse & Partial<PendingGrantChange>>
+		delete: RpcProcedure<DeleteGrantInput, OkResponse & Partial<PendingGrantChange>>
+		/**
+		 * Every grant at one application the caller administers, known to IAM or not: deleting an application leaves its
+		 * grants, and they count again once an application of that id declares their role.
+		 */
+		atApp: RpcProcedure<AppInput, AppGrantsDto>
 	}
 	/**
 	 * The open grant requests at the applications the caller administers, and their decision: an administrator of the
