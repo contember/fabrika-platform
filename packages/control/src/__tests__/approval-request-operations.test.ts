@@ -327,8 +327,8 @@ describe('a change of alerts or health checks as an approval request', () => {
 		const check = await w.approve('operations.healthChecks.set', { ...NOTES, path: '/ready' })
 		const ids = await Promise.all([channel.id, check.id].map(async (id) => (await w.read(id, AGENT)).result))
 		expect(ids).toEqual([
-			{ channelId: (await w.channels())[0]?.id, alert: 'new_issue', enabled: true },
-			{ checkId: (await w.checks())[0]?.id, path: '/ready', enabled: true },
+			{ channelId: (await w.channels())[0]?.id, alert: 'new_issue' },
+			{ checkId: (await w.checks())[0]?.id, path: '/ready' },
 		])
 		expect(await w.channels()).toMatchObject([{ scope: 'new_issue', target: TARGET, enabled: 1 }])
 		expect(await w.checks()).toMatchObject([
@@ -352,6 +352,46 @@ describe('a change of alerts or health checks as an approval request', () => {
 		await w.approve('operations.healthChecks.set', { ...NOTES, checkId: 'h-1', enabled: false })
 		expect(await w.channels()).toMatchObject([{ scope: 'regression', target: TARGET, enabled: 0 }])
 		expect(await w.checks()).toMatchObject([{ path: '/deep', enabled: 0, interval_ms: 60_000 }])
+	})
+
+	test('the requester reads back what it named, however the change ended, and no other setting', async () => {
+		const asks: readonly [string, Readonly<Record<string, JsonValue>>][] = [
+			['operations.alerts.set', { alert: 'spike', enabled: true }],
+			['operations.channels.set', { channelId: 'c-1', enabled: false }],
+			['operations.healthChecks.set', { checkId: 'h-1', timeoutSeconds: 7 }],
+		]
+		for (const answers of ['now', 'lost'] as const) {
+			const w = await world()
+			await w.alerts.setConfig('source-notes', { threshold: 42, enabled: false })
+			await w.channel('c-1')
+			await w.check('h-1')
+			for (const [kind, input] of asks) {
+				w.answer('now')
+				const { id } = await w.ask(kind, { ...NOTES, ...input })
+				w.answer(answers)
+				await w.decide(id)
+				w.answer('now')
+				await w.sweep()
+				const own = await w.read(id, AGENT)
+				expect([kind, own.state, own.result]).toEqual([kind, 'executed', input])
+			}
+		}
+	})
+
+	test('an interrupted change of an environment Operations no longer knows ends failed, and its sealed address is deleted', async () => {
+		const w = await world()
+		const { id } = await w.ask('operations.channels.set', { ...NOTES, alert: 'new_issue', target: TARGET })
+		w.answer('lost')
+		await w.decide(id)
+		await w.sources.upsert({ id: 'source-notes', appId: 'notes', environment: 'prod', displayName: 'notes', enabled: false })
+		w.answer('down')
+		await w.sweep()
+		expect([(await w.read(id)).state, await w.sealed()]).toEqual(['unknown', 1])
+		w.answer('now')
+		await w.sweep()
+		const ended = await w.read(id)
+		expect([ended.state, await w.sealed()]).toEqual(['failed', 0])
+		expect(ended.error).toContain('Operations no longer knows notes@prod, so whether the change was made cannot be read')
 	})
 
 	test('asking takes the right to ask at the application, and approving takes operations.manage there', async () => {
@@ -547,7 +587,7 @@ describe('the page of an alert request', () => {
 		for (
 			const said of [
 				'which may hold what the application wrote into its message',
-				'nothing is sent yet: this alert is off in the environment',
+				'nothing new is sent yet: this alert is off in the environment',
 				'Whoever runs the host reads these messages',
 				'there is no such webhook',
 			]
@@ -579,18 +619,72 @@ describe('the page of an alert request', () => {
 		expect(removal).not.toContain(silent)
 		expect(removal).toContain('still told: second.example.com')
 		const moved = await w.page((await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target: TARGET })).id)
-		expect(moved).toContain('The address it has now, at old.example.com, is told nothing more')
+		expect(moved).toContain('"The address it has now, at old.example.com, is told nothing more by this webhook"')
 	})
 
-	test('a webhook that was sent something is not removed, and one sent to since it was asked closes the request', async () => {
+	test('says the address is replaced only where it is, and which other webhooks still send to it', async () => {
+		const w = await world()
+		await w.channel('c-1', { target: TARGET })
+		const same = await w.page((await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', alert: 'spike', target: TARGET })).id)
+		expect(same).not.toContain('is told nothing more')
+		await w.channel('c-2', { target: TARGET, scope: 'regression' })
+		await w.channel('c-3', { target: TARGET, scope: 'spike' })
+		await w.channel('c-4', { target: TARGET, scope: 'recovery', enabled: false })
+		for (const alert of ['regression', 'recovery']) await w.alerts.setRule('source-notes', alert, true)
+		const moved = await w.page(
+			(await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', target: 'https://hooks.example.com/services/other' })).id,
+		)
+		expect(moved).toContain(
+			'"The address it has now, at hooks.example.com, is told nothing more by this webhook; other webhooks still tell it of an error that came back"',
+		)
+	})
+
+	test('says what becomes of messages that wait, and it is what Operations does', async () => {
+		const dropped = 'they are dropped; one that is on its way at that moment may still reach old.example.com'
+		const released = 'those that waited while the webhook was off are sent then, however old'
+		const kept = 'they are kept, and sent if the webhook is turned on again'
+		for (
+			const [now, input, said, sent] of [
+				[true, { target: TARGET }, dropped, 0],
+				[true, { alert: 'regression' }, dropped, 0],
+				[false, { enabled: true, target: TARGET }, dropped, 0],
+				[true, { enabled: false }, kept, 0],
+				[false, { enabled: true }, released, 1],
+			] as const
+		) {
+			const w = await world()
+			await w.channel('c-1')
+			await w.alerts.enqueueNotification({ dedupKey: 'd', sourceId: 'source-notes', channelId: 'c-1', kind: 'new_issue', payload: {} })
+			await w.channel('c-1', { enabled: now })
+			const { id } = await w.ask('operations.channels.set', { ...NOTES, channelId: 'c-1', ...input })
+			const page = await w.page(id)
+			expect([dropped, released, kept].filter((text) => page.includes(text))).toEqual([said])
+			expect((await w.decide(id)).state).toBe('executed')
+			expect([input, await w.alerts.claimNotifications({ limit: 9, leaseMs: 1 })]).toMatchObject([input, { length: sent }])
+		}
+
+		const w = await world()
+		await w.alerts.setRule('source-notes', 'new_issue', true)
+		await w.channel('c-1')
+		await w.alerts.enqueueNotification({ dedupKey: 'd', sourceId: 'source-notes', channelId: 'c-1', kind: 'new_issue', payload: {} })
+		const { id } = await w.ask('operations.alerts.set', { ...NOTES, alert: 'new_issue', enabled: false })
+		expect(await w.page(id)).toContain('A message that already waits to be sent is still sent')
+		await w.decide(id)
+		expect(await w.alerts.claimNotifications({ limit: 9, leaseMs: 1 })).toHaveLength(1)
+	})
+
+	test('a webhook a message was queued for is not removed, and one queued since it was asked closes the request', async () => {
 		const w = await world()
 		await w.channel('c-1')
 		const { id } = await w.ask('operations.channels.remove', { ...NOTES, channelId: 'c-1' })
-		expect(await w.page(id)).toContain('no message was ever sent to it')
+		expect(await w.page(id)).toContain('no message was ever queued for it')
 		await w.alerts.enqueueNotification({ dedupKey: 'd', sourceId: 'source-notes', channelId: 'c-1', kind: 'new_issue', payload: {} })
 		expect((await w.decide(id)).state).toBe('stale')
 		const refused = await status(w.ask('operations.channels.remove', { ...NOTES, channelId: 'c-1' }))
-		expect([refused.status, refused.message.includes('ask to turn it off instead')]).toEqual([409, true])
+		expect([refused.status, refused.message]).toEqual([
+			409,
+			'a message was queued for this webhook, and the delivery history keeps it, so it cannot be removed; ask to turn it off instead',
+		])
 	})
 })
 
@@ -629,6 +723,25 @@ describe('a health check as an approval request', () => {
 			expect(page).toContain('After the approval nothing calls /health')
 			expect(page).toContain(still)
 		}
+	})
+
+	test('one of two checks that call the same address leaves it called', async () => {
+		const w = await world()
+		await w.check('h-1')
+		await w.check('h-2', { path: '/./health' })
+		for (
+			const [kind, input] of [
+				['operations.healthChecks.set', { enabled: false }],
+				['operations.healthChecks.set', { path: '/ready' }],
+				['operations.healthChecks.remove', {}],
+			] as const
+		) {
+			const page = await w.page((await w.ask(kind, { ...NOTES, checkId: 'h-1', ...input })).id)
+			expect(page).not.toContain('nothing calls')
+			expect(page).toContain('this health check no longer calls /health; another one that is on still does')
+		}
+		await w.check('h-2', { enabled: false })
+		expect(await w.page((await w.ask('operations.healthChecks.remove', { ...NOTES, checkId: 'h-1' })).id)).toContain('nothing calls /health')
 	})
 
 	test('a check that could not run or that Operations would refuse is not asked for', async () => {

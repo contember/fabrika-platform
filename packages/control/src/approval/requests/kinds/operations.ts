@@ -47,10 +47,12 @@ const operationsKind = {
 const where = { appId: appIdField, env: envField }
 const idField = z.string().min(1).max(64)
 
+const requireOperations = (c: RequestKindContext) =>
+	c.operations ?? fail(503, 'this installation has no Operations service Control can reach, so it has no alerts and no health checks')
+
 /** What Operations holds of the environment; refused where it holds nothing or cannot say. */
 async function settingsOf(c: RequestKindContext, { appId, env }: RequestCoordinates): Promise<OperationsSettings> {
-	if (c.operations === undefined) fail(503, 'this installation has no Operations service Control can reach, so it has no alerts and no health checks')
-	return (await c.operations.settings({ appId, env })) ?? fail(409, `Operations does not know ${appId}@${env}; ask again once it does`)
+	return (await requireOperations(c).settings({ appId, env })) ?? fail(409, `Operations does not know ${appId}@${env}; ask again once it does`)
 }
 
 /** Make the change as the approver. */
@@ -59,14 +61,31 @@ function apply(c: RequestExecutionContext, sourceId: string, change: OperationsS
 	return approver.apply(sourceId, change, execution.signal)
 }
 
-/** Settle an interrupted change by what Operations holds now. */
+/** What a request did, for its requester: what it named itself, and never what was there before. */
+function named(
+	{ appId: _app, env: _env, ...fields }: { readonly appId: string; readonly env: string } & Readonly<Record<string, JsonValue | undefined>>,
+) {
+	const result: Record<string, JsonValue> = {}
+	for (const [field, value] of Object.entries(fields)) if (value !== undefined) result[field] = value
+	return result
+}
+
+/** Settle an interrupted change by what Operations holds now; one that does not answer leaves it unsettled. */
 async function followed(
 	c: RequestKindContext,
 	at: RequestCoordinates,
 	result: JsonValue,
 	applied: (settings: OperationsSettings) => boolean,
 ): Promise<RequestOutcome> {
-	return observed(applied(await settingsOf(c, at)), result)
+	const settings = await requireOperations(c).settings(at)
+	if (settings === null) {
+		return {
+			state: 'failed',
+			error: `Operations no longer knows ${at.appId}@${at.env}, so whether the change was made cannot be read; `
+				+ 'look at its alerts and health checks if the environment comes back',
+		}
+	}
+	return observed(applied(settings), result)
 }
 
 // ── What an alert is, and whom it reaches ─────────────────────────────────────
@@ -160,11 +179,6 @@ function alertChange(input: AlertInput, before: AlertBefore): OperationsSettings
 	return { kind: 'spike', expected: before.spike, next: { threshold, enabled: input.enabled } }
 }
 
-function alertResult(input: AlertInput, before: AlertBefore): JsonValue {
-	const threshold = thresholdAfter(input, before)
-	return { alert: input.alert, enabled: input.enabled, ...(threshold === undefined ? {} : { threshold }) }
-}
-
 const times = (count: number) => (count === 1 ? 'once' : `${count} times`)
 
 function describeAlert(input: AlertInput, before: AlertBefore | null): ApprovalRequestDescription {
@@ -184,7 +198,7 @@ function describeAlert(input: AlertInput, before: AlertBefore | null): ApprovalR
 			{ label: 'Whom it then reaches', value: ownText(reaches({ ...before.state, on: input.enabled })) },
 			...(input.enabled ? [{ label: 'What a message holds', value: ownText(saysOf(input.alert)) }] : []),
 		],
-		...(silenced ? { warnings: [nobodyIsTold(input.alert)] } : {}),
+		...(silenced ? { warnings: [nobodyIsTold(input.alert), ownText('A message that already waits to be sent is still sent')] } : {}),
 	}
 }
 
@@ -213,10 +227,10 @@ export const setAlertKind = requestKind<AlertInput, AlertBefore>({
 	execute: (c, input, execution, before) =>
 		outcomeOf(async () => {
 			await apply(c, before.sourceId, alertChange(input, before), execution)
-			return alertResult(input, before)
+			return named(input)
 		}),
 	follow: (c, input, _execution, before) =>
-		followed(c, input, alertResult(input, before), (settings) => {
+		followed(c, input, named(input), (settings) => {
 			if (input.alert !== 'spike') return ruleOf(settings, input.alert) === input.enabled
 			return settings.spike?.threshold === thresholdAfter(input, before) && settings.spike?.enabled === input.enabled
 		}),
@@ -242,8 +256,11 @@ const channelAsked = z.object({
 })
 type ChannelAsked = z.infer<typeof channelAsked>
 
-/** As the row stores it: the address sealed, beside the host the page shows. */
-const channelInput = z.object({ ...channelFields, target: z.object({ host: z.string(), sealed: sealedField }).optional() })
+/** As the row stores it: the address sealed, beside the host the page shows and the digest Operations answers of one. */
+const channelInput = z.object({
+	...channelFields,
+	target: z.object({ host: z.string(), digest: z.string(), sealed: sealedField }).optional(),
+})
 type ChannelInput = z.infer<typeof channelInput>
 
 const channelField = channelStateSchema.extend({ host: z.string() })
@@ -254,6 +271,8 @@ const channelBefore = z.object({
 	current: channelField.nullable(),
 	/** The alert it will serve, then the one it serves now when that is another. */
 	alerts: z.array(alertState),
+	/** What other webhooks of the environment send to the address it has now. */
+	sameAddress: z.array(applicationAlertKindSchema),
 })
 type ChannelBefore = z.infer<typeof channelBefore>
 
@@ -281,14 +300,19 @@ async function channelBeforeOf(c: RequestKindContext, input: ChannelInput): Prom
 	const settings = await settingsOf(c, input)
 	const current = input.channelId === undefined ? null : channelOf(settings, input.channelId) ?? noChannel(input, input.channelId)
 	const alerts = new Set([nextChannel(input, current).alert, ...(current === null ? [] : [current.alert])])
-	return { sourceId: settings.sourceId, current, alerts: [...alerts].map((alert) => stateOf(settings, alert)) }
+	const sameAddress = new Set(
+		settings.channels
+			.filter((other) => other.id !== input.channelId && other.enabled && other.targetDigest === current?.targetDigest)
+			.map((other) => other.alert)
+			.filter((alert) => stateOf(settings, alert).on),
+	)
+	return { sourceId: settings.sourceId, current, alerts: [...alerts].map((alert) => stateOf(settings, alert)), sameAddress: [...sameAddress] }
 }
 
-/** The address a request carries, null when it carries none, and `gone` once its sealed copy is. */
-async function carriedTarget(c: RequestKindContext, input: ChannelInput, execution: RequestExecution): Promise<{ target: string | null } | 'gone'> {
-	if (input.target === undefined) return { target: null }
-	const target = await sealedValue(await requireVault(c), input.target.sealed, execution.requestId)
-	return target === null ? 'gone' : { target }
+const newAddress = (input: ChannelInput, current: Channel | null) => input.target !== undefined && input.target.digest !== current?.targetDigest
+
+function channelResult({ target: _, ...input }: ChannelInput, execution: RequestExecution) {
+	return named({ ...input, channelId: input.channelId ?? execution.operationId })
 }
 
 export const setChannelKind = requestKind<ChannelInput, ChannelBefore, ChannelAsked>({
@@ -303,35 +327,35 @@ export const setChannelKind = requestKind<ChannelInput, ChannelBefore, ChannelAs
 			if (asked.channelId === undefined && (target === undefined || asked.alert === undefined)) fail(400, NEW_CHANNEL)
 			if (target === undefined) return { input: asked }
 			const sealed = await sealValue(c, requestId, target)
-			return { input: { ...asked, target: { host: new URL(target).host, sealed } }, fingerprint: sealed.fingerprint }
+			return { input: { ...asked, target: { host: new URL(target).host, digest: sha256Hex(target), sealed } }, fingerprint: sealed.fingerprint }
 		},
 	},
 	captureBefore: channelBeforeOf,
 	admitBefore: async (input, { current }) => {
 		if (current === null) return
 		const next = nextChannel(input, current)
-		const sameTarget = input.target === undefined || current.targetDigest.startsWith(input.target.sealed.fingerprint)
-		if (sameTarget && next.alert === current.alert && next.enabled === current.enabled) fail(409, 'the webhook is set so already; nothing to approve')
+		if (!newAddress(input, current) && next.alert === current.alert && next.enabled === current.enabled) {
+			fail(409, 'the webhook is set so already; nothing to approve')
+		}
 	},
 	execute: async (c, input, execution, before) => {
-		const carried = await carriedTarget(c, input, execution)
-		if (carried === 'gone') return { state: 'failed', error: 'the sealed address is gone, so nothing changed; ask again' }
+		const target = input.target === undefined ? null : await sealedValue(await requireVault(c), input.target.sealed, execution.requestId)
+		if (input.target !== undefined && target === null) {
+			return { state: 'failed', error: 'the sealed address is gone, so nothing changed; ask again' }
+		}
 		return outcomeOf(async () => {
 			const { alert, enabled } = nextChannel(input, before.current)
 			const id = input.channelId ?? execution.operationId
 			const expected = before.current === null ? null : expectedOf(before.current)
-			await apply(c, before.sourceId, { kind: 'channel', id, expected, next: { alert, enabled, target: carried.target } }, execution)
-			return { channelId: id, alert, enabled }
+			await apply(c, before.sourceId, { kind: 'channel', id, expected, next: { alert, enabled, target } }, execution)
+			return channelResult(input, execution)
 		})
 	},
 	follow: async (c, input, execution, before) => {
-		const carried = await carriedTarget(c, input, execution)
-		// The sealed copy is deleted only once the request is closed, so a lost one leaves nothing to compare.
-		if (carried === 'gone') return { state: 'unknown' }
-		const digest = carried.target === null ? before.current?.targetDigest : sha256Hex(carried.target)
+		const digest = input.target?.digest ?? before.current?.targetDigest
 		const { alert, enabled } = nextChannel(input, before.current)
 		const id = input.channelId ?? execution.operationId
-		return followed(c, input, { channelId: id, alert, enabled }, (settings) => {
+		return followed(c, input, channelResult(input, execution), (settings) => {
 			const now = channelOf(settings, id)
 			return now !== null && now.alert === alert && now.enabled === enabled && now.targetDigest === digest
 		})
@@ -365,6 +389,25 @@ function otherWebhooks(state: AlertState, except: string | undefined): string {
 	return others.length === 0 ? 'none' : others.map((webhook) => `${webhook.host} (${webhook.enabled ? 'on' : 'off'})`).join(', ')
 }
 
+/** What becomes of messages queued for the webhook before the change; null for a new one, or where nothing changes for them. */
+function waitingMessages(input: ChannelInput, current: Channel | null, next: ReturnType<typeof nextChannel>): string | null {
+	if (current === null) return null
+	if (newAddress(input, current) || next.alert !== current.alert) {
+		return `they are dropped; one that is on its way at that moment may still reach ${current.host}`
+	}
+	if (next.enabled === current.enabled) return null
+	return next.enabled
+		? 'those that waited while the webhook was off are sent then, however old'
+		: 'they are kept, and sent if the webhook is turned on again; one that is on its way at that moment may still arrive'
+}
+
+function replacedAddress({ host }: Channel, sameAddress: readonly OperationsApplicationAlertKind[]): ApprovalRequestText {
+	const others = sameAddress.map((alert) => ALERTS[alert].of).join(', ')
+	return ownText(
+		`The address it has now, at ${host}, is told nothing more by this webhook${others === '' ? '' : `; other webhooks still tell it of ${others}`}`,
+	)
+}
+
 function describeChannel(input: ChannelInput, before: ChannelBefore | null): ApprovalRequestDescription {
 	const at = `${input.appId}@${input.env}`
 	const title = input.channelId === undefined
@@ -380,12 +423,13 @@ function describeChannel(input: ChannelInput, before: ChannelBefore | null): App
 	const next = nextChannel(input, before.current)
 	const state = before.alerts.find(({ alert }) => alert === next.alert)
 	const effect = !next.enabled
-		? 'it is off: nothing is sent to it, a message already waiting for it included'
+		? 'it is off: nothing is sent to it'
 		: state?.on === true
 		? 'it is on'
-		: 'it is on, but nothing is sent yet: this alert is off in the environment'
-	const replaced = before.current !== null && before.current.enabled && input.target !== undefined
-		? [ownText(`The address it has now, at ${before.current.host}, is told nothing more`)]
+		: 'it is on, but nothing new is sent yet: this alert is off in the environment'
+	const waiting = waitingMessages(input, before.current, next)
+	const replaced = before.current !== null && before.current.enabled && newAddress(input, before.current)
+		? [replacedAddress(before.current, before.sameAddress)]
 		: []
 	return {
 		summary,
@@ -396,6 +440,7 @@ function describeChannel(input: ChannelInput, before: ChannelBefore | null): App
 			{ label: 'It is told when', value: ownText(ALERTS[next.alert].when) },
 			{ label: 'What a message holds', value: ownText(saysOf(next.alert)) },
 			{ label: 'After the approval', value: ownText(effect) },
+			...(waiting === null ? [] : [{ label: 'Messages that wait to be sent', value: ownText(waiting) }]),
 			{ label: 'Now', value: ownText(before.current === null ? 'there is no such webhook' : channelText(before.current)) },
 			...(state === undefined ? [] : [{ label: 'Other webhooks of this alert', value: ownText(otherWebhooks(state, input.channelId)) }]),
 		],
@@ -434,7 +479,7 @@ export const removeChannelKind = requestKind<ChannelRemoval, RemovalBefore>({
 	},
 	admitBefore: async (_input, { notified }) => {
 		if (notified) {
-			fail(409, 'a message was sent to this webhook, and the delivery history keeps it, so it cannot be removed; ask to turn it off instead')
+			fail(409, 'a message was queued for this webhook, and the delivery history keeps it, so it cannot be removed; ask to turn it off instead')
 		}
 	},
 	execute: (c, input, execution, before) =>
@@ -455,7 +500,7 @@ export const removeChannelKind = requestKind<ChannelRemoval, RemovalBefore>({
 				{
 					label: 'Delivery history',
 					value: ownText(
-						'no message was ever sent to it. One that has a history cannot be removed, only turned off, so a message sent before you decide stops this',
+						'no message was ever queued for it. One that has a history cannot be removed, only turned off, so a message queued before you decide stops this',
 					),
 				},
 				...before.alerts.map((state) => ({ label: 'Other webhooks of this alert', value: ownText(otherWebhooks(state, input.channelId)) })),
@@ -569,23 +614,30 @@ export const setHealthCheckKind = requestKind<CheckInput, CheckBefore>({
 			const id = input.checkId ?? execution.operationId
 			const next = nextCheck(input, before.current)
 			await apply(c, before.sourceId, { kind: 'check', id, expected: before.current, next }, execution)
-			return { checkId: id, path: next.path, enabled: next.enabled }
+			return named({ ...input, checkId: id })
 		}),
 	follow: (c, input, execution, before) => {
 		const id = input.checkId ?? execution.operationId
 		const next = nextCheck(input, before.current)
-		return followed(c, input, { checkId: id, path: next.path, enabled: next.enabled }, (settings) => sameCheck(next, checkOf(settings, id)))
+		return followed(c, input, named({ ...input, checkId: id }), (settings) => sameCheck(next, checkOf(settings, id)))
 	},
 	describe: (input, before) => describeCheck(input, before),
 })
 
 const secondsText = (ms: number) => `${ms / 1000} s`
 
-const notWatched = (path: string, others: readonly string[]) =>
-	ownText(
+const calledAddress = (path: string) => resolveHealthCheckUrl('https://health.invalid', path).href
+
+/** What is no longer called once a check is off, moved or gone; `others` are the paths of every check that is on then. */
+function notWatched(path: string, others: readonly string[]): ApprovalRequestText {
+	if (others.some((other) => calledAddress(other) === calledAddress(path))) {
+		return ownText(`After the approval this health check no longer calls ${path}; another one that is on still does, with its own settings`)
+	}
+	return ownText(
 		`After the approval nothing calls ${path}, and nobody is told when it stops answering. `
 			+ (others.length === 0 ? 'The environment has no other health check that is on' : `Still called: ${others.join(', ')}`),
 	)
+}
 
 const checkText = (check: OperationsHealthCheckSettings) =>
 	`${check.enabled ? 'on' : 'off'}: GET ${check.path} every ${secondsText(check.intervalMs)}, expecting ${check.expectedStatus} within `

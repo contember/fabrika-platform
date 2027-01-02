@@ -299,8 +299,12 @@ stays as it is, and the page shows the whole setting it leaves.
 - A webhook's address is a secret of the request. The page shows its host, its length and its fingerprint, says what a message
   holds, and that nobody checked whose host it is. One webhook serves one alert.
 - Where a change or a removal leaves nobody told of an alert, or a path uncalled, the page says so first.
-- A webhook anything was sent to cannot be removed, since the delivery history names it. The request is refused and says to
+- A webhook a message was queued for cannot be removed, since the delivery history names it. The request is refused and says to
   turn it off.
+- A webhook whose address or alert changes drops what still waits for it. One turned off keeps it, and sends it when turned on
+  again. An alert turned off still sends what waits. The page says which.
+- The requester reads back the id and what it named, never another setting. A refusal that the setting "is so already"
+  confirms a value it guessed.
 - Operations makes the change only while the setting is as the page showed it. Otherwise nothing changes and the agent
   asks again.
 - An Operations that does not answer, or is older than these requests, refuses them when they are asked.

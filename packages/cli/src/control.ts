@@ -348,7 +348,7 @@ with \`access.approve\` and a global \`mail.manage\` approves, and about a messa
 \`regression\`, \`spike\` (with \`--threshold\`, the events a minute that count as one), \`failed_check\`, \`recovery\` (of a health
 check) or \`unhealthy_telemetry\`. \`access request-webhook\` asks where one of these is sent: without
 \`--webhook\` a new webhook, which needs \`--alert\` and \`--address-stdin\`; with it a change of the one of that id, or its removal, which
-Operations refuses once something was sent there (turn it off instead). \`--address-stdin\` reads the address from stdin and it has no
+Operations refuses once a message was queued for it (turn it off instead). \`--address-stdin\` reads the address from stdin and it has no
 flag, since it often holds a token: the person sees its host, length and fingerprint, and the command prints the same fingerprint.
 \`access request-health-check\` asks for an HTTP check of a path of the environment: without \`--check\` a new one, which needs
 \`--path\` (every 60 s, 5 s to answer, status 200, unless told otherwise); with it a change or removal of the one of that id. What a change does
