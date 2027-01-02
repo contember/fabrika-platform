@@ -312,6 +312,8 @@ export interface GrantRequestDto {
 	principalLabel: string | null
 	/** The grant an `update` edits or a `revoke` removes; null for `create`. */
 	grantId: string | null
+	/** The role the grant of an `update` held when it was asked for. Absent for any other request, an inline grant, and an IAM released before it. */
+	fromRoleKey?: string
 	roleKey: string | null
 	permissions: string[] | null
 	scopeType: string | null
@@ -1098,7 +1100,13 @@ export interface SetTerminalProfileRequest extends TerminalIdInput {
 export interface AdministeredAppDto {
 	app: string
 	displayName: string | null
-	roles: { key: string; name: string; permissions: string[] }[]
+	roles: { key: string; name: string; description?: string; permissions: string[] }[]
+	/**
+	 * The roles a person of the application may hold that the caller cannot give or take here: the application's other
+	 * global roles, its membership roles (`scope`, the dimension one is held in) and the built-in `admin`. Names for what
+	 * `appPeople.list` answers by key. Absent from an IAM released before it.
+	 */
+	otherRoles?: { key: string; name: string; description?: string; scope: string | null }[]
 }
 
 export interface AppPeopleInput {
@@ -1155,6 +1163,28 @@ export interface RevokeAppRoleResponse {
 	/** False when the person held no such grant, or the revocation waits for approval (`pending`). */
 	revoked: boolean
 	/** The grant request, when the application's grants wait for approval (ADR-0083). */
+	pending?: GrantRequestDto
+}
+
+/**
+ * Turn the global grant of `from` a person holds into one of `to`, in one transaction with one record: the person holds
+ * one of the two at every moment, and every other role stays. The caller must be able to revoke `from` and to grant
+ * `to`. A grant that ends keeps its end, or takes the one a new grant would get when that is earlier.
+ */
+export interface ChangeAppRoleRequest {
+	app: string
+	principalId: string
+	from: string
+	to: string
+}
+
+export interface ChangeAppRoleResponse {
+	principalId: string
+	from: string
+	to: string
+	/** False when the person held `to` and not `from` already, or the change waits for approval (`pending`). */
+	changed: boolean
+	/** The one grant request of the whole change, when the application's grants wait for approval (ADR-0083). */
 	pending?: GrantRequestDto
 }
 
@@ -1377,6 +1407,7 @@ export interface IamAdminRpcContract {
 		holders: RpcProcedure<AppInput, RoleHoldersDto>
 		grant: RpcProcedure<GrantAppRoleRequest, GrantAppRoleResponse>
 		revoke: RpcProcedure<RevokeAppRoleRequest, RevokeAppRoleResponse>
+		change: RpcProcedure<ChangeAppRoleRequest, ChangeAppRoleResponse>
 	}
 	/**
 	 * The installation's client logo (ADR-0066), an installation administrator's (`iam.admin`) to read and to change. A

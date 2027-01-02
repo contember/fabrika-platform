@@ -804,7 +804,9 @@ still refuses any `Authorization` header, as authorization.
   an installation administrator: only roles the application declares with no `member`, never a built-in or a custom
   policy, only a role whose every action that user holds globally there (one held through a relation only excepted, as
   above), and only to a person IAM already has (by
-  address; inviting a person stays an IAM administrator's). Each change writes its `audit_events` row under the
+  address; inviting a person stays an IAM administrator's). Changing one role for another asks for both, the revoke of
+  the old and the grant of the new, and replaces the grant in one write with one record, its end never later than it
+  was. Each change writes its `audit_events` row under the
   application, in the change's own transaction, and writes only under the authority its check read: the user still
   enabled, the user's grant revision and the application's schema revision unchanged, so a reconcile or the removal of
   any grant of the user between the check and the write makes it write nothing. Only a signed-in session administers

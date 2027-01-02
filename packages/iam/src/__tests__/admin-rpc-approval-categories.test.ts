@@ -78,6 +78,7 @@ const IAM: Readonly<Record<string, Judged>> = {
 	'terminals.revoke': { exempt: NARROWS },
 	'appPeople.grant': { category: 'grants' },
 	'appPeople.revoke': { category: 'grants' },
+	'appPeople.change': { category: 'grants' },
 	'brand.set': { exempt: INSTALLATION },
 	'brand.clear': { exempt: INSTALLATION },
 	'passwordPolicy.set': { exempt: INSTALLATION },

@@ -1,7 +1,33 @@
 import { AGENT_WRITE_GATES, type AgentWriteGate, CREDENTIALS_MODES, type CredentialsMode } from '@fabrika/iam-contract'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { z } from 'zod'
 import { type AuditEventInput, AuditWriter } from './audit'
+import type { GrantRow } from './grants'
 import { ordinaryActionsGuard, relationOnlyRefusal, schemaLock } from './ordinary-actions'
+
+/**
+ * What a grant gives, as text two reads of it compare by: its role or its actions, its scope values and their ends. A
+ * request keeps it, so an approval changes only the grant the request was made against.
+ */
+export function grantState(rows: readonly GrantRow[]): string {
+	const [first] = rows
+	return JSON.stringify({
+		roleKey: first?.role_key ?? null,
+		permissions: first?.permissions ?? null,
+		scopeType: first?.scope_type ?? null,
+		// Each value with its own end: the rows of a set may end apart. Sorted here, because a database orders text its own way.
+		places: rows
+			.map((row) => ({ value: row.scope_value, expiresAt: row.expires_at === null ? null : Number(row.expires_at) }))
+			.sort((a, b) => (a.value ?? '') < (b.value ?? '') ? -1 : 1),
+	})
+}
+
+const storedStateSchema = z.object({ roleKey: z.string().nullable() })
+
+/** The role the grant of a request held when the change was asked for; null for an inline grant and where none is stored. */
+export function requestedFromRole(request: Pick<GrantRequestRow, 'grant_state'>): string | null {
+	return request.grant_state === null ? null : storedStateSchema.parse(JSON.parse(request.grant_state)).roleKey
+}
 
 /**
  * One requested grant change at an application whose console grants wait for approval (ADR-0083). Nothing that resolves
@@ -23,6 +49,8 @@ export interface GrantRequestRow {
 	/** Every requested value (JSON array) when there are several (ADR-0085); read through `requestScopeValues`. */
 	scope_values: string | null
 	grant_expires_at: number | null
+	/** What the grant held when the change was asked for (`grantState`); null for `create` and a request made before migration 0069. */
+	grant_state: string | null
 	requested_by: string
 	requested_at: number
 	expires_at: number
@@ -44,6 +72,8 @@ export interface CreateGrantRequestInput {
 	kind: GrantRequestRow['kind']
 	principalId: string
 	grantId: string | null
+	/** The rows of that grant as the requester's checks read them, which an approval must still find; null for `create`. */
+	against: readonly GrantRow[] | null
 	roleKey: string | null
 	permissions: string[] | null
 	scopeType: string | null
@@ -164,8 +194,8 @@ export class GrantRequestRepository {
 		const [created] = await this.writer.run<GrantRequestRow>(
 			[{
 				sql: `INSERT INTO grant_requests (id, app, kind, principal_id, grant_id, role_key, permissions, scope_type, scope_value,
-					scope_values, grant_expires_at, requested_by, requested_at, expires_at)
-				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql} RETURNING *`,
+					scope_values, grant_expires_at, grant_state, requested_by, requested_at, expires_at)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql} RETURNING *`,
 				binds: [
 					id,
 					input.app,
@@ -178,6 +208,7 @@ export class GrantRequestRepository {
 					input.scopeValues?.[0] ?? null,
 					input.scopeValues !== null && input.scopeValues.length > 1 ? JSON.stringify(input.scopeValues) : null,
 					input.grantExpiresAt,
+					input.against === null ? null : grantState(input.against),
 					input.requestedBy,
 					input.requestedAt,
 					input.expiresAt,

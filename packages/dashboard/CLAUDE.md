@@ -219,6 +219,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - **People (`/people`) is outside the Access rail on purpose.** It serves an application's own administrator, who holds
   the application's `members.manage` and is no IAM administrator, so the Access layout's gate would refuse
   them. It only asks IAM's `appPeople.*`; IAM decides which applications and roles it lists and audits each change.
+  One role for another is the one call `appPeople.change`, never a grant and a revoke from the page. A role is shown by
+  the name IAM holds (`roleName` in `lib/people.ts`), one the caller cannot give from `otherRoles`.
 - **A user administrator (ADR-0058) works in Access's Users.** The Access layout waits for `me` and provides its
   `IamAdministrationScope` (`src/access/lib/administration.tsx`); `grantTargets` gives a grant form the applications in
   the caller's scope, never an `installation: true` app and never the cross-app option, and the user page hides

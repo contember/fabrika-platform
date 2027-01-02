@@ -350,7 +350,12 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	})
 	for (const [name, role] of Object.entries(candidate.roles)) {
 		if (!Object.hasOwn(baseline.roles, name)) {
-			changes.add(subjectOf('role', name), ...externalChange(name, undefined, role.external), ...viaChanges(name, undefined, role.via))
+			changes.add(
+				subjectOf('role', name),
+				...externalChange(name, undefined, role.external),
+				...viaChanges(name, undefined, role.via),
+				...roleWordChanges(name, {}, role),
+			)
 		}
 	}
 	changes.add(application, ...relationChanges(baseline.relations, candidate.relations))
@@ -2440,7 +2445,11 @@ function endpointMap(rows: readonly EndpointRow[]): Map<string, EndpointRow> {
 
 function roleChanges(name: string, from: RoleArtifact, to: RoleArtifact): RuledLine[] {
 	const role = `Role \`${name}\``
-	const external = [...externalChange(name, from.external, to.external), ...viaChanges(name, from.via, to.via)]
+	const external = [
+		...externalChange(name, from.external, to.external),
+		...viaChanges(name, from.via, to.via),
+		...roleWordChanges(name, from, to),
+	]
 	const grants = ruled('role.grants', setChanges(role, from.grants, to.grants, 'gains', 'loses'))
 	if (from.member === null || to.member === null || from.member.scope !== to.member.scope) {
 		return [...grants, ...ruled('role.membership', valueChange(`${role} membership`, from.member, to.member)), ...external]
@@ -2452,6 +2461,23 @@ function roleChanges(name: string, from: RoleArtifact, to: RoleArtifact): RuledL
 			setChanges(role, from.member.assignableBy, to.member.assignableBy, 'can be assigned by', 'can no longer be assigned by'),
 		),
 		...external,
+	]
+}
+
+/** The words people read in place of a role's key, and under it: they give nothing, but whoever gives the role goes by them. */
+function roleWordChanges(
+	name: string,
+	from: Pick<RoleArtifact, 'label' | 'description'>,
+	to: Pick<RoleArtifact, 'label' | 'description'>,
+): RuledLine[] {
+	const role = `Role \`${name}\``
+	return [
+		...(from.label === to.label ? [] : ruled('role.label', [
+			neutral(to.label === undefined ? `${role} is shown to people by its key again` : `${role} is shown to people as ${quoted(to.label)}`),
+		])),
+		...(from.description === to.description ? [] : ruled('role.description', [
+			neutral(to.description === undefined ? `${role} is no longer described to people` : `${role} is described to people as ${quoted(to.description)}`),
+		])),
 	]
 }
 

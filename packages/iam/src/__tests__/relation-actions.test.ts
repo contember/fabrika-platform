@@ -1245,6 +1245,7 @@ describe.skipIf(!hasPostgres)('writing one while it is being declared, on Postgr
 							...input,
 							kind: 'create',
 							grantId: null,
+							against: null,
 							roleKey: null,
 							scopeType: null,
 							scopeValues: null,
@@ -1340,7 +1341,8 @@ describe('every path that writes a right', () => {
 				'repositories/credentials.ts': ['credential_grants', 'credential_grants'],
 				'repositories/device.ts': ['device_authorizations', 'grants'],
 				'repositories/grant-requests.ts': ['grant_requests'],
-				'repositories/grants.ts': ['grants'],
+				// The second is `changeDelegatedRole`, which turns one role grant into another and names no action.
+				'repositories/grants.ts': ['grants', 'grants'],
 				// A membership names a role, never actions.
 				'repositories/membership.ts': ['grants', 'grants', 'grants', 'grants', 'membership_invitations'],
 			})
@@ -1350,13 +1352,13 @@ describe('every path that writes a right', () => {
 		expect(
 			found((source) =>
 				[...source.matchAll(
-					/\.(grantSetStatements|createGrant|createGrantSet|replaceGrantSet|createRoleGrantUnlessHeld|createDelegatedRoleGrant|applyRequest|upsertRole|createCredential|credentialStatements|createLinkCredential|grantRequests\.create|device\.start)\(/g,
+					/\.(grantSetStatements|createGrant|createGrantSet|replaceGrantSet|createRoleGrantUnlessHeld|createDelegatedRoleGrant|changeDelegatedRole|applyRequest|upsertRole|createCredential|credentialStatements|createLinkCredential|grantRequests\.create|device\.start)\(/g,
 				)].map((match) => match[1] ?? '')
 			),
 		).toEqual({
 			// A rotated key resolves its principal's live grants; a provisioned one is checked by `planProvision`.
 			'admin/api-keys.ts': ['credentialStatements', 'credentialStatements', 'grantSetStatements'],
-			'admin/app-people.ts': ['createDelegatedRoleGrant'],
+			'admin/app-people.ts': ['changeDelegatedRole', 'createDelegatedRoleGrant'],
 			'admin/grant-requests.ts': ['applyRequest', 'grantRequests.create'],
 			'admin/grants.ts': ['createGrant', 'createGrantSet', 'createRoleGrantUnlessHeld', 'replaceGrantSet'],
 			'admin/policies.ts': ['upsertRole', 'upsertRole'],

@@ -273,8 +273,8 @@ gate as `refuse`. A write without a gate, an older Control's, clears it, so IAM 
 longer states; an IAM older than a gate refuses the field, and Control writes the others without it. A platform audience is refused: no grant at the console or IAM
 waits. `grants` waits when its mode is `person`.
 
-While an application's grants wait, `grants.create`, `grants.update`, `grants.delete`, `appPeople.grant` and
-`appPeople.revoke` at that application run every check they run today, then write a **grant request**
+While an application's grants wait, `grants.create`, `grants.update`, `grants.delete`, `appPeople.grant`,
+`appPeople.revoke` and `appPeople.change` (one role for another, one request of the whole change) at that application run every check they run today, then write a **grant request**
 (`grant_requests`) instead of the change, with its record `iam.grant.request`, and answer `pending` with the request.
 A cross-app grant reaches no application and never waits. Grants that are an application's own behaviour (membership
 assignments and invitations, a scope's creator role, share links, device and workload keys) do not wait: they are not
@@ -287,6 +287,10 @@ console grants.
   original use case's checks again with the approver as the administrator, and refuses (409) what the approver could
   not do now, the role and the application included. The requester may withdraw (reject) their own request, also an
   application's administrator who asked through `appPeople.grant` and administers nothing in IAM.
+- **Only what was asked about.** A request to edit or revoke a grant keeps what the grant held then: its role or
+  actions, its scope values and their ends (`grant_requests.grant_state`). An edit keeps a grant's id, so an approval
+  that finds anything else there is refused (409) and the request is rejected and asked for again. So is a request made
+  before IAM kept it (migration 0069), which otherwise lapses within its 7 days.
 - **Atomic.** The approval claims the request (`pending` → `approved`, under a fresh decision id) and writes the grant
   change guarded on that claim in one transaction, so two approvers make one change. A change that writes nothing
   despite the checks (a concurrent change took its place) closes the request `failed` in the same transaction. A

@@ -1,20 +1,26 @@
 import type { RoleDto } from '@fabrika/iam-contract'
 
+/** A role as the picker shows it; one with no `origin` is the application's own. */
+type PickableRole = Pick<RoleDto, 'key' | 'name' | 'description' | 'permissions'> & { origin?: RoleDto['origin'] }
+
 interface RolePickerProps {
-	roles: RoleDto[]
+	roles: PickableRole[]
 	value: string
 	onChange: (roleKey: string) => void
 	idPrefix: string
+	legend?: string
 	emptyMessage?: string
 }
 
-export function RolePicker({ roles, value, onChange, idPrefix, emptyMessage = 'No roles are available for this application.' }: RolePickerProps) {
+export function RolePicker(
+	{ roles, value, onChange, idPrefix, legend = 'Role', emptyMessage = 'No roles are available for this application.' }: RolePickerProps,
+) {
 	const order: Record<RoleDto['origin'], number> = { app: 0, custom: 1, builtin: 2 }
-	const sorted = [...roles].sort((a, b) => order[a.origin] - order[b.origin])
+	const sorted = [...roles].sort((a, b) => order[a.origin ?? 'app'] - order[b.origin ?? 'app'])
 
 	return (
 		<fieldset className="role-picker">
-			<legend>Role</legend>
+			<legend>{legend}</legend>
 			{sorted.map((role) => (
 				<label key={role.key}>
 					<input

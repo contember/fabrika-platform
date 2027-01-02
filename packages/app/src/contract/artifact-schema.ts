@@ -46,6 +46,8 @@ import {
 	relayIssuerUrlProblem,
 	type RelayMountArtifact,
 	relaySite,
+	roleDescriptionProblem,
+	roleLabelProblem,
 	type RowsTestArtifact,
 	type SchemaShape,
 	serviceProblem,
@@ -607,6 +609,10 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		roles: z.record(
 			roleKey,
 			z.strictObject({
+				label: z.string().refine((value) => roleLabelProblem(value) === null, { message: 'is not a role label (roleLabelProblem)' }).optional(),
+				description: z.string().refine((value) => roleDescriptionProblem(value) === null, {
+					message: 'is not a role description (roleDescriptionProblem)',
+				}).optional(),
 				grants: actions,
 				member: z.strictObject({ scope: name, assignableBy: z.array(roleKey) }).nullable(),
 				external: z.literal(true).optional(),

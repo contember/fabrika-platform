@@ -25,6 +25,7 @@ import {
 	RefusedWriteError,
 	type RequestClient,
 } from '../db'
+import { grantState, requestedFromRole } from '../repositories/grant-requests'
 import { requestScopeValues } from '../repositories/grants'
 import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
@@ -125,6 +126,7 @@ export async function decideGrantRequestUseCase(c: AdminContext, person: boolean
 				metadata: {
 					principalId: request.principal_id,
 					app: request.app,
+					...(request.kind === 'update' && current !== null ? { fromRoleKey: current.rows[0].role_key } : {}),
 					roleKey: request.role_key,
 					permissions: request.permissions === null ? null : parseStoredPermissions(request.permissions),
 					scopeType: request.scope_type,
@@ -203,6 +205,12 @@ async function approvable(c: AdminContext, request: GrantRequestRow): Promise<Gr
 	const [held] = current?.rows ?? []
 	if (request.kind !== 'create' && (held === undefined || held.app !== request.app || held.principal_id !== principal.id)) {
 		return fail(409, 'the grant is gone; reject the request')
+	}
+	// An edit keeps the grant's id, so the id alone would let an approval change or remove access nobody asked about. The
+	// write is guarded by the grant revision of this same read.
+	if (current !== null) {
+		if (request.grant_state === null) return fail(409, 'the request does not say what access it was made against; reject it and ask again')
+		if (request.grant_state !== grantState(current.rows)) return fail(409, 'the access changed since the request; reject the request')
 	}
 	if (request.kind === 'revoke') return current
 	if (!(await appField(c, { app: request.app })).ok) return fail(409, 'the application is no longer registered; reject the request')
@@ -291,6 +299,8 @@ async function toGrantRequestDto(services: Services, row: GrantRequestRow, now: 
 }
 
 function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantRequestDto {
+	const status = row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status
+	const fromRoleKey = row.kind === 'update' ? requestedFromRole(row) : null
 	return {
 		id: row.id,
 		app: row.app,
@@ -298,6 +308,7 @@ function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantReques
 		principalId: row.principal_id,
 		principalLabel: row.principal_label,
 		grantId: row.grant_id,
+		...(fromRoleKey === null ? {} : { fromRoleKey }),
 		roleKey: row.role_key,
 		permissions: row.permissions === null ? null : parseStoredPermissions(row.permissions),
 		scopeType: row.scope_type,
@@ -308,7 +319,7 @@ function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantReques
 		requestedByLabel: row.requested_by_label,
 		requestedAt: row.requested_at,
 		expiresAt: row.expires_at,
-		status: row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status,
+		status,
 		decidedBy: row.decided_by,
 		decidedAt: row.decided_at,
 	}

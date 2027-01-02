@@ -105,6 +105,11 @@ export class DelegatedBetweenCheckAndWrite extends GrantRepository {
 		return super.deleteDelegatedGrant(grant, authority, audit)
 	}
 
+	override async changeDelegatedRole(...input: Parameters<GrantRepository['changeDelegatedRole']>): Promise<GrantRow | null> {
+		await this.runBetween()
+		return super.changeDelegatedRole(...input)
+	}
+
 	private async runBetween(): Promise<void> {
 		const between = this.between
 		this.between = null

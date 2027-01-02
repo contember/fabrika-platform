@@ -182,6 +182,7 @@ const INPUTS: Record<string, unknown> = {
 	'appPeople.holders': { app: 'nowhere@prod' },
 	'appPeople.grant': { app: 'nowhere@prod', role: 'staff', email: 'nobody@example.com' },
 	'appPeople.revoke': { app: 'nowhere@prod', role: 'staff', principalId: 'nobody' },
+	'appPeople.change': { app: 'nowhere@prod', principalId: 'nobody', from: 'staff', to: 'reader' },
 	'brand.get': null,
 	'brand.set': { brand: TEST_BRAND },
 	'brand.clear': null,

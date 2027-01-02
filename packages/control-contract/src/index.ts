@@ -552,6 +552,11 @@ export interface AccessMapDto {
 	 * or files. Absent otherwise, and from a Control released before it.
 	 */
 	ownsDatabase?: true
+	/**
+	 * The label and description of each role that declares one, by role key. Beside `roles`, not in them: a pending
+	 * approval request holds its roles to what they give, and words give nothing. Absent when no role declares any.
+	 */
+	roleWords?: Record<string, { label?: string; description?: string }>
 }
 
 /** A role that the holder of another gives others, or that whoever they give one gives in turn. */

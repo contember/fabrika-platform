@@ -337,6 +337,114 @@ function grantRequestSuite(backend: () => Backend): void {
 		expect((await w.f.repositories.grants.listGrants(w.grantee.id)).map((grant) => grant.id)).toEqual([expired.id])
 	})
 
+	test('a change of one role for another waits as one request and lands whole, past an expired grant of the new role', async () => {
+		const w = await world()
+		const administrator = await w.f.person(`app-admin-${seq}`)
+		const { grants } = w.f.repositories
+		await grants.createRoleGrantUnlessHeld({ principalId: administrator.id, app: APP, roleKey: 'administrator' })
+		await grants.createRoleGrantUnlessHeld({ principalId: w.grantee.id, app: APP, roleKey: 'staff' })
+		await grants.createRoleGrantUnlessHeld({ principalId: w.grantee.id, app: APP, roleKey: 'reader', expiresAt: 1 })
+		await w.gate(true)
+		const changed = await w.call(administrator, 'appPeople.change', { app: APP, principalId: w.grantee.id, from: 'staff', to: 'reader' })
+		expect([changed.status, prop(result(changed.body), 'changed')]).toEqual([200, false])
+		const id = pendingId(changed.body)
+		const listed = prop(result((await w.call(w.ada, 'grantRequests.list', {})).body), 'items')
+		expect(listed).toMatchObject([{ id, kind: 'update', fromRoleKey: 'staff', roleKey: 'reader', principalId: w.grantee.id }])
+		// Nothing changed yet, neither half of it.
+		expect(await w.permissions(w.grantee.id)).toContain('notes.write')
+		expect(await w.permissions(w.grantee.id)).not.toContain('people.list')
+
+		expect((await w.call(w.ada, 'grantRequests.decide', { id, decision: 'approve' })).status).toBe(200)
+		expect(await w.permissions(w.grantee.id)).toEqual(['people.list'])
+		expect((await grants.listGrants(w.grantee.id)).map((grant) => grant.role_key)).toEqual(['reader'])
+		expect(await actions(w, id)).toEqual(['iam.grant.request', 'iam.grant.update'])
+	})
+
+	describe('an approval changes only the access the request was made against', () => {
+		/** A person holding `staff`, an application administrator, and a request of `method` waiting. */
+		async function waiting(method: 'appPeople.change' | 'appPeople.revoke' | 'grants.update') {
+			const w = await world()
+			const administrator = await w.f.person(`app-admin-${seq}`)
+			const { grants } = w.f.repositories
+			await grants.createRoleGrantUnlessHeld({ principalId: administrator.id, app: APP, roleKey: 'administrator' })
+			await grants.createRoleGrantUnlessHeld({ principalId: w.grantee.id, app: APP, roleKey: 'staff' })
+			const [grant] = await grants.listGrants(w.grantee.id)
+			if (grant === undefined) throw new Error('the grant is missing')
+			await w.gate(true)
+			const asked = method === 'grants.update'
+				? await w.call(w.ada, method, { id: grant.id, roleKey: 'reader' })
+				: method === 'appPeople.change'
+				? await w.call(administrator, method, { app: APP, principalId: w.grantee.id, from: 'staff', to: 'reader' })
+				: await w.call(administrator, method, { app: APP, principalId: w.grantee.id, role: 'staff' })
+			const id = pendingId(asked.body)
+			return { w, grants, grant, id, approve: () => w.call(w.bob, 'grantRequests.decide', { id, decision: 'approve' }) }
+		}
+
+		const later = Math.floor(Date.now() / 1000) + 3600
+		const edits: [what: string, edit: { roleKey: string; scopeType: string | null; scopeValues: string[] | null; expiresAt: number | null }][] = [
+			['role', { roleKey: 'administrator', scopeType: null, scopeValues: null, expiresAt: null }],
+			['end', { roleKey: 'staff', scopeType: null, scopeValues: null, expiresAt: later }],
+			['scope', { roleKey: 'staff', scopeType: 'organization', scopeValues: ['acme'], expiresAt: null }],
+		]
+		for (const method of ['appPeople.change', 'appPeople.revoke', 'grants.update'] as const) {
+			test.each(edits)(`${method}: another %s since the request is refused, and the access stays as edited`, async (_what, edit) => {
+				const { w, grants, grant, id, approve } = await waiting(method)
+				const read = await grants.getGrantSet(grant.id)
+				if (read === null) throw new Error('the grant is missing')
+				const edited = await grants.replaceGrantSet(read, { principalId: w.grantee.id, app: APP, ...edit }, {
+					requestId: 'edit',
+					principalId: w.bob.id,
+					principalLabel: w.bob.id,
+					app: APP,
+					action: 'iam.grant.update',
+					resourceType: 'grant',
+					resourceId: grant.id,
+					metadata: {},
+				})
+				expect(edited).toHaveLength(1)
+				const refused = await approve()
+				expect(refused.status).toBe(409)
+				expect(JSON.stringify(refused.body)).toContain('the access changed since the request')
+				expect(await grants.listGrants(w.grantee.id)).toEqual(edited ?? [])
+				expect((await w.f.repositories.grantRequests.get(id))?.status).toBe('pending')
+				// The list still says what was asked for, not what the grant holds now.
+				if (method !== 'appPeople.revoke') {
+					expect(prop(result((await w.call(w.bob, 'grantRequests.list', {})).body), 'items')).toMatchObject([{ id, fromRoleKey: 'staff' }])
+				}
+				expect((await w.call(w.bob, 'grantRequests.decide', { id, decision: 'reject' })).status).toBe(200)
+			})
+		}
+
+		test('a request made before IAM recorded that is refused, and can be rejected', async () => {
+			const { w, grants, grant, id, approve } = await waiting('appPeople.change')
+			await w.db.prepare('UPDATE grant_requests SET grant_state = NULL WHERE id = ?').bind(id).run()
+			expect((await approve()).status).toBe(409)
+			expect((await grants.listGrants(w.grantee.id)).map((held) => [held.id, held.role_key])).toEqual([[grant.id, 'staff']])
+			expect((await w.call(w.bob, 'grantRequests.decide', { id, decision: 'reject' })).status).toBe(200)
+		})
+
+		test('an edit between the approval check and its write removes nothing', async () => {
+			const { w, grants, grant, id } = await waiting('appPeople.revoke')
+			const request = await w.f.repositories.grantRequests.get(id)
+			const read = await grants.getGrantSet(grant.id)
+			if (request === null || read === null) throw new Error('the request or its grant is missing')
+			const stale = { ...read, grantRevision: read.grantRevision - 1 }
+			const at = Math.floor(Date.now() / 1000)
+			const applied = await grants.applyRequest(request, stale, { id: crypto.randomUUID(), by: w.bob.id, at }, (grantId) => ({
+				requestId: 'race',
+				principalId: w.bob.id,
+				principalLabel: w.bob.id,
+				app: APP,
+				action: 'iam.grant.revoke',
+				resourceType: 'grant',
+				resourceId: grantId,
+				metadata: { grantRequestId: id },
+			}))
+			expect(applied).toEqual({ claimed: true, changed: null })
+			expect(await grants.listGrants(w.grantee.id)).toHaveLength(1)
+		})
+	})
+
 	test("an application administrator lists and withdraws its own appPeople request, and decides no one else's", async () => {
 		const w = await world()
 		const administrator = await w.f.person(`app-admin-${seq}`)

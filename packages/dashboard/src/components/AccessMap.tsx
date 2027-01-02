@@ -22,7 +22,7 @@ export function AccessMapView({ map, holders = null }: { map: AccessMapDto; hold
 			{map.ownsDatabase === true && <p className="notice" role="status">This application owns its database; its data reach is not read.</p>}
 			{(map.roles.length > 0 || map.memberEndpoints.length > 0) && (
 				<div className="role-list">
-					{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
+					{map.roles.map((role) => <RoleAccess key={role.role} role={role} words={map.roleWords?.[role.role]} actions={actions} holders={holders} />)}
 					{map.memberEndpoints.length > 0 && (
 						<details className="surface">
 							<summary>
@@ -64,7 +64,12 @@ interface HeldAction {
 }
 
 function RoleAccess(
-	{ role, actions, holders }: { role: AccessMapRoleDto; actions: ReadonlyMap<string, AccessMapActionDto>; holders: RoleHolders | null },
+	{ role, words, actions, holders }: {
+		role: AccessMapRoleDto
+		words: { label?: string; description?: string } | undefined
+		actions: ReadonlyMap<string, AccessMapActionDto>
+		holders: RoleHolders | null
+	},
 ) {
 	const held: HeldAction[] = [
 		...role.actions.map((action) => ({ action, through: null, conferredBy: [] })),
@@ -74,9 +79,11 @@ function RoleAccess(
 		<details className="surface">
 			<summary>
 				<Chip>{role.role}</Chip>
+				{words?.label !== undefined && <strong>{words.label}</strong>}
 				<span>{roleSummary(role)}</span>
 				{holders !== null && <span className="muted">{holdersLabel(holders, role.role)}</span>}
 			</summary>
+			{words?.description !== undefined && <p className="hint">{words.description}</p>}
 			<Table
 				colSpan={3}
 				head={

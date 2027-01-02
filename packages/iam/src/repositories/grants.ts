@@ -459,20 +459,75 @@ export class GrantRepository {
 	 * the guard reads, so the guard expects it one higher.
 	 */
 	async deleteDelegatedGrant(grant: Pick<GrantRow, 'id' | 'principal_id'>, authority: DelegatedAuthority, audit: AuditEventInput): Promise<boolean> {
-		const own = grant.principal_id === authority.administratorId
-		const guard = this.delegatedGuard(authority, own ? 1 : 0)
+		const guard = this.delegatedGuard(authority, grant.principal_id === authority.administratorId ? 1 : 0)
 		const removal = this.writer.changed(
 			[{ sql: `DELETE FROM grants WHERE id = ? AND ${guard.sql} RETURNING id`, binds: [grant.id, ...guard.binds] }],
 			audit,
 		)
-		const removed = grantRemovalStatement(this.db, { principalId: grant.principal_id })
-		const principals = own
+		const locks = this.delegatedRemovalLocks(grant.principal_id, authority)
+		return removal.rows(await this.db.batch([...locks, ...removal.statements]), locks.length).length > 0
+	}
+
+	/**
+	 * Turn the global role grant `held` into one of `change.roleKey` under a delegated `authority`, with ONE record: one
+	 * UPDATE of the row, so the person holds the old role or the new one at every moment, never neither and never both. It
+	 * keeps the grant's id, author and creation, as an edit does (`replaceGrantSet`), and moves the principal's revision,
+	 * because it takes a role away. An expired grant of the new role gives way. Null when the grant is no longer as read,
+	 * the new role is held unexpired, or the authority changed since its check (`delegatedAuthorityHolds`). Throws
+	 * `ExternalGrantError` for a role the principal may not hold.
+	 */
+	async changeDelegatedRole(
+		held: Pick<GrantRow, 'id' | 'principal_id' | 'role_key'>,
+		change: { readonly roleKey: string; readonly expiresAt: number | null },
+		authority: DelegatedAuthority,
+		audit: AuditEventInput,
+	): Promise<GrantRow | null> {
+		await this.refuseWorkload(held.principal_id)
+		const grant = { principalId: held.principal_id, app: authority.app, roleKey: change.roleKey }
+		const guard = this.delegatedGuard(authority, held.principal_id === authority.administratorId ? 1 : 0)
+		const now = unixNow()
+		const asRead = {
+			sql: `id = ? AND principal_id = ? AND app = ? AND role_key = ? AND scope_value IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+			binds: [held.id, held.principal_id, authority.app, held.role_key, now],
+		}
+		// The unique index counts an expired grant of the new role too; it goes only when the change can land.
+		const lapsed = this.db
+			.prepare(`DELETE FROM grants WHERE principal_id = ? AND app = ? AND role_key = ? AND scope_value IS NULL
+				AND expires_at IS NOT NULL AND expires_at <= ?
+				AND ${guard.sql} AND EXISTS (SELECT 1 FROM grants WHERE ${asRead.sql})`)
+			.bind(held.principal_id, authority.app, change.roleKey, now, ...guard.binds, ...asRead.binds)
+		const update = this.writer.changed([{
+			sql: `UPDATE grants SET role_key = ?, expires_at = ? WHERE ${asRead.sql}
+				AND NOT EXISTS (SELECT 1 FROM grants other WHERE other.principal_id = ? AND other.app = ? AND other.role_key = ? AND other.scope_value IS NULL)
+				AND ${eligibleGrantSql(this.writer.dialect)} AND ${guard.sql} RETURNING *`,
+			binds: [
+				change.roleKey,
+				change.expiresAt,
+				...asRead.binds,
+				held.principal_id,
+				authority.app,
+				change.roleKey,
+				...eligibleGrantBinds(grant),
+				...guard.binds,
+			],
+		}], audit)
+		const leading = [...this.delegatedRemovalLocks(held.principal_id, authority), lapsed]
+		const [changed] = update.rows<GrantRow>(await this.db.batch([...leading, ...update.statements]), leading.length)
+		if (changed === undefined && !(await this.isEligibleGrant(grant))) {
+			throw new ExternalGrantError()
+		}
+		return changed ?? null
+	}
+
+	/** The principal rows a delegated removal takes first, the holder's by its revision's increment, then the app's revision. */
+	private delegatedRemovalLocks(principalId: string, authority: DelegatedAuthority): SqlStatement[] {
+		const removed = grantRemovalStatement(this.db, { principalId })
+		const principals = principalId === authority.administratorId
 			? [removed]
-			: byPrincipal(grant.principal_id, authority.administratorId) < 0
+			: byPrincipal(principalId, authority.administratorId) < 0
 			? [removed, ...this.administratorLock(authority)]
 			: [...this.administratorLock(authority), removed]
-		const locks = [...principals, ...this.revisionLock(authority)]
-		return removal.rows(await this.db.batch([...locks, ...removal.statements]), locks.length).length > 0
+		return [...principals, ...this.revisionLock(authority)]
 	}
 
 	/** Whether `authority` still holds: the administrator enabled and both revisions the ones its check read. */
@@ -542,7 +597,7 @@ export class GrantRepository {
 	 * Write the change an approved grant request asks for (ADR-0083), in one transaction with the approval's claim: the
 	 * request moves `pending` → `approved` under `decision.id`, and the change carries a guard on that claim, so of two
 	 * approvals one claims and writes, the other writes nothing. `current` is the grant an `update` edits or a `revoke`
-	 * removes, as the approver's checks read it; an edit applies only while the principal's grants are as read. A grant of
+	 * removes, as the approver's checks read it; both apply only while the principal's grants are as read. A grant of
 	 * several values is written, replaced or removed whole (ADR-0085). `claimed` false: decided or lapsed meanwhile.
 	 * `changed` null with `claimed`: the change wrote nothing (a role grant already held, a grant gone or edited since).
 	 * A value of a new set the principal already holds the role in fails the unique index, and a refused replacement throws
@@ -617,6 +672,15 @@ export class GrantRepository {
 					.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${unchanged.sql}`)
 					.bind(grantId, grantId, request.app, request.principal_id, ...unchanged.binds),
 			)
+			if (request.role_key !== null && scopeValues === null) {
+				// As `changeDelegatedRole`: an expired grant of the new role, which the unique index counts too, gives way.
+				leading.push(
+					this.db
+						.prepare(`DELETE FROM grants WHERE principal_id = ? AND app = ? AND role_key = ? AND scope_value IS NULL
+							AND expires_at IS NOT NULL AND expires_at <= ? AND ${unchanged.sql}`)
+						.bind(request.principal_id, request.app, request.role_key, decision.at, ...unchanged.binds),
+				)
+			}
 			changes = this.grantSetChanges(grantId, {
 				...input,
 				grantedBy: first.granted_by,
@@ -630,10 +694,13 @@ export class GrantRepository {
 					.bind(`grant-set:${grantId}`, ...unchanged.binds, grantId, grantId),
 			)
 		} else {
+			if (current === null) return { claimed: false, changed: null }
 			leading.push(grantRemovalStatement(this.db, { principalId: request.principal_id }), claim)
+			// As the update: only the grant the approver's checks read is taken away, never one edited since.
 			changes = [{
-				sql: `DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${guard.sql} RETURNING *`,
-				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds],
+				sql: `DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${guard.sql}
+					AND (SELECT grant_revision FROM principals WHERE id = ?) = ? RETURNING *`,
+				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds, request.principal_id, current.grantRevision + 1],
 			}]
 		}
 		// Rolls the approval back, so the request stays open and its approver is told why. A revocation stores nothing.

@@ -331,12 +331,16 @@ class SurfaceReader {
 	}
 
 	#role(name: string, value: LiteralValue): RoleDef<string, string, string> {
-		const fields = strictFields(value, `role '${name}'`, ['grants'], ['member', 'external', 'via'])
+		const fields = strictFields(value, `role '${name}'`, ['grants'], ['label', 'description', 'member', 'external', 'via'])
+		const label = optionalText(fields.get('label'), 'label')
+		const description = optionalText(fields.get('description'), 'description')
 		const member = fields.get('member')
 		const memberFields = member === undefined ? undefined : strictFields(member, `role '${name}' member`, ['scope', 'assignableBy'], [])
 		const external = fields.get('external')
 		const via = fields.get('via')
 		return {
+			...(label === undefined ? {} : { label }),
+			...(description === undefined ? {} : { description }),
 			grants: texts(fields.get('grants'), value, 'grants'),
 			member: memberFields === undefined
 				? undefined

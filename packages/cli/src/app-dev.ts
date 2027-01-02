@@ -463,6 +463,7 @@ async function serveDevKit(
 		})),
 		roles: Object.entries(vocabulary.roles).map(([role, declared]): RoleView => ({
 			role,
+			label: declared.label ?? null,
 			grants: declared.grants,
 			external: declared.external === true,
 			choose: declared.member === undefined

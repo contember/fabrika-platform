@@ -16,6 +16,10 @@ export function grantRequestChange(request: GrantRequestDto): string {
 	const where = request.scopeType === null ? 'app-wide' : `in ${request.scopeType} ${values.join(', ')}`
 	if (request.kind === 'revoke') return `${KIND_WORDS[request.kind]} ${what} ${where}`
 	const until = request.grantExpiresAt === null ? 'no expiration' : `until ${fmtDate(request.grantExpiresAt)}`
+	// One role for another is one request: what the person loses is said beside what they get.
+	if (request.fromRoleKey !== undefined && request.roleKey !== null && request.fromRoleKey !== request.roleKey) {
+		return `Change role ${request.fromRoleKey} to ${request.roleKey} ${where}, ${until}`
+	}
 	return `${KIND_WORDS[request.kind]} ${what} ${where}, ${until}`
 }
 

@@ -34,11 +34,37 @@ export const MAX_DISPLAY_NAME_LENGTH = 80
  * carries it).
  */
 export function displayNameProblem(value: string): string | null {
+	return shortLineProblem(value, MAX_DISPLAY_NAME_LENGTH)
+}
+
+/** The longest label of a role, in code points: it stands in a table's column and in a select. */
+export const MAX_ROLE_LABEL_LENGTH = 60
+
+/** The longest description of a role, in code points: one or two sentences under its name. */
+export const MAX_ROLE_DESCRIPTION_LENGTH = 240
+
+/** Why `value` cannot be a role's label, which IAM shows in place of the role's key, or `null` when it can. */
+export function roleLabelProblem(value: string): string | null {
+	return roleTextProblem(value, MAX_ROLE_LABEL_LENGTH)
+}
+
+/** Why `value` cannot be a role's description, or `null` when it can. */
+export function roleDescriptionProblem(value: string): string | null {
+	return roleTextProblem(value, MAX_ROLE_DESCRIPTION_LENGTH)
+}
+
+/** A person picks a role by these words, so two roles must not read alike while they differ in what nobody sees. */
+function roleTextProblem(value: string, maxLength: number): string | null {
+	if (/[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(value)) return 'contains an invisible character'
+	return shortLineProblem(value, maxLength)
+}
+
+function shortLineProblem(value: string, maxLength: number): string | null {
 	if (value.trim() !== value || value === '') {
 		return 'is empty or starts or ends with whitespace'
 	}
-	if (Array.from(value).length > MAX_DISPLAY_NAME_LENGTH) {
-		return `is longer than ${MAX_DISPLAY_NAME_LENGTH} characters`
+	if (Array.from(value).length > maxLength) {
+		return `is longer than ${maxLength} characters`
 	}
 	if (/\p{Cc}/u.test(value)) {
 		return 'contains a control character'
