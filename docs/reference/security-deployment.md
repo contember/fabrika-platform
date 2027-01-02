@@ -360,7 +360,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   role may do; only a person who may approve sees what IAM holds. An IAM administrator of the application decides it. One who
   does not administer the installation cannot approve a role that gives an action they do not hold in that place, nor any change of an
   account. The request binds each person's account and grants and each role as the approved contract declares it: a change of
-  any closes it `stale`. A role IAM holds wider than that contract (a deploy IAM refused, a named policy of the same key) is
+  any closes it `stale`. A role IAM holds otherwise than that contract (a deploy IAM refused, a named policy of the same key) is
   not given. The page warns of an invited or enabled address that `IAM_BOOTSTRAP_ADMINS` makes an installation administrator, and
   says where keys and share links that a person who gains access issued for others gain with them, and which open invitations
   of theirs can be accepted again. Before each write that gives something the person is read again, and anything the page did

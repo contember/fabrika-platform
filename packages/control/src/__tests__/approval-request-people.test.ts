@@ -362,7 +362,7 @@ for (const backend of iamAndControl) {
 
 		test('a grant that ended in one place is no role there, for the approver and for the person', async () => {
 			const w = await world()
-			const soon = Math.floor(Date.now() / 1000) + 1
+			const soon = Math.floor(Date.now() / 1000) + 3
 			for (const who of [w.uma, w.cy]) {
 				await w.provisioning.grants.create({
 					principalId: who.id,
@@ -373,7 +373,7 @@ for (const backend of iamAndControl) {
 					expiresAt: soon,
 				})
 			}
-			await Bun.sleep(1500)
+			await Bun.sleep(soon * 1000 - Date.now() + 1000)
 			for (const who of [w.uma, w.cy]) await renewIn(w, who, 'ws-2')
 
 			const beyond = await w.ask({ give: [{ email: 'eve@example.test', role: 'editor', scope: WS('ws-1') }] })
@@ -388,12 +388,12 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(held.id, w.ada)).state).toBe('executed')
 		})
 
-		test('a role that gives more in IAM than the approved contract says is not given', async () => {
+		test('a role that gives something else in IAM than the approved contract says is not given', async () => {
 			const w = await world()
 			await w.give(w.uma, 'support')
 			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, staff: { grants: ['notes.read'], member: null } } })
 			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
-			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('gives more in IAM than the approved contract says')
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('gives something else in IAM than the approved contract says')
 			expect((await w.decide(request.id, w.uma)).state).toBe('failed')
 			expect(await w.rolesOf(w.cy)).toEqual([])
 
@@ -804,6 +804,57 @@ for (const backend of iamAndControl) {
 			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('otherwise than the approved contract declares it')
 			expect((await w.decide(request.id, w.ada)).state).toBe('failed')
 			expect(await w.byEmail('new@partner.test')).toBeNull()
+
+			await closing?.()
+			const other = await world()
+			const rolesAt = async (app: string) => (await other.iamGrants.rolesAt(app)).map((role) => ({ ...role, member: { scope: 'project' } }))
+			const iamGrants = { ...other.iamGrants, rolesAt }
+			const inside = await createApprovalRequestUseCase({ ...other.agent, iamGrants }, {
+				kind: 'people',
+				input: {
+					appId: 'notes',
+					env: 'prod',
+					invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+					give: [{ email: 'new@example.test', role: 'editor', scope: WS('ws-1') }],
+				},
+			})
+			expect((await other.decide(inside.id, other.ada, { ...await other.person(other.ada), iamGrants })).state).toBe('failed')
+			expect(await other.byEmail('new@example.test')).toBeNull()
+		})
+
+		test('a role that gives less in IAM than the page says is not given either', async () => {
+			const w = await world()
+			const support = CONTRACT.roles['support']
+			if (support === undefined) throw new Error('no support')
+			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, support: { ...support, grants: [...support.grants, 'notes.write'] } } })
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'support' }] })
+			expect((await w.decide(request.id, w.ada)).state).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual([])
+		})
+
+		test('an interrupted grant is not settled by one the approver made in more places', async () => {
+			const w = await world()
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-1') }] })
+			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
+			const { iamApprover } = await w.person(w.ada)
+			await iamApprover?.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-1', 'ws-2'] })
+			expect((await settled(w, request.id)).state).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual(['editor in ws-1', 'editor in ws-2'])
+		})
+
+		test('a person the request invited who may sign in by e-mail since gets no role', async () => {
+			const w = await world()
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				give: [{ email: 'new@example.test', role: 'staff' }],
+			})
+			const personByEmail = async (email: string, app: string) => {
+				const person = await w.iamGrants.personByEmail(email, app)
+				return person === null ? null : { ...person, emailSignIn: true }
+			}
+			const ada = await w.person(w.ada)
+			expect((await w.decide(request.id, w.ada, { ...ada, iamGrants: { ...w.iamGrants, personByEmail } })).state).toBe('failed')
+			expect((await w.byEmail('new@example.test'))?.grants).toEqual([])
 		})
 
 		test('a person the request invited gets no second role once something else came with them', async () => {

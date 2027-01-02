@@ -97,8 +97,8 @@ const peopleBefore = z.object({
 	roles: z.array(roleSchema),
 	/** The same roles as IAM holds them, which is what a grant gives: a deploy that failed leaves the two apart. */
 	iamRoles: z.array(iamRoleSchema),
-	/** Of those, the ones that give more in IAM than the contract says. */
-	wider: z.array(z.string()),
+	/** Of those, the ones that give something else in IAM than the contract says, which is what the page shows. */
+	differs: z.array(z.string()),
 })
 type PeopleBefore = z.infer<typeof peopleBefore>
 
@@ -234,9 +234,9 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 		people,
 		roles: declared.roles.filter(({ role }) => named.has(role)),
 		iamRoles,
-		wider: iamRoles.filter((role) => {
-			const says = new Set(givenBy(declared.role(role.key)))
-			return role.origin !== 'app' || givenBy(role).some((action) => !says.has(action))
+		differs: iamRoles.filter((role) => {
+			const [gives, says] = [new Set(givenBy(role)), new Set(givenBy(declared.role(role.key)))]
+			return role.origin !== 'app' || gives.size !== says.size || [...gives].some((action) => !says.has(action))
 		}).map(({ key }) => key),
 	}
 }
@@ -289,8 +289,10 @@ function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): s
 		if (role === undefined) return [`the approved contract no longer declares ${grant.role}`]
 		const inIam = before.iamRoles.find(({ key }) => key === grant.role)
 		if (inIam === undefined) return [`IAM does not hold the role ${grant.role} yet; deploy the application first`]
-		if (before.wider.includes(grant.role)) {
-			return [`the role ${grant.role} gives more in IAM than the approved contract says; deploy the application, or rename the policy of that name`]
+		if (before.differs.includes(grant.role)) {
+			return [
+				`the role ${grant.role} gives something else in IAM than the approved contract says; deploy the application, or rename the policy of that name`,
+			]
 		}
 		const person = recipientOf(input, before, grant.email)
 		// IAM judges by its own role, and only once the entries before this one are made.
@@ -565,7 +567,9 @@ async function recipientNow(
 	// A role this request gave them just before is its own; anything else is another person's doing since the page was shown.
 	const asked = made.filter(({ email }) => normalizeEmailIdentity(email) === normalizeEmailIdentity(grant.email))
 	const expected = person.grants.every((held) => asked.some((one) => isExactly(one, held)))
-	if (!affiliated || person.disabled || !expected) fail(409, 'IAM knows the invited person differently than the request invited them')
+	if (!affiliated || person.emailSignIn !== (invited.emailSignIn === true) || person.disabled || !expected) {
+		fail(409, 'IAM knows the invited person differently than the request invited them')
+	}
 	return { ...bind(person, false), grants: [] }
 }
 

@@ -177,7 +177,7 @@ changed and removed, in that order, each entry one person by their address. It a
   reaches every application. An end of the approver's own role is not compared. Both are checked before the
   approval is recorded and again before each write.
 - A grant of several places changes only whole, in the console, or goes with everything the person holds.
-- A role that gives more in IAM than the approved contract says, as after a deploy IAM refused, is not given.
+- A role that gives something else in IAM than the approved contract says, as after a deploy IAM refused, is not given.
 - Keys and share links a person issued for others hold no more than the person does, so they gain when the person does.
   The page says where they are, not what each holds. An open invitation a person sent can be accepted only while they
   could give its role, so the page names each that becomes acceptable, with its role and address, and those an invited or
@@ -190,7 +190,7 @@ changed and removed, in that order, each entry one person by their address. It a
 
 Each finished entry is recorded before the next one starts. An interrupted execution is settled by that record and one
 look at the entry after it, so a later change of another person's is never read as its failure, and the requester never
-reads of an entry that was not reached.
+reads of an entry that was not reached. Of the one entry it looks at, the outcome can say that it was so already.
 
 ### Execution and its outcome
 

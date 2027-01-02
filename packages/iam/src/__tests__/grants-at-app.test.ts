@@ -48,12 +48,12 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		const admin = await f.person('admin')
 		await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 		const cy = await f.person('cy')
-		const soon = Math.floor(Date.now() / 1000) + 1
+		const soon = Math.floor(Date.now() / 1000) + 3
 		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: soon }
 		expect((await f.adminRpc('grants.create', set)).status).toBe(200)
 		const read = async () => (await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body
 		expect(JSON.stringify(await read())).not.toContain('valueExpiresAt')
-		await Bun.sleep(1500)
+		await Bun.sleep(soon * 1000 - Date.now() + 1000)
 		await repositories.membership.grantMembershipRole({
 			app: APP,
 			principalId: cy.id,
