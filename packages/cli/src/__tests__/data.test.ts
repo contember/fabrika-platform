@@ -793,11 +793,11 @@ describe('env erase-originals', () => {
 			moveId: OPERATION.id,
 			jurisdiction: 'eu',
 			objects: [
-				{ name: 'application', copied: true, empty: false, sizeBytes: 4096, rows: 3, tables: [{ name: 'notes', rows: 3 }] },
-				{ name: 'restored-1', copied: false, empty: false, sizeBytes: 2048, rows: 1, tables: [{ name: 'notes', rows: 1 }] },
+				{ name: 'application', copied: true, empty: false, sizeBytes: 4096, rows: 3, tables: [{ name: 'notes', rows: 3 }], entries: 2 },
+				{ name: 'restored-1', copied: false, empty: false, sizeBytes: 2048, rows: 1, tables: [{ name: 'no\ntes', rows: 1 }], entries: 0 },
 			],
 			bucket: { name: 'prod-notes-files', location: 'ENAM', files: 2, bytes: 300, missing: 1 },
-			serving: { object: 'moved-1', bucket: 'prod-notes-files-eu', backupId: STUCK_ID, backupAt: 1_761_307_200 },
+			serving: { object: 'moved-1', bucket: 'prod-notes-files-eu', backupId: STUCK_ID, backupAt: 1_761_307_200, rows: 3 },
 		},
 		refusal: null,
 		erasure: null,
@@ -809,18 +809,18 @@ describe('env erase-originals', () => {
 		const { out, err } = await erase()
 		expect(control.calls.map(({ body }) => body)).toEqual([{ method: 'data.originals.plan', input: { appId: 'notes', env: 'prod' } }])
 		expect(out.split('\n')).toEqual([
-			'object\tapplication\t3\t1\t4096\tcopied',
+			'object\tapplication\t3\t1\t2\t4096\tcopied',
 			'table\tapplication\tnotes\t3',
-			'object\trestored-1\t1\t1\t2048\tnot-copied',
-			'table\trestored-1\tnotes\t1',
+			'object\trestored-1\t1\t1\t0\t2048\tnot-copied',
+			'table\trestored-1\tno tes\t1',
 			'bucket\tprod-notes-files\tENAM\t2\t300\t1',
 			'kept\tmoved-1\tprod-notes-files-eu\teu',
-			`backup\t${STUCK_ID}\t2025-10-24T12:00:00.000Z`,
+			`backup\t${STUCK_ID}\t2025-10-24T12:00:00.000Z\t3`,
 			`digest\t${DIGEST}`,
 		])
 		expect(err.split('\n')).toEqual([
-			'the move did not copy restored-1: its rows exist nowhere else',
-			'1 files of the old bucket are not in the new one',
+			'the move did not copy restored-1: Fabrika knows of no other copy of its rows',
+			'1 files of the old bucket are not in the new one: this would delete their last copy',
 			`nothing was deleted; to delete this for good: fabrika env erase-originals notes prod --confirm=${DIGEST}`,
 		])
 	})

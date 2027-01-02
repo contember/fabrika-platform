@@ -1067,8 +1067,8 @@ from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<a
    below does that.
 4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.
 
-**Erasing what the move left outside** deletes the old object's rows and the old bucket with every file, backups from
-before the move included. **Nothing brings them back**, in Fabrika or in R2. It needs the application deployed on a
+**Erasing what the move left outside** deletes the old object's rows and the old bucket with every file. **Nothing brings them back**, in Fabrika or in R2. **Do not use it on a real installation yet:** it does not ask for a passkey as it
+should (ADR-0113 §5). It needs the application deployed on a
 framework that serves the operation, `data.read` for the dry run and `data.manage` for the rest:
 
 1. `fabrika env erase-originals <app> <env>` is the dry run: each old object with its tables and rows, the old bucket with
@@ -1080,8 +1080,11 @@ framework that serves the operation, `data.read` for the dry run and `data.manag
    is wanted for anything.
 3. The maintenance pass deletes, the objects first. The dry run now prints `erasure <id> running …` with the files deleted
    and, when a check does not hold, the code it waits for: it deletes nothing meanwhile and goes on by itself once the
-   check passes. `--stop` ends it before the next deletion. `contents_changed` and `bucket_changed` end it: somebody
-   changed the old copy after the approval. Look at why, then start again from the dry run.
+   check passes. `files_missing` is the one to act on: the new bucket lost files since the approval. Find out why and put
+   them back from the old bucket, or stop the erasure. `pass_failed` means that Control's log says what went wrong.
+   `--stop` ends it before the next step; an object or up to 100 files under way still go. `contents_changed` and
+   `bucket_changed` end it: somebody changed the old copy after the approval. Look at why, then start again from the dry
+   run.
 4. Once `succeeded`, check by hand with Cloudflare's own tools: the bucket is gone from the list of buckets in no
    jurisdiction, and the old object holds no stored data. Cloudflare keeps an object's history for 30 days, and whether
    emptying the object ends that is not documented, so count the data as gone 30 days later.

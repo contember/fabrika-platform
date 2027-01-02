@@ -127,7 +127,7 @@ moved copy, a backup of that copy succeeded since the move, and the old object s
 \`--confirm=<digest>\` asks for the erasure of exactly that plan: a key's or an agent's waits for a person on every
 environment, protected or not, and a plan that changed meanwhile deletes nothing. Control then deletes in passes and
 checks all of it again before each; an interrupted one goes on by itself, and one whose check fails waits and says why.
-\`--stop\` ends a running one before its next deletion: what is deleted stays deleted, what is left stays. The dry run
+\`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
 needs \`data.read\`, the other two \`data.manage\`. It prints one row per fact:
 object <name> <rows> <tables> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·
 bucket <name> <location> <files> <bytes> <files the new bucket lacks> · kept <object> <bucket> <jurisdiction> ·
@@ -669,6 +669,7 @@ const originalsSchema: z.ZodType<DataOriginalsDto, z.ZodTypeDef, unknown> = z.ob
 			sizeBytes: z.number().int().nonnegative(),
 			rows: z.number().int().nonnegative(),
 			tables: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })),
+			entries: z.number().int().nonnegative(),
 		})),
 		bucket: z.object({
 			name: z.string(),
@@ -677,7 +678,13 @@ const originalsSchema: z.ZodType<DataOriginalsDto, z.ZodTypeDef, unknown> = z.ob
 			bytes: z.number().int().nonnegative(),
 			missing: z.number().int().nonnegative(),
 		}).nullable(),
-		serving: z.object({ object: z.string(), bucket: z.string(), backupId: z.string().uuid(), backupAt: z.number().int().nonnegative() }),
+		serving: z.object({
+			object: z.string(),
+			bucket: z.string(),
+			backupId: z.string().uuid(),
+			backupAt: z.number().int().nonnegative(),
+			rows: z.number().int().nonnegative().nullable(),
+		}),
 	}).nullable(),
 	refusal: z.object({ code: z.string().regex(ERROR_CODE), message: z.string() }).nullable(),
 	erasure: erasureSchema.nullable(),
@@ -696,18 +703,21 @@ const erasureLine = (erasure: DataOriginalsErasureDto): string =>
 		erasure.finishedAt === null ? '-' : isoSeconds(erasure.finishedAt),
 	].join('\t')
 
+/** A name the application chose, on one field of one line. */
+const field = (text: string): string => text.replace(/\p{Cc}+/gu, ' ')
+
 const originalsLines = ({ plan, refusal, erasure }: DataOriginalsDto): string =>
 	[
 		...(plan === null ? [] : [
-			...plan.objects.flatMap(({ name, rows, tables, sizeBytes, copied, empty }) => [
-				`object\t${name}\t${rows}\t${tables.length}\t${sizeBytes}\t${empty ? 'empty' : copied ? 'copied' : 'not-copied'}`,
-				...tables.map((table) => `table\t${name}\t${table.name}\t${table.rows}`),
+			...plan.objects.flatMap(({ name, rows, tables, entries, sizeBytes, copied, empty }) => [
+				`object\t${name}\t${rows}\t${tables.length}\t${entries}\t${sizeBytes}\t${empty ? 'empty' : copied ? 'copied' : 'not-copied'}`,
+				...tables.map((table) => `table\t${name}\t${field(table.name)}\t${table.rows}`),
 			]),
 			...(plan.bucket === null
 				? []
 				: [`bucket\t${plan.bucket.name}\t${plan.bucket.location}\t${plan.bucket.files}\t${plan.bucket.bytes}\t${plan.bucket.missing}`]),
 			`kept\t${plan.serving.object}\t${plan.serving.bucket}\t${plan.jurisdiction}`,
-			`backup\t${plan.serving.backupId}\t${isoSeconds(plan.serving.backupAt)}`,
+			`backup\t${plan.serving.backupId}\t${isoSeconds(plan.serving.backupAt)}\t${plan.serving.rows ?? '-'}`,
 			`digest\t${plan.digest}`,
 		]),
 		...(refusal === null ? [] : [`refused\t${refusal.code}`]),
@@ -748,8 +758,10 @@ const runEraseOriginals = async (args: EnvArgs, env: Environment): Promise<void>
 	if (refusal !== null) note(refusal.message)
 	if (plan !== null) {
 		const uncopied = plan.objects.filter(({ copied, empty }) => !copied && !empty).map(({ name }) => name)
-		if (uncopied.length > 0) note(`the move did not copy ${uncopied.join(', ')}: its rows exist nowhere else`)
-		if (plan.bucket !== null && plan.bucket.missing > 0) note(`${plan.bucket.missing} files of the old bucket are not in the new one`)
+		if (uncopied.length > 0) note(`the move did not copy ${uncopied.join(', ')}: Fabrika knows of no other copy of its rows`)
+		if (plan.bucket !== null && plan.bucket.missing > 0) {
+			note(`${plan.bucket.missing} files of the old bucket are not in the new one: this would delete their last copy`)
+		}
 		note(`nothing was deleted; to delete this for good: fabrika env erase-originals ${appId} ${environment} --confirm=${plan.digest}`)
 	}
 	emit(args, parsed.data, () => originalsLines(parsed.data))

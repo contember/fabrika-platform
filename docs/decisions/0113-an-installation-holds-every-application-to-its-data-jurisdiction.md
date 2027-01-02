@@ -274,35 +274,47 @@ starts, described first. The rest of the table records how the platform's own st
   30 days after the last deletion.
 
 **`fabrika env erase-originals <app> <env>`** deletes for good what a move left outside: every object the move found
-there, emptied (`deleteAlarm`, then `deleteAll`, which is atomic), then the old bucket with every file, the old backups
-included. Alone it is a dry run; `--confirm=<digest>` starts the erasure of exactly what it showed.
+there, emptied (`deleteAlarm`, then `deleteAll`, which is atomic), then the old bucket with every file and unfinished
+upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` starts the erasure of exactly what it showed.
 
 - **What can never be undone.** Fabrika has no way to bring back an emptied object or a deleted bucket: R2 has no
-  undelete, and the backups of the time before the move lie in that bucket. The move's own way back ended earlier, when
-  the new object could hold writes; the erasure takes the last old copy with it. What stays is the moved copy and its
-  backups since the move.
+  undelete. The move's own way back ended earlier, when the new object could hold writes; the erasure takes the old copy
+  itself. What stays is the moved copy, its backups since the move, and the backups from before it, which the move copied
+  into the new bucket, until they expire.
 - **A person approves it, always.** A key, an agent and the command-line client get an approval request on every
   environment, protected or not (`alwaysWaits`, as an import does). A person signed in to the console with `data.manage`
-  applies it directly. The digest covers the move, each object's ledger, tables, row counts and size, and the key, size
-  and etag of every object in the bucket; anything that changed since starts nothing.
+  applies it directly. The digest covers the move, each object's ledger, tables, row counts and number of entries beside
+  them, the key, size and etag of every object in the bucket, and how many files the new bucket does not hold; anything
+  that changed since starts nothing. An object's size in bytes is shown and not covered, since SQLite changes it alone.
+- **Not built yet: it has to take a passkey, always.** Nothing brings the deleted data back, so a session alone must not
+  be enough, for a person in the console and for the approver of a request, whatever the environment's `data` category
+  says. The approvals have no such rule yet. Until the erasure takes one, it is not to be used on a real installation.
 - **Proof before every pass, not only at the start.** The environment is open and no data operation holds it; the move
   settled and Control's record names the jurisdiction for both the object and the bucket; the running version binds the
   bucket the move filled; the serving object answers `open`; and a backup of that object succeeded after the move and has
   not expired. The plan also compares the old object with the move's own record: its ledger lies within the serving
   object's, and each table holds the count of rows the move's dump recorded. It compares counts and no content: the move
-  compared every table's hash when it loaded that dump, and the old object has taken no write since. A check that fails
+  compared every table's hash when it loaded that dump, and the old object is in `inspect` since. A check that fails
   deletes nothing: the erasure waits, says why, and goes on once it holds.
+- **Both buckets are compared before every pass**, before the rows are touched too. More files missing in the new bucket
+  than the person approved stop the pass (`files_missing`), because the old ones may then be the last copy; it goes on
+  once they are back. The pass deletes exactly the files it just compared, those the new bucket holds first. A file put
+  into the old bucket after the approval ends the erasure (`bucket_changed`) and stays.
 - **The current store cannot be reached.** The object step is answered only by an object whose own id lies outside the
   environment's jurisdiction; the ops channel of ordinary traffic refuses it. The bucket step takes only a name this
   environment's files bucket can have outside, never the one the application binds, and speaks only to the host of
   buckets in no jurisdiction, which does not serve one in `eu`.
 - **It can stop in the middle.** The maintenance pass deletes in bounded steps and records each; Control dying or an
-  answer lost leads to the same step again, and an emptied object or a deleted file reads as done. `--stop` ends it before the next
-  deletion. An erasure that failed or was stopped is followed by a new one of what is left, with its own approval.
-- **Shown, not refused:** an object the move never copied, because an earlier restore or import had set it aside, and files
-  the new bucket no longer holds, because the application deleted them since. Both are in the approval's warnings.
+  answer lost leads to the same step again, and an emptied object or a deleted file reads as done. `--stop` ends it before
+  the next step: the one under way, an object or up to 100 files, still finishes. An erasure that failed or was stopped is followed by a new one of what is left, with its own approval.
+- **Shown, not refused:** an object the move never copied, because an earlier restore, import or rehearsal left it; files
+  the new bucket does not hold, because the application deleted or replaced them since; and a newest backup of the moved
+  copy with fewer rows than the old object. All are in the approval's warnings.
+- **It belongs to its environment.** Deleting the environment deletes the erasure's record, so an approval never reaches a
+  later environment of the same name.
 - **Not covered:** the clone and the bucket of a move that failed, a bucket an earlier relocation to a location hint left,
-  an environment that is no longer registered, and the old objects of the platform's own classes: the live hub's may hold
+  an environment that is no longer registered or was registered again since the move, a bucket of more than 200,000
+  files (`too_many_files`), and the old objects of the platform's own classes: the live hub's may hold
   fingerprints of topics and ids of people, the private service's a time; neither holds a row of the application.
 - It needs the application's framework to serve the operation `erase`: an older one answers the channel's uniform
   refusal, and the plan says to raise the pin. On a real account nothing of it has been tried yet.

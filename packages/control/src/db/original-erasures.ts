@@ -89,6 +89,18 @@ export class OriginalErasureRepository {
 		return (results[1]?.results.length ?? 0) > 0
 	}
 
+	/**
+	 * A pass takes the erasure up, which puts it behind the others, or could not end for `waitingCode`. Unfenced: it
+	 * changes nothing a pass decides by.
+	 */
+	async attempted(id: string, waitingCode?: string): Promise<void> {
+		const set = waitingCode === undefined ? '' : 'waiting_code = ?, '
+		await this.d1
+			.prepare(`UPDATE app_env_original_erasures SET ${set}updated_at = ? WHERE id = ? AND state = 'running'`)
+			.bind(...(waitingCode === undefined ? [] : [checked(waitingCode)]), this.now(), id)
+			.run()
+	}
+
 	/** The objects are erased; the bucket's deletion begins. */
 	async toBucket(row: OriginalErasureRow, fence: LeaseFence): Promise<boolean> {
 		return await this.mutate(row, `step = 'bucket', waiting_code = NULL`, [], fence)

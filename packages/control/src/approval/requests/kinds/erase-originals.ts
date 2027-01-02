@@ -23,17 +23,22 @@ const eraseBefore = z.object({
 		name: z.string(),
 		copied: z.boolean(),
 		empty: z.boolean(),
-		tables: z.number(),
+		tables: z.array(z.object({ name: z.string(), rows: z.number() })),
+		entries: z.number(),
 		rows: z.number(),
 		sizeBytes: z.number(),
 	})),
 	bucket: z.object({ name: z.string(), location: z.string(), files: z.number(), bytes: z.number(), missing: z.number() }).nullable(),
-	serving: z.object({ object: z.string(), bucket: z.string() }),
+	/** `fewerRows`: its newest backup holds fewer rows than the object the move copied. */
+	serving: z.object({ object: z.string(), bucket: z.string(), fewerRows: z.boolean() }),
 })
 type EraseBefore = z.infer<typeof eraseBefore>
 
 /** How long reading the plan may take: two whole bucket listings and a few object reads. */
 const PLAN_TIMEOUT_MS = 120_000
+
+/** Tables named on the page for one object; the rest are counted. */
+const SHOWN_TABLES = 40
 
 async function planNow(c: RequestActionContext, input: EraseInput): Promise<EraseBefore> {
 	const planned = await planOriginalErasure(
@@ -48,15 +53,34 @@ async function planNow(c: RequestActionContext, input: EraseInput): Promise<Eras
 	if (planned.kind === 'refused') fail(409, ERASURE_REFUSALS[planned.reason])
 	const { digest, jurisdiction, objects, bucket, serving } = planned.plan
 	if (digest !== input.digest) fail(409, ERASURE_REFUSALS.plan_changed)
+	const copiedRows = objects.reduce((sum, { copied, rows }) => copied ? sum + rows : sum, 0)
 	return {
 		digest,
 		jurisdiction,
-		objects: objects.map(({ name, copied, empty, tables, rows, sizeBytes }) => ({ name, copied, empty, tables: tables.length, rows, sizeBytes })),
+		objects: objects.map(({ name, copied, empty, tables, entries, rows, sizeBytes }) => ({
+			name,
+			copied,
+			empty,
+			tables: tables.map((table) => ({ name: table.name, rows: table.rows })),
+			entries,
+			rows,
+			sizeBytes,
+		})),
 		bucket: bucket === null
 			? null
 			: { name: bucket.name, location: bucket.location, files: bucket.files, bytes: bucket.bytes, missing: bucket.missing },
-		serving: { object: serving.object, bucket: serving.bucket },
+		serving: { object: serving.object, bucket: serving.bucket, fewerRows: serving.rows === null || serving.rows < copiedRows },
 	}
+}
+
+/** What an object holds: its tables by name, and what it keeps beside them. */
+function contentsText({ empty, rows, tables, entries, sizeBytes }: EraseBefore['objects'][number]): string {
+	if (empty) return 'already empty'
+	// The application chose the names: one that could read as Fabrika's own words stands quoted.
+	const shown = tables.slice(0, SHOWN_TABLES).map(({ name, rows: held }) => `${/^\w+$/.test(name) ? name : JSON.stringify(name)} ${held}`)
+	const more = tables.length > SHOWN_TABLES ? [`${tables.length - SHOWN_TABLES} more`] : []
+	const named = tables.length === 0 ? '' : ` (${[...shown, ...more].join(', ')})`
+	return `${rows} rows in ${tables.length} tables${named}, ${entries} entries beside them, ${sizeBytes} bytes`
 }
 
 function describe(input: EraseInput, before: EraseBefore | null): ApprovalRequestDescription {
@@ -67,16 +91,13 @@ function describe(input: EraseInput, before: EraseBefore | null): ApprovalReques
 	return {
 		summary,
 		facts: [
-			...before.objects.map(({ name, empty, tables, rows, sizeBytes }) => ({
-				label: `Object ${name}`,
-				value: ownText(empty ? 'already empty' : `${rows} rows in ${tables} tables, ${sizeBytes} bytes`),
-			})),
+			...before.objects.map((object) => ({ label: `Object ${object.name}`, value: ownText(contentsText(object)) })),
 			{
 				label: 'Bucket',
 				value: ownText(
 					before.bucket === null
 						? 'already deleted'
-						: `${before.bucket.name} in ${before.bucket.location}: ${before.bucket.files} files, ${before.bucket.bytes} bytes`,
+						: `${before.bucket.name} in ${before.bucket.location}: ${before.bucket.files} files, ${before.bucket.bytes} bytes, and any unfinished upload`,
 				),
 			},
 			{ label: 'Kept', value: ownText(`object ${before.serving.object} and bucket ${before.serving.bucket} in ${before.jurisdiction}, which serve`) },
@@ -88,12 +109,18 @@ function describe(input: EraseInput, before: EraseBefore | null): ApprovalReques
 				ownText(
 					`the move did not copy ${
 						uncopied.map(({ name }) => name).join(', ')
-					}: an earlier restore or import had set it aside, and its rows exist nowhere else`,
+					}: an earlier restore, import or rehearsal left it, and Fabrika knows of no other copy of its rows`,
 				),
 			]),
 			...(before.bucket === null || before.bucket.missing === 0 ? [] : [
-				ownText(`${before.bucket.missing} files of the old bucket are not in the new one: the application deleted or replaced them since the move`),
+				ownText(
+					`${before.bucket.missing} files of the old bucket are not in the new one, so this deletes their last copy: `
+						+ 'check that the application deleted or replaced them since the move',
+				),
 			]),
+			...(before.serving.fewerRows
+				? [ownText('the newest backup of the moved copy holds fewer rows than the old object: check that the application deleted them')]
+				: []),
 		],
 	}
 }

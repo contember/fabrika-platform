@@ -76,7 +76,7 @@ export async function eraseDataOriginalsUseCase(c: DataUseCaseContext, input: Er
 	return toErasureDto(started.erasure)
 }
 
-/** Ends the running erasure before its next deletion. It needs no approval: it only keeps what is left. */
+/** Ends the running erasure before its next step. It needs no approval: it only keeps what is left. */
 export async function stopDataOriginalsErasureUseCase(c: DataUseCaseContext, target: OpsTarget): Promise<DataOriginalsErasureDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, target.appId, target.env)
 	const stopped = await stopOriginalErasure(c, target)

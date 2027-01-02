@@ -469,7 +469,7 @@ export interface ControlRpcContract {
 		}
 		/**
 		 * What a move left outside the data jurisdiction (ADR-0113 §5): the dry run and the newest erasure under `data.read`;
-		 * its erasure for good, and a stop before the next deletion, under `data.manage`.
+		 * its erasure for good, and a stop before the next step, under `data.manage`.
 		 */
 		originals: {
 			plan: RpcProcedure<AppEnvironmentInput, DataOriginalsDto>

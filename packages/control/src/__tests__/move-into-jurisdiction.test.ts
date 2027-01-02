@@ -10,6 +10,7 @@ import {
 	type ControlProvider,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
+	ProviderFilesRefusedError,
 	type ProviderFilesRelocation,
 } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -40,6 +41,8 @@ import { runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
 import {
 	advanceOriginalErasure,
+	ERASURE_PASS_MS,
+	ERASURE_STEP_FILES,
 	type OriginalErasureDeps,
 	type OriginalErasureRefusal,
 	planOriginalErasure,
@@ -86,6 +89,8 @@ class Buckets implements ProviderFilesRelocation {
 	readonly held = new Map<string, Set<string>>([[OUTSIDE, new Set(['a.txt', 'b.txt', 'c.txt'])]])
 	bound_: string = OUTSIDE
 	corrupt = false
+	/** Unix milliseconds by `<bucket>/<key>`; every other object was written long ago. */
+	readonly modified = new Map<string, number>()
 	refusalOfMove: 'framework_without_jurisdiction' | 'no_way_back' | null = null
 
 	constructor(private readonly at: (call: string) => void, private readonly onSeal: (bucket: string, object: string, generation: number) => void) {}
@@ -144,19 +149,17 @@ class Buckets implements ProviderFilesRelocation {
 		return Promise.resolve(name)
 	}
 
-	/** One object a step, then the empty bucket; a bucket that is bound or inside is refused, as the provider refuses it. */
-	eraseOutside(_target: OpsTarget, bucket: string): Promise<{ readonly deleted: number; readonly gone: boolean }> {
+	/** The named objects, or the empty bucket; one that is bound, inside or not empty is refused, as the provider refuses it. */
+	eraseOutside(_target: OpsTarget, bucket: string, keys: readonly string[]): Promise<{ readonly gone: boolean }> {
 		if (bucket === this.bound_ || bucket === INSIDE) throw new Error('the erasure reached the bucket that serves')
-		const keys = this.held.get(bucket)
-		const [first] = keys ?? []
-		this.at(`delete ${bucket} ${first ?? ''}`.trimEnd())
-		if (keys === undefined) return Promise.resolve({ deleted: 0, gone: true })
-		if (first !== undefined) {
-			keys.delete(first)
-			return Promise.resolve({ deleted: 1, gone: false })
-		}
+		this.at(`delete ${bucket} ${keys.join(',')}`.trimEnd())
+		const held = this.held.get(bucket)
+		if (held === undefined) return Promise.resolve({ gone: true })
+		for (const key of keys) held.delete(key)
+		if (keys.length > 0) return Promise.resolve({ gone: false })
+		if (held.size > 0) return Promise.reject(new ProviderFilesRefusedError('the bucket is not empty', 409, 'BucketNotEmpty'))
 		this.held.delete(bucket)
-		return Promise.resolve({ deleted: 0, gone: true })
+		return Promise.resolve({ gone: true })
 	}
 
 	seal(bucket: string, object: string, generation: number): Promise<void> {
@@ -177,7 +180,8 @@ class Buckets implements ProviderFilesRelocation {
 	}
 
 	private object(bucket: string, name: string): ProviderFilesObject {
-		return { key: name, size: 10, etag: this.corrupt && bucket === INSIDE ? 'other' : 'e', multipart: false }
+		const modifiedAt = this.modified.get(`${bucket}/${name}`) ?? 0
+		return { key: name, size: 10, etag: this.corrupt && bucket === INSIDE ? 'other' : 'e', multipart: false, modifiedAt }
 	}
 }
 
@@ -809,7 +813,24 @@ for (const backend of backends) {
 			const kept = () => JSON.stringify([f.state.place, f.inside.serving, [...(f.files.held.get(INSIDE) ?? [])].sort(), f.files.bound_])
 			await backup()
 			f.state.timeline.length = 0
-			return { f, id, backup, deps, plan, digest, begin, row, advance, deletions, kept }
+			/** More files than one step deletes, in both buckets. */
+			const manyFiles = () => {
+				const names = Array.from({ length: ERASURE_STEP_FILES + 20 }, (_, index) => `many/${String(index).padStart(3, '0')}`)
+				for (const bucket of [OUTSIDE, INSIDE]) for (const name of names) f.files.held.get(bucket)?.add(name)
+				return names
+			}
+			/** A pass of which the provider answers `steps` deletions in the old bucket, and then nothing. */
+			const erasingFiles = (steps: number): ProviderFilesRelocation => {
+				let asked = 0
+				return {
+					...withoutErasure(f.files),
+					eraseOutside: (target, bucket, keys) => {
+						if (asked++ >= steps) return Promise.reject(new Error('no answer'))
+						return f.files.eraseOutside(target, bucket, keys)
+					},
+				}
+			}
+			return { f, id, backup, deps, plan, digest, begin, row, advance, deletions, kept, manyFiles, erasingFiles }
 		}
 		const refusal = <R extends string>(reason: R): { readonly kind: 'refused'; readonly reason: R } => ({ kind: 'refused', reason })
 
@@ -947,19 +968,20 @@ for (const backend of backends) {
 			expect(await bucket.advance(second)).toBe('failed')
 			expect(await bucket.row(second)).toMatchObject({ state: 'failed', error_code: 'bucket_changed', files_deleted: 0 })
 			expect(bucket.f.files.held.get(OUTSIDE)?.has('late.txt')).toBe(true)
-			// A new one plans what is left: the emptied object and the changed bucket.
-			expect(await bucket.plan()).toMatchObject({ kind: 'planned', plan: { objects: [{ empty: true }, { empty: true }], bucket: { name: OUTSIDE } } })
+			// Nothing was deleted, the object's rows included, and a new one plans the changed bucket.
+			expect(await bucket.plan()).toMatchObject({ kind: 'planned', plan: { objects: [{ empty: false }, { empty: true }], bucket: { name: OUTSIDE } } })
 			expect(await bucket.advance(await bucket.begin())).toBe('succeeded')
 		})
 
 		test('a person stops an erasure between two deletions, and a new one deletes the rest', async () => {
 			const m = await moved()
+			m.manyFiles()
 			const erasure = await m.begin()
 			let deleted = 0
 			const stopping: ProviderFilesRelocation = {
 				...withoutErasure(m.f.files),
-				eraseOutside: async (target, bucket) => {
-					const step = await m.f.files.eraseOutside(target, bucket)
+				eraseOutside: async (target, bucket, keys) => {
+					const step = await m.f.files.eraseOutside(target, bucket, keys)
 					deleted++
 					await stopOriginalErasure(m.deps(), TARGET)
 					return step
@@ -982,7 +1004,7 @@ for (const backend of backends) {
 			const m = await moved()
 			const erasure = await m.begin()
 			let asked = 0
-			expect(await m.advance(erasure, { passSpent: () => ++asked > 4 })).toBe('paused')
+			expect(await m.advance(erasure, { passSpent: () => ++asked > 3 })).toBe('paused')
 			expect(await m.row(erasure)).toMatchObject({ state: 'running' })
 			expect(await m.f.locks.acquire(runLeaseKey(APP, ENV), 'a deploy', 60_000)).toBe(true)
 			expect(await m.advance(erasure)).toBe('busy')
@@ -990,6 +1012,113 @@ for (const backend of backends) {
 			await runOriginalErasures({ ...m.deps(), clock: Date.now })
 			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
 			expect(await m.f.served()).toEqual(movedTo(m.id))
+		})
+
+		test('files the new bucket lost since the approval stop the erasure, also once its bucket step began', async () => {
+			const lost = await moved()
+			const first = await lost.begin()
+			lost.f.files.held.get(INSIDE)?.delete('b.txt')
+			expect(await lost.advance(first)).toBe('waiting')
+			expect(await lost.row(first)).toMatchObject({ state: 'running', waiting_code: 'files_missing' })
+			expect(lost.deletions()).toEqual([])
+			lost.f.files.held.get(INSIDE)?.add('b.txt')
+			expect(await lost.advance(first)).toBe('succeeded')
+
+			// One file was missing and approved so. It goes last, so its deletion never hides the loss of another.
+			const begun = await moved()
+			const names = begun.manyFiles()
+			begun.f.files.held.get(INSIDE)?.delete(names[0] ?? '')
+			const second = await begun.begin()
+			expect(await begun.advance(second, { files: begun.erasingFiles(1) })).toBe('waiting')
+			expect(await begun.row(second)).toMatchObject({ step: 'bucket', files_deleted: ERASURE_STEP_FILES })
+			expect(begun.f.files.held.get(OUTSIDE)?.has(names[0] ?? '')).toBe(true)
+			begun.f.files.held.get(INSIDE)?.delete(names.at(-1) ?? '')
+			const left = begun.f.files.held.get(OUTSIDE)?.size
+			expect(await begun.advance(second)).toBe('waiting')
+			expect(await begun.row(second)).toMatchObject({ waiting_code: 'files_missing' })
+			expect(begun.f.files.held.get(OUTSIDE)?.size).toBe(left)
+			begun.f.files.held.get(INSIDE)?.add(names.at(-1) ?? '')
+			expect(await begun.advance(second)).toBe('succeeded')
+
+			// A new bucket that is gone holds no copy at all.
+			const gone = await moved()
+			const third = await gone.begin()
+			gone.f.files.held.set(INSIDE, new Set())
+			expect(await gone.advance(third)).toBe('waiting')
+			expect(gone.deletions()).toEqual([])
+		})
+
+		test('a file put into the old bucket after the approval is never deleted, whichever step runs', async () => {
+			const m = await moved()
+			const names = m.manyFiles()
+			const erasure = await m.begin()
+			await m.advance(erasure, { files: m.erasingFiles(1) })
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', step: 'bucket' })
+			const late = names.at(-1) ?? ''
+			m.f.files.modified.set(`${OUTSIDE}/${late}`, Date.now() + 60_000)
+			const left = m.f.files.held.get(OUTSIDE)?.size
+			expect(await m.advance(erasure)).toBe('failed')
+			expect(await m.row(erasure)).toMatchObject({ error_code: 'bucket_changed' })
+			expect(m.f.files.held.get(OUTSIDE)?.size).toBe(left)
+
+			// One that lands between the listing and the end of a pass is not among the named files, and keeps the bucket.
+			const during = await moved()
+			const second = await during.begin()
+			const landing: ProviderFilesRelocation = {
+				...withoutErasure(during.f.files),
+				eraseOutside: async (target, bucket, keys) => {
+					during.f.files.held.get(OUTSIDE)?.add('late.txt')
+					during.f.files.modified.set(`${OUTSIDE}/late.txt`, Date.now() + 60_000)
+					return await during.f.files.eraseOutside(target, bucket, keys)
+				},
+			}
+			expect(await during.advance(second, { files: landing })).toBe('waiting')
+			expect([...during.f.files.held.get(OUTSIDE) ?? []]).toEqual(['late.txt'])
+			expect(await during.advance(second)).toBe('failed')
+			expect([...during.f.files.held.get(OUTSIDE) ?? []]).toEqual(['late.txt'])
+		})
+
+		test('a recorded plan that is not the approved one deletes nothing, says so, and holds up no other erasure', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			const plan = (await m.row(erasure)).plan
+			for (const damaged of [plan.replace('"application"', '"rehearsal"'), plan.replace(OUTSIDE, `${OUTSIDE}-weur`), '{}', 'x']) {
+				await m.f.b.db.prepare('UPDATE app_env_original_erasures SET plan = ?, updated_at = 1 WHERE id = ?').bind(damaged, erasure).run()
+				await runOriginalErasures({ ...m.deps(), clock: Date.now })
+				const row = await m.row(erasure)
+				expect({ damaged, state: row.state, waiting: row.waiting_code }).toEqual({ damaged, state: 'running', waiting: 'pass_failed' })
+				// It goes behind every other one.
+				expect(row.updated_at).toBeGreaterThan(1)
+				expect(m.deletions()).toEqual([])
+			}
+			await m.f.b.db.prepare('UPDATE app_env_original_erasures SET plan = ? WHERE id = ?').bind(plan, erasure).run()
+			await runOriginalErasures({ ...m.deps(), clock: Date.now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
+		})
+
+		test('a pass whose checks took longer than its time still deletes', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			let now = 0
+			const slow: ProviderFilesRelocation = {
+				...withoutErasure(m.f.files),
+				list: async (bucket, after) => {
+					now += ERASURE_PASS_MS
+					return await m.f.files.list(bucket, after)
+				},
+				eraseOutside: (target, bucket, keys) => m.f.files.eraseOutside(target, bucket, keys),
+			}
+			await runOriginalErasures({ ...m.deps({ files: slow }), clock: () => now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'succeeded' })
+		})
+
+		test('an erasure goes with its environment, so its approval never reaches a later one of the same name', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			expect(await m.f.b.repositories.registry.deleteAppEnv(APP, ENV)).toBe(true)
+			expect(await m.f.b.repositories.originalErasures.get(erasure)).toBeNull()
+			expect(await m.advance(erasure)).toBe('ended')
+			expect(m.deletions()).toEqual([])
 		})
 
 		/** The console's API and its approvals over a moved, protected environment. */
@@ -1095,6 +1224,7 @@ for (const backend of backends) {
 				expect.stringContaining('the move did not copy rehearsal'),
 				expect.stringContaining('1 files of the old bucket are not in the new one'),
 			])
+			expect(description.facts[0]?.value).toMatchObject({ text: expect.stringContaining('9 rows in 3 tables (t1 3, t2 3, t3 3)') })
 			expect(m.deletions()).toEqual([])
 			// A backup of the next day changes nothing of what was shown.
 			await m.backup()

@@ -35,9 +35,11 @@ import { acquireLease, type Lease, type LeaseClock, runLeaseKey } from './lease'
 
 /** A bucket of more pages than this is no erasure's: its listing is read whole at every check. */
 export const ERASURE_LIST_PAGES = 200
-/** One pass spends at most this long on an environment's erasure. */
+/** One pass deletes at most this long in an environment, counted from its first deletion, so a long check never starves it. */
 export const ERASURE_PASS_MS = 60 * 1000
 export const ERASURE_PASS_ENVIRONMENTS = 4
+/** Files handed to the provider between two looks at whether a person stopped the erasure. */
+export const ERASURE_STEP_FILES = 100
 
 export interface OriginalErasureDeps {
 	repositories: Pick<
@@ -82,6 +84,12 @@ export const CONTENTS_CHANGED_CODE = 'contents_changed'
 export const BUCKET_CHANGED_CODE = 'bucket_changed'
 export const ERASURE_STOPPED_CODE = 'stopped'
 
+/** More of the old files are missing in the new bucket than a person approved: the old ones may be the last copy. */
+export const FILES_MISSING_CODE = 'files_missing'
+/** The pass threw; the log says what. */
+export const PASS_FAILED_CODE = 'pass_failed'
+type WaitingCode = OriginalErasureRefusal | typeof FILES_MISSING_CODE
+
 type Refused = { readonly kind: 'refused'; readonly reason: OriginalErasureRefusal }
 type Held<T> = { readonly kind: 'ok'; readonly value: T } | Refused
 
@@ -90,9 +98,17 @@ const refused = (reason: OriginalErasureRefusal): Refused => ({ kind: 'refused',
 /** What an erasure deletes, as its record keeps it: `contents` is the object's `opsEraseDigest`, `null` for an empty one. */
 const erasurePlan = z.object({
 	objects: z.array(z.object({ name: z.string().min(1), contents: z.string().nullable() }).strict()),
-	bucket: z.object({ name: z.string().min(1), listing: z.string() }).strict().nullable(),
+	bucket: z.object({ name: z.string().min(1), listing: z.string(), missing: z.number().int().nonnegative() }).strict().nullable(),
 }).strict()
 type ErasurePlan = z.infer<typeof erasurePlan>
+
+/** What a person approves: the move, everything the erasure deletes, and how many of the files nothing else holds. */
+const planDigest = (moveId: string, { objects, bucket }: ErasurePlan): string =>
+	sha256Hex(JSON.stringify([
+		moveId,
+		objects.map(({ name, contents }) => [name, contents]),
+		bucket === null ? null : [bucket.name, bucket.listing, bucket.missing],
+	]))
 
 interface Planned {
 	readonly dto: DataOriginalsPlan
@@ -148,7 +164,7 @@ export async function startOriginalErasure(deps: OriginalErasureDeps, input: Sta
 	})
 }
 
-/** Stop the environment's running erasure before its next deletion; `null` when none runs. What it deleted stays deleted. */
+/** Stop the environment's running erasure before its next step; `null` when none runs. What it deleted stays deleted. */
 export async function stopOriginalErasure(
 	deps: { repositories: Pick<ControlRepositories, 'originalErasures'> },
 	target: OpsTarget,
@@ -174,14 +190,21 @@ export async function advanceOriginalErasure(deps: OriginalErasureDeps, id: stri
 export async function runOriginalErasures(deps: OriginalErasureDeps & { readonly clock: () => number }): Promise<void> {
 	if (deps.files?.eraseOutside === undefined) return
 	for (const row of await deps.repositories.originalErasures.listRunning(ERASURE_PASS_ENVIRONMENTS)) {
-		const end = deps.clock() + ERASURE_PASS_MS
 		const name = `${row.app_id}/${row.env}`
+		let end: number | null = null
+		const passSpent = (): boolean => {
+			end ??= deps.clock() + ERASURE_PASS_MS
+			return deps.clock() >= end
+		}
 		try {
-			const advance = await advanceOriginalErasure({ ...deps, passSpent: deps.passSpent ?? (() => deps.clock() >= end) }, row.id)
+			// Before the attempt: one that is busy or throws goes behind the others too.
+			await deps.repositories.originalErasures.attempted(row.id)
+			const advance = await advanceOriginalErasure({ ...deps, passSpent: deps.passSpent ?? passSpent }, row.id)
 			console.info(`original erasure: ${name} ${advance}`)
 		} catch (error) {
 			// The message only: an error object may carry a request, and so a key.
 			console.warn(`original erasure: ${name} failed: ${error instanceof Error ? error.message : 'unknown error'}`)
+			await deps.repositories.originalErasures.attempted(row.id, PASS_FAILED_CODE)
 		}
 	}
 }
@@ -257,7 +280,8 @@ interface Proof {
 	readonly restore: RestoreRow
 	readonly files: ProviderFilesRelocation
 	/** `files.eraseOutside` of this environment. */
-	readonly eraseOutside: (bucket: string) => Promise<{ readonly deleted: number; readonly gone: boolean }>
+	readonly eraseOutside: (bucket: string, keys: readonly string[]) => Promise<{ readonly gone: boolean }>
+	readonly sources: readonly string[]
 	readonly serving: string
 	readonly servingLedger: readonly OpsMigration[]
 	readonly backup: BackupRow
@@ -287,7 +311,11 @@ async function prove(access: Access): Promise<Held<Proof>> {
 	if ((await recordedFilesLocation(deps, target)) !== relocation.target_location) return refused('move_unsettled')
 	const { object: serving } = await recordedObjects(deps, target)
 	// A moved environment serves a clone of its own name; one of the old names in the jurisdiction is the empty object.
-	if (relocation.source_objects.split(',').includes(serving)) return refused('move_unsettled')
+	const sources = relocation.source_objects.split(',')
+	if (sources.includes(serving)) return refused('move_unsettled')
+	// Without the object the move dumped among them, nothing below would compare what the copy came from.
+	if (!sources.includes(restore.original)) return refused('copy_unproven')
+	if (files.bucketName(target, relocation.source_location) !== relocation.source_bucket) return refused('bucket_not_outside')
 	if ((await recordedMaintenance(deps, target)) !== 'open') return refused('not_open')
 
 	const buckets = await access.files((signal) => Promise.all([files.bound(target, signal), files.location(relocation.source_bucket, signal)]))
@@ -309,7 +337,8 @@ async function prove(access: Access): Promise<Held<Proof>> {
 			relocation,
 			restore,
 			files,
-			eraseOutside: (bucket) => eraseOutside(target, bucket, access.signal),
+			eraseOutside: (bucket, keys) => eraseOutside(target, bucket, keys, access.signal),
+			sources,
 			serving,
 			servingLedger: view.migrations,
 			backup,
@@ -323,7 +352,7 @@ interface Listing {
 	readonly bytes: number
 	/** The SHA-256 of every key, size and etag, in key order. */
 	readonly digest: string
-	readonly sizes: ReadonlyMap<string, number>
+	readonly objects: readonly ProviderFilesObject[]
 }
 
 async function list(access: Access, files: ProviderFilesRelocation, bucket: string): Promise<Held<Listing>> {
@@ -348,21 +377,44 @@ async function listingOf(objects: readonly ProviderFilesObject[]): Promise<Listi
 		files: objects.length,
 		bytes: objects.reduce((sum, { size }) => sum + size, 0),
 		digest: [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
-		sizes: new Map(objects.map(({ key, size }) => [key, size])),
+		objects,
 	}
 }
 
 /** The platform's own objects in a files bucket: maintenance state and backups, which the application never stored. */
 const PLATFORM_PREFIX = '__fabrika/'
 
+interface Compared {
+	readonly source: Listing
+	/** Keys the bucket in the jurisdiction holds in the same size, and the platform's own. */
+	readonly covered: readonly string[]
+	/** The application's keys it does not hold so: the old bucket may have the last copy. */
+	readonly missing: readonly string[]
+}
+
+async function compareBuckets(access: Access, { files, relocation }: Pick<Proof, 'files' | 'relocation'>): Promise<Held<Compared>> {
+	const source = await list(access, files, relocation.source_bucket)
+	if (source.kind !== 'ok') return source
+	const target = await list(access, files, relocation.target_bucket)
+	if (target.kind !== 'ok') return target
+	const sizes = new Map(target.value.objects.map(({ key, size }) => [key, size]))
+	const covered: string[] = []
+	const missing: string[] = []
+	for (const { key, size } of source.value.objects) {
+		if (key.startsWith(PLATFORM_PREFIX) || sizes.get(key) === size) covered.push(key)
+		else missing.push(key)
+	}
+	return { kind: 'ok', value: { source: source.value, covered, missing } }
+}
+
 async function plan(access: Access): Promise<Held<Planned>> {
 	const proved = await prove(access)
 	if (proved.kind !== 'ok') return proved
-	const { relocation, restore, files, serving, servingLedger, backup, sourceAt } = proved.value
+	const { relocation, restore, sources, serving, servingLedger, backup, sourceAt } = proved.value
 
 	const objects: DataOriginalObject[] = []
 	const erases: ErasurePlan['objects'] = []
-	for (const name of (relocation.source_objects ?? '').split(',')) {
+	for (const name of sources) {
 		const looked = await access.look(name)
 		if (looked.kind !== 'ok') return looked
 		const contents = looked.value
@@ -378,58 +430,62 @@ async function plan(access: Access): Promise<Held<Planned>> {
 			sizeBytes: contents.sizeBytes,
 			rows: contents.tables.reduce((sum, { rows }) => sum + rows, 0),
 			tables: contents.tables,
+			entries: contents.entries,
 		})
 		erases.push({ name, contents: empty ? null : opsEraseDigest(contents) })
 	}
 
 	let bucket: DataOriginalsPlan['bucket'] = null
-	let listing: string | null = null
+	let erasedBucket: ErasurePlan['bucket'] = null
 	if (sourceAt !== null) {
-		const source = await list(access, files, relocation.source_bucket)
-		if (source.kind !== 'ok') return source
-		const target = await list(access, files, relocation.target_bucket)
-		if (target.kind !== 'ok') return target
-		const missing = [...source.value.sizes].filter(([key, size]) => !key.startsWith(PLATFORM_PREFIX) && target.value.sizes.get(key) !== size)
+		const compared = await compareBuckets(access, proved.value)
+		if (compared.kind !== 'ok') return compared
+		const { source, missing } = compared.value
 		bucket = {
 			name: relocation.source_bucket,
 			location: sourceAt,
-			files: source.value.files,
-			bytes: source.value.bytes,
+			files: source.files,
+			bytes: source.bytes,
 			missing: missing.length,
 		}
-		listing = source.value.digest
+		erasedBucket = { name: relocation.source_bucket, listing: source.digest, missing: missing.length }
 	}
 	if (bucket === null && objects.every(({ empty }) => empty)) return refused('nothing_left')
 
-	const plan: ErasurePlan = { objects: erases, bucket: listing === null ? null : { name: relocation.source_bucket, listing } }
+	const plan: ErasurePlan = { objects: erases, bucket: erasedBucket }
 	return {
 		kind: 'ok',
 		value: {
 			erases: plan,
 			dto: {
-				digest: sha256Hex(JSON.stringify([
-					relocation.operation_id,
-					plan.objects.map(({ name, contents }) => [name, contents]),
-					plan.bucket === null ? null : [plan.bucket.name, plan.bucket.listing],
-				])),
+				digest: planDigest(relocation.operation_id, plan),
 				moveId: relocation.operation_id,
 				jurisdiction: relocation.target_location,
 				objects,
 				bucket,
-				serving: { object: serving, bucket: relocation.target_bucket, backupId: backup.id, backupAt: backup.created_at },
+				serving: {
+					object: serving,
+					bucket: relocation.target_bucket,
+					backupId: backup.id,
+					backupAt: backup.created_at,
+					rows: dumpedRows(backup.table_rows)?.reduce((sum, { rows }) => sum + rows, 0) ?? null,
+				},
 			},
 		},
 	}
 }
 
+/** The rows a dump recorded by table. It records `sqlite_sequence` too, which no object counts. */
+const dumpedRows = (tableRows: string | null) => readTableRows(tableRows)?.filter(({ name }) => name !== 'sqlite_sequence') ?? null
+
 /**
  * Whether the original holds, table by table, the rows the move's dump recorded, which is what the move loaded into the
- * new object and compared by hash. A dump records `sqlite_sequence` too, which no object counts.
+ * new object and compared by hash.
  */
 async function holdsTheDump(deps: OriginalErasureDeps, moveId: string, contents: OpsEraseContents): Promise<boolean> {
-	const dumped = readTableRows((await deps.repositories.backups.getForOperation(moveId))?.table_rows ?? null)
+	const dumped = dumpedRows((await deps.repositories.backups.getForOperation(moveId))?.table_rows ?? null)
 	if (dumped === null) return false
-	const recorded = new Map(dumped.filter(({ name }) => name !== 'sqlite_sequence').map(({ name, rows }) => [name, rows]))
+	const recorded = new Map(dumped.map(({ name, rows }) => [name, rows]))
 	return recorded.size === contents.tables.length && contents.tables.every(({ name, rows }) => recorded.get(name) === rows)
 }
 
@@ -446,10 +502,35 @@ class Pass {
 	async run(): Promise<OriginalErasureAdvance> {
 		const proved = await prove(this.access)
 		if (proved.kind !== 'ok') return await this.waits(proved.reason)
-		if (proved.value.relocation.operation_id !== this.row.operation_id) return await this.waits('not_moved')
+		const { relocation, eraseOutside, sourceAt } = proved.value
+		if (relocation.operation_id !== this.row.operation_id) return await this.waits('not_moved')
+		const { bucket } = this.erases
+		if (planDigest(relocation.operation_id, this.erases) !== this.row.digest || (bucket !== null && bucket.name !== relocation.source_bucket)) {
+			throw new Error('the recorded plan is not the one that was approved')
+		}
+		// Both buckets are compared before the pass deletes anything, the rows included.
+		let keys: readonly string[] = []
+		if (sourceAt !== null) {
+			if (bucket === null) return await this.fails(BUCKET_CHANGED_CODE)
+			const compared = await compareBuckets(this.access, proved.value)
+			if (compared.kind !== 'ok') return await this.waits(compared.reason)
+			const { source, covered, missing } = compared.value
+			if (!this.approved(source, bucket.listing)) return await this.fails(BUCKET_CHANGED_CODE)
+			if (missing.length > bucket.missing) return await this.waits(FILES_MISSING_CODE)
+			// The files without another copy go last, so until only they are left none of them is gone and their count compares.
+			keys = [...covered, ...missing]
+		}
 		const stopped = await this.objects()
 		if (stopped !== null) return stopped
-		return await this.bucket(proved.value)
+		if (sourceAt === null || bucket === null) return await this.ends()
+		return await this.bucket(bucket.name, keys, eraseOutside)
+	}
+
+	/** Whether the old bucket holds only what was approved: all of it at first, and what is left of it later. */
+	private approved(source: Listing, listing: string): boolean {
+		if (this.row.step === 'objects') return source.digest === listing
+		const after = (this.row.created_at + 1) * 1000
+		return source.objects.every(({ modifiedAt }) => modifiedAt !== undefined && modifiedAt < after)
 	}
 
 	/** Erases each object that still holds exactly what was approved; `null` once all of them are empty. */
@@ -471,26 +552,16 @@ class Pass {
 		return null
 	}
 
-	private async bucket({ files, eraseOutside, sourceAt }: Proof): Promise<OriginalErasureAdvance> {
-		const { bucket } = this.erases
-		if (sourceAt === null) return await this.ends()
-		if (bucket === null) return await this.fails(BUCKET_CHANGED_CODE)
-		if (this.row.step === 'objects') {
+	private async bucket(name: string, keys: readonly string[], eraseOutside: Proof['eraseOutside']): Promise<OriginalErasureAdvance> {
+		if (this.row.step === 'objects' && !(await this.written((fence) => this.erasures.toBucket(this.row, fence)))) return 'ended'
+		for (let start = 0;; start += ERASURE_STEP_FILES) {
 			const halted = await this.halted()
 			if (halted !== null) return halted
-			const listed = await list(this.access, files, bucket.name)
-			if (listed.kind !== 'ok') return await this.waits(listed.reason)
-			if (listed.value.digest !== bucket.listing) return await this.fails(BUCKET_CHANGED_CODE)
-			if (!(await this.written((fence) => this.erasures.toBucket(this.row, fence)))) return 'ended'
-		}
-		for (;;) {
-			const halted = await this.halted()
-			if (halted !== null) return halted
-			const step = await this.access.files(() => eraseOutside(bucket.name))
+			const some = keys.slice(start, start + ERASURE_STEP_FILES)
+			const step = await this.access.files(() => eraseOutside(name, some))
 			if (step.kind !== 'ok') return await this.waits(step.reason)
-			const { deleted, gone } = step.value
-			if (deleted > 0 && !(await this.written((fence) => this.erasures.deletedFiles(this.row, deleted, fence)))) return 'ended'
-			if (gone) return await this.ends()
+			if (some.length > 0 && !(await this.written((fence) => this.erasures.deletedFiles(this.row, some.length, fence)))) return 'ended'
+			if (step.value.gone) return await this.ends()
 		}
 	}
 
@@ -498,7 +569,7 @@ class Pass {
 		return this.deps.repositories.originalErasures
 	}
 
-	/** Before each deletion: whether a person stopped the erasure, the pass is over or the lease is gone. */
+	/** Before each step: whether a person stopped the erasure, the pass is over or the lease is gone. */
 	private async halted(): Promise<'ended' | 'paused' | null> {
 		if (this.deps.passSpent?.() === true) return 'paused'
 		const state = (await this.erasures.get(this.row.id))?.state
@@ -506,7 +577,7 @@ class Pass {
 		return state === 'running' ? null : 'ended'
 	}
 
-	private async waits(code: OriginalErasureRefusal): Promise<OriginalErasureAdvance> {
+	private async waits(code: WaitingCode): Promise<OriginalErasureAdvance> {
 		return (await this.written((fence) => this.erasures.waits(this.row, code, fence))) ? 'waiting' : 'ended'
 	}
 

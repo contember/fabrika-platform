@@ -24,6 +24,8 @@ export interface DataOriginalObject {
 	readonly sizeBytes: number
 	readonly rows: number
 	readonly tables: readonly { readonly name: string; readonly rows: number }[]
+	/** What it holds beside its tables: entries of its key-value store. */
+	readonly entries: number
 }
 
 export interface DataOriginalBucket {
@@ -52,6 +54,8 @@ export interface DataOriginalsPlan {
 		readonly bucket: string
 		readonly backupId: string
 		readonly backupAt: number
+		/** The rows that backup holds; `null` when it recorded none. Far fewer than the original's ask for a look. */
+		readonly rows: number | null
 	}
 }
 
