@@ -48,6 +48,8 @@ import { type StepOutcome, walkSteps, writeEach } from './steps'
 const ENTRY_CALLS = 2
 const removalCalls = (roles: number): number => 1 + ENTRY_CALLS * roles
 const MAX_ENTRIES = MAX_IAM_CALLS / ENTRY_CALLS
+/** What a list may hold to be read at all; `admit` says how much of it one request carries. */
+const MAX_LISTED = 1000
 
 const email = firstGrant.shape.email
 /** A role a person holds: the grant of exactly this role in exactly this place. */
@@ -57,7 +59,7 @@ const roleAfter = firstGrant.omit({ email: true })
 
 const ACCOUNT_STATES = ['enabled', 'disabled', 'internal'] as const
 
-const entries = <T extends z.ZodTypeAny>(entry: T) => z.array(entry).min(1).max(MAX_ENTRIES).optional()
+const entries = <T extends z.ZodTypeAny>(entry: T) => z.array(entry).min(1).max(MAX_LISTED).optional()
 
 const peopleInput = z.object({
 	appId: appIdField,

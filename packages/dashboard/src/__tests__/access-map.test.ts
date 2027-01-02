@@ -87,6 +87,13 @@ const section = (env: AppEnvDto, people = false, holders: RoleHolders | null = n
 	}, createElement(AccessMapSection, { env, people, holders })))
 
 describe('the access map in the console', () => {
+	test('a role that lets its holder give others says which', () => {
+		const given = { role: 'guest', scope: 'org', may: ['notes.read'] }
+		expect(roleSummary({ ...EDITOR, mayGive: [given] })).toEndWith(' · may give others: guest')
+		expect(roleSummary({ ...ADMIN, managesPeople: true })).toEndWith(' · may give others: any app-wide role within their own actions')
+		expect(roleSummary(EDITOR)).not.toContain('may give')
+	})
+
 	test('a role says where it is granted, who assigns it and how many actions it holds', () => {
 		expect(roleSummary(EDITOR)).toBe('in each org, assigned by owner and to the creator of each new org · 2 actions')
 		expect(roleSummary(ADMIN)).toBe('app-wide, granted globally, external people too · 1 action')

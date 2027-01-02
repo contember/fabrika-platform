@@ -571,6 +571,20 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(again.id, w.ada)).state).toBe('executed')
 		})
 
+		test('a role held again that lets its holder give others says so, though the request gives none', async () => {
+			const w = await world()
+			await earlierHolder(w, w.cy, 'owner')
+			const request = await w.ask([])
+			const shown = await getApprovalRequestUseCase(await w.person(w.ada), request.id)
+			expect(shown.description.steps?.flatMap(({ facts }) => facts)).toContainEqual({
+				label: 'Role owner may give others',
+				value: {
+					text: 'editor, in a workspace (may notes.read, notes.write); owner, in a workspace (may notes.delete, notes.read, notes.write)',
+					agent: true,
+				},
+			})
+		})
+
 		test('one who does not administer the application in IAM neither confirms a role given back nor reads to whom', async () => {
 			const w = await world()
 			await earlierHolder(w, w.cy)

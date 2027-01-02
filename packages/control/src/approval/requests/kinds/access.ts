@@ -119,17 +119,21 @@ export const earlierHolders = z.object({
 	more: z.boolean(),
 	/** The named policies of IAM's own that some of them hold, which no schema write removes. */
 	policies: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
+	/** Of the roles they hold, the ones that let their holder give others; absent when none does. */
+	giving: z.array(roleSchema).optional(),
 })
 type EarlierHolders = z.infer<typeof earlierHolders>
 
 /** Null where Control reaches no IAM to read them from, which the page then says. */
-export async function earlierHoldersOf(c: RequestKindContext, app: string, declared: readonly string[]): Promise<EarlierHolders | null> {
+export async function earlierHoldersOf(c: RequestKindContext, app: string, declared: readonly AccessMapRoleDto[]): Promise<EarlierHolders | null> {
 	if (c.iamGrants === undefined) return null
 	const { items, more } = await c.iamGrants.grantsAt(app)
 	const policies = (await c.iamGrants.rolesAt(app)).filter(({ key, origin }) => origin === 'custom' && items.some(({ roleKey }) => roleKey === key))
 		.map(({ key, permissions }) => ({ key, permissions }))
-	const gives = (roleKey: string): boolean => roleKey === ADMIN_ROLE || declared.includes(roleKey) || policies.some(({ key }) => key === roleKey)
-	return { grants: items.filter(({ roleKey }) => roleKey === null || gives(roleKey)), more, policies }
+	const gives = (roleKey: string): boolean =>
+		roleKey === ADMIN_ROLE || declared.some(({ role }) => role === roleKey) || policies.some(({ key }) => key === roleKey)
+	const giving = declared.filter((role) => givesOnText(role) !== null && items.some(({ roleKey }) => roleKey === role.role))
+	return { grants: items.filter(({ roleKey }) => roleKey === null || gives(roleKey)), more, policies, ...(giving.length === 0 ? {} : { giving }) }
 }
 
 const counts = ({ expiresAt }: Pick<HeldGrant, 'expiresAt'>): boolean => expiresAt === null || expiresAt > nowSeconds()
@@ -162,6 +166,7 @@ export function earlierFacts(earlier: EarlierHolders | undefined, app: string): 
 			),
 		})),
 		...policies,
+		...roleFacts((earlier.giving ?? []).filter(({ role }) => held.has(role))),
 		issuedByThem(app),
 	]
 }

@@ -216,7 +216,7 @@ async function deployBeforeOf(
 	input: SetupInput,
 	commit: string,
 	registration: z.infer<typeof newRegistration>,
-): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[]; readonly declared: readonly string[] }> {
+): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[]; readonly declared: readonly AccessMapRoleDto[] }> {
 	const { application } = input
 	const { source } = registration
 	try {
@@ -246,7 +246,7 @@ async function deployBeforeOf(
 				changes,
 			},
 			roles: rolesOf(grantsOf(input), access, (reason) => new CommitRefused(reason)),
-			declared: access.roles.map(({ role }) => role),
+			declared: access.roles,
 		}
 	} catch (cause) {
 		// The reason tells what the repository holds, which the requester may not read through Control: the log keeps it.
