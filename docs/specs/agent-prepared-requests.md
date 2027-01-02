@@ -278,10 +278,11 @@ An unconfirmed earlier update is finished by a person first.
 ### The mail gate
 
 A rule is asked for one environment and one recipient domain, or any. The rule of every application reaches them all, so
-asking for it takes a global `access.request`, and the strictest settings of every environment decide, a deleted protected
+asking for it takes a global `access.request` or `mail.manage`, and the strictest settings of every environment decide, a deleted protected
 one's included. The page lists the narrower rules, which decide first, and the wider ones, which decide where this one is
 not, and says so where the installation has no mail transport and every message waits for a person. The write holds only
-over the action the person saw, since no lease guards a rule.
+over the rules the person saw: every change of a rule, a direct one too, runs under one lease. Without a mail relay a
+rule decides nothing, so the request is refused.
 
 Releasing a held message and sending again a failed one, or one whose outcome is unknown over a transport that recognises
 a repeat, name one message the environment itself sent; another's answers as an absent one. Without a transport both are

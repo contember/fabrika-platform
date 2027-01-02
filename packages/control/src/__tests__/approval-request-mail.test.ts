@@ -264,6 +264,17 @@ describe('a mail rule as an approval request', () => {
 		}
 	})
 
+	test('another rule that changed at the last moment stops it, a second request approved at the same time included', async () => {
+		const w = await world()
+		await w.rule('notes@prod', '*', 'hold')
+		await w.rule('*', '*', 'hold')
+		const own = await w.ask('mail.rules.remove', { ...NOTES, domain: '*' })
+		const all = await w.ask('mail.rules.remove', { appId: 'billing', env: 'prod', everyApplication: true, domain: '*' }, WIDE)
+		const states = (await Promise.all([w.decide(own.id), w.decide(all.id)])).map((row) => row.state)
+		expect(states.filter((state) => state === 'executed')).toHaveLength(1)
+		expect(await w.decides('notes@prod', 'example.com')).toBe('hold')
+	})
+
 	test('one whose end was not seen is settled by what the rules say', async () => {
 		const w = await world()
 		const replace = w.db.mailRules.replace.bind(w.db.mailRules)
@@ -314,11 +325,12 @@ describe('one message as an approval request', () => {
 	test('a message whose outcome is unknown goes again only where the provider recognises the repeat', async () => {
 		const once = await world()
 		const { id } = await once.ask('mail.messages.requeue', { ...NOTES, messageId: await once.message('notes@prod', 'unknown') })
-		expect(await once.page(id)).toContain('the recipient may have it already')
+		expect(await once.page(id)).toContain('the recipient may have it already. It goes to the mail provider again, so it can arrive twice')
 		const twice = await world({ idempotent: false })
 		expect((await status(twice.ask('mail.messages.requeue', { ...NOTES, messageId: await twice.message('notes@prod', 'unknown') }))).status).toBe(409)
 		const none = await world({ relay: false })
 		expect((await status(none.ask('mail.messages.release', { ...NOTES, messageId: await none.message('notes@prod', 'held') }))).status).toBe(503)
+		expect((await status(none.ask('mail.rules.set', { ...NOTES, domain: '*', action: 'hold' }))).status).toBe(503)
 	})
 
 	test('a message decided meanwhile closes the request, and an interrupted one is settled by its state', async () => {
@@ -335,11 +347,11 @@ describe('one message as an approval request', () => {
 		const requests = w.db.approvalRequests
 		const start = requests.startExecution.bind(requests)
 		requests.startExecution = async (...of) => {
-			await w.d1.prepare(`UPDATE mail_messages SET state = 'unknown', attempts = 1, updated_at = 9 WHERE id = ?`).bind(again).run()
+			await w.d1.prepare(`UPDATE mail_messages SET error_code = 'later' WHERE id = ?`).bind(again).run()
 			return start(...of)
 		}
 		expect((await w.decide(second.id)).state).toBe('failed')
-		expect(await w.stateOf(again)).toBe('unknown')
+		expect(await w.stateOf(again)).toBe('failed')
 		requests.startExecution = start
 
 		const release = w.db.mailMessages.release.bind(w.db.mailMessages)

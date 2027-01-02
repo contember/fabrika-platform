@@ -158,6 +158,7 @@ import { sourceConnectionList } from './github/connections/status'
 import { appScope, controlPublicOrigin } from './iam'
 import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
+import { changingMailRules } from './mail-relay/rules'
 import { operationDeploys } from './run-lifecycle'
 import { secretValuesKeptBy } from './secret-resolver'
 import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, iamSchemaDeps, vault } from './services'
@@ -755,7 +756,12 @@ export function createControlRpcRouter(
 				),
 				remove: rpc.procedure.input(mailId).require(CONTROL_ACTIONS.MAIL_MANAGE).mutation(({ ctx, input }) =>
 					controlCall(async () => {
-						if (!(await mailContext(ctx).repositories.mailRules.remove(input.id))) fail(404, 'mail rule not found')
+						const { mailRules, registry } = mailContext(ctx).repositories
+						const removed = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (lease) => {
+							lease.assertHeld()
+							return mailRules.remove(input.id)
+						})
+						if (!removed) fail(404, 'mail rule not found')
 						return { ok: true }
 					})
 				),
@@ -1181,7 +1187,11 @@ async function setMailRule(c: MailUseCaseContext, input: z.infer<typeof setMailR
 	if (coordinates !== null && (await c.repositories.registry.getAppEnv(coordinates.app, coordinates.env)) === null) {
 		fail(400, `no application environment ${input.scope}`)
 	}
-	return toMailRuleDto(await c.repositories.mailRules.upsert({ id: uuidv7(), ...input }, nowSeconds()))
+	const { mailRules, registry } = c.repositories
+	return changingMailRules(registry.namespaceLocks(), new AbortController().signal, async (lease) => {
+		lease.assertHeld()
+		return toMailRuleDto(await mailRules.upsert({ id: uuidv7(), ...input }, nowSeconds()))
+	})
 }
 
 async function listDataOperationsUseCase(c: DataUseCaseContext, input: DataOperationListInput): Promise<CursorList<DataOperationDto>> {

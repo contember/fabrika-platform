@@ -70,19 +70,21 @@ export interface MailMessageListFilter {
 	limit: number
 }
 
+/** A message as a person saw it when they decided to send it again. */
+export interface MailMessageSeen {
+	readonly state: MailMessageState
+	readonly attempts: number
+	readonly updatedAt: number
+	readonly errorCode: string | null
+	readonly decidedBy: string | null
+}
+
 /**
  * The relay's messages. With `objects` (the Worker, whose D1 row holds at most 2,000,000 bytes) every message keeps
  * its content in an object its row names; without (Postgres) in the row. The object is written before its row and
  * removed before its row lets go of it, so a row never names a missing object, except one whose purge was interrupted,
  * which reads as purged. An object whose row never committed is collected by `collectUploads`.
  */
-/** A message as a person saw it when they decided to send it again. */
-export interface MailMessageSeen {
-	readonly state: MailMessageState
-	readonly attempts: number
-	readonly updatedAt: number
-}
-
 export class MailMessageRepository {
 	constructor(
 		private readonly d1: SqlDatabase,
@@ -227,9 +229,17 @@ export class MailMessageRepository {
 			.prepare(
 				`UPDATE mail_messages SET state = 'queued', attempts = 0, next_attempt_at = NULL, decided_by = ?, updated_at = ?
 				WHERE id = ? AND ${CONTENT_KEPT} AND state IN (${states.map(() => '?').join(', ')})
-				${seen === undefined ? '' : 'AND state = ? AND attempts = ? AND updated_at = ?'}`,
+				${
+					seen === undefined ? '' : `AND state = ? AND attempts = ? AND updated_at = ? AND COALESCE(error_code, '') = ? AND COALESCE(decided_by, '') = ?`
+				}`,
 			)
-			.bind(decidedBy, now, id, ...states, ...(seen === undefined ? [] : [seen.state, seen.attempts, seen.updatedAt]))
+			.bind(
+				decidedBy,
+				now,
+				id,
+				...states,
+				...(seen === undefined ? [] : [seen.state, seen.attempts, seen.updatedAt, seen.errorCode ?? '', seen.decidedBy ?? '']),
+			)
 			.run()
 		return result.meta.changes > 0
 	}

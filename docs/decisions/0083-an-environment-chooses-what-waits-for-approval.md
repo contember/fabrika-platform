@@ -447,7 +447,7 @@ checks the approver as it does today.
   what a takeover does to what the resource holds.
 - **The mail gate** (`mail.rules.set`, `mail.rules.remove`, `mail.messages.release`, `mail.messages.requeue`, ADR-0019 §8) is
   asked for an application's environment and carried out with a global `mail.manage`. A rule is the environment's own;
-  one of every application takes a global `access.request` to ask for, and every environment judges it. The page names the
+  one of every application takes a global `access.request` or `mail.manage` to ask for, and every environment judges it. The page names the
   rules that decide before it and in its place, and says where no transport exists, so no rule decides. A message is one the environment sent: an installation service's, which
   carries one-time links, no request reaches, and no page shows a recipient, a subject or a text.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`

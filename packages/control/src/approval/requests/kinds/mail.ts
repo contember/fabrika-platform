@@ -3,6 +3,7 @@
 // An installation service's mail, which carries sign-in links, no request reaches.
 
 import type { AuthContext } from '@fabrika/auth'
+import { canonicalJson } from '@fabrika/auth-core'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
 import { isProxyHost } from '@fabrika/proxy-core/manifest'
@@ -12,6 +13,7 @@ import { runActor } from '../../../api/runs'
 import type { ControlRegistryRepository, MailMessageRow, MailRuleAction, MailRuleRow } from '../../../db'
 import { hasMailContent } from '../../../db'
 import { type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from '../../../mail-relay/queue'
+import { changingMailRules } from '../../../mail-relay/rules'
 import { type RequestActionContext, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import type { JudgedEnvironment } from '../rules'
 import { agentText, appIdField, envField, observed, outcomeOf, ownText, timeText } from './shared'
@@ -28,7 +30,10 @@ const mailKind = {
 	coordinates: ({ appId, env }: { readonly appId: string; readonly env: string }) => ({ appId, env }),
 } as const
 
-const hasTransport = (c: RequestActionContext) => (c.mailRelay?.sender ?? null) !== null
+/** Without a relay applications send by themselves: no rule decides anything, and no message is here. */
+function relayOf(c: RequestActionContext): Pick<MailRelay, 'queue' | 'sender'> {
+	return c.mailRelay ?? fail(503, 'this installation runs no mail relay, so no mail passes through it')
+}
 
 // ── Rules ─────────────────────────────────────────────────────────────────────
 
@@ -80,13 +85,30 @@ async function rulesAround(c: RequestKindContext, input: RuleTarget): Promise<z.
 
 const rulesBeforeOf = async (c: RequestActionContext, input: RuleTarget): Promise<RuleBefore> => ({
 	...(await rulesAround(c, input)),
-	transport: hasTransport(c),
+	transport: relayOf(c).sender !== null,
 })
 
 const reachOfRule = async (registry: ControlRegistryRepository, input: RuleTarget): Promise<readonly JudgedEnvironment[]> =>
 	input.everyApplication === true ? registry.listJudgingEnvironments() : []
 
-function admitRule(input: RuleTarget, requester: AuthContext): void {
+/** Runs `write` only while every rule around it is as the page said. */
+async function writeAsSeen(
+	c: RequestActionContext,
+	input: RuleTarget,
+	before: RuleBefore,
+	signal: AbortSignal,
+	write: () => Promise<boolean>,
+): Promise<void> {
+	const { transport: _, ...seen } = before
+	await changingMailRules(c.repositories.registry.namespaceLocks(), signal, async (lease) => {
+		const same = canonicalJson(await rulesAround(c, input)) === canonicalJson(seen)
+		lease.assertHeld()
+		if (!same || !(await write())) fail(409, 'a mail rule changed while the request was executed, so nothing was done; ask again')
+	})
+}
+
+function admitRule(c: RequestActionContext, input: RuleTarget, requester: AuthContext): void {
+	relayOf(c)
 	if (input.everyApplication === true && !requester.can(CONTROL_ACTIONS.ACCESS_REQUEST) && !requester.can(CONTROL_ACTIONS.MAIL_MANAGE)) {
 		fail(403, `a rule of every application is asked for with a global \`${CONTROL_ACTIONS.ACCESS_REQUEST}\``)
 	}
@@ -144,17 +166,15 @@ export const setMailRuleKind = requestKind<z.infer<typeof setInput>, RuleBefore>
 	input: setInput,
 	before: ruleBefore,
 	alsoReaches: reachOfRule,
-	admit: async (_c, input, requester) => admitRule(input, requester),
+	admit: async (c, input, requester) => admitRule(c, input, requester),
 	captureBefore: rulesBeforeOf,
 	admitBefore: async (input, { current }) => {
 		if (current?.action === input.action) fail(409, 'the rule says so already; nothing to approve')
 	},
-	execute: (c, input, _execution, { current }) =>
+	execute: (c, input, execution, before) =>
 		outcomeOf(async () => {
 			const rule = { id: uuidv7(), scope: scopeOf(input), domain: input.domain, action: input.action }
-			if (!(await c.repositories.mailRules.replace(rule, current?.action ?? null, nowSeconds()))) {
-				fail(409, 'the rule changed while the request was executed, so it was not set; ask again')
-			}
+			await writeAsSeen(c, input, before, execution.signal, () => c.repositories.mailRules.replace(rule, before.current?.action ?? null, nowSeconds()))
 			return { scope: rule.scope, domain: rule.domain, action: rule.action }
 		}),
 	follow: async (c, input) => {
@@ -170,16 +190,16 @@ export const removeMailRuleKind = requestKind<RuleTarget, RuleBefore>({
 	input: ruleTarget,
 	before: ruleBefore,
 	alsoReaches: reachOfRule,
-	admit: async (_c, input, requester) => admitRule(input, requester),
+	admit: async (c, input, requester) => admitRule(c, input, requester),
 	captureBefore: rulesBeforeOf,
 	admitBefore: async (input, { current }) => {
 		if (current === null) fail(409, `there is no rule of ${scopeName(scopeOf(input))} for ${domainName(input.domain)}`)
 	},
-	execute: (c, input, _execution, { current }) =>
+	execute: (c, input, execution, before) =>
 		outcomeOf(async () => {
-			if (current === null || !(await c.repositories.mailRules.removeAs(current.id, current.action))) {
-				fail(409, 'the rule changed while the request was executed, so it was not removed; ask again')
-			}
+			const { current } = before
+			await writeAsSeen(c, input, before, execution.signal, async () =>
+				current !== null && await c.repositories.mailRules.removeAs(current.id, current.action))
 			return { scope: scopeOf(input), domain: input.domain, removed: true }
 		}),
 	follow: async (c, input, _execution, before) => {
@@ -202,6 +222,8 @@ const messageBefore = z.union([
 		updatedAt: z.number(),
 		attempts: z.number(),
 		errorCode: z.string().nullable(),
+		/** Who decided it last: with the state, the attempts, the time and the error it tells one outcome from another. */
+		decidedBy: z.string().nullable(),
 		/** Whether its text is kept, without which nothing can be sent. */
 		kept: z.boolean(),
 		/** Whether anything would send it: a message queued without a transport would wait for one, however long. */
@@ -219,10 +241,6 @@ async function messageOf(c: RequestKindContext, input: MessageInput): Promise<Ma
 	return row !== null && row.sender === `${input.appId}@${input.env}` ? row : null
 }
 
-function relayOf(c: RequestActionContext): Pick<MailRelay, 'queue' | 'sender'> {
-	return c.mailRelay ?? fail(503, 'the mail relay is unavailable')
-}
-
 async function admitMessage(c: RequestActionContext, input: MessageInput): Promise<void> {
 	relayOf(c)
 	if ((await messageOf(c, input)) === null) fail(404, `${input.appId}@${input.env} sent no message ${input.messageId}`)
@@ -238,8 +256,9 @@ async function messageBeforeOf(c: RequestActionContext, input: MessageInput): Pr
 		updatedAt: row.updated_at,
 		attempts: row.attempts,
 		errorCode: row.error_code,
+		decidedBy: row.decided_by,
 		kept: hasMailContent(row),
-		transport: hasTransport(c),
+		transport: relayOf(c).sender !== null,
 		requeueable: mayRequeueMail(row, relayOf(c).sender),
 	}
 }
@@ -350,7 +369,6 @@ export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
 				before !== null && !('gone' in before) && before.state === 'unknown'
 					? 'its last attempt ended without an answer, so the recipient may have it already'
 					: 'its last attempt failed; the recipient may still have it from an earlier one that ended without an answer'
-			}. It goes to the mail provider again, which recognises a repeat only for a limited time, commonly a day: after that it can arrive twice. `
-				+ 'A message that was sent cannot be taken back',
+			}. It goes to the mail provider again, so it can arrive twice. A message that was sent cannot be taken back`,
 		}),
 })
