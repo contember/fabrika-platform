@@ -420,6 +420,12 @@ checks the approver as it does today.
   places is changed in the console. An application whose grants wait for a second administrator (`grants: person`) refuses
   the request, since IAM would hold each change for someone else. An application's own people administrators
   (`members.manage`, ADR-0012) do not decide it: they act inside the application.
+- **A named policy** (`policy`) is one request: one of IAM's own policies at an application environment as it will be, its
+  name, description and every exact action of the approved contract. Changing one changes what every holder may do, so only
+  an installation administrator decides it, as in IAM, and it always waits. The page names what it gains and loses, who holds
+  it and what they may then give others, and any of it changed before the approval closes the request `stale`. A grant names
+  its role by key alone, so one left from a deleted policy counts at once for a new one: the page names those holders. The
+  requester is not told whether a policy of the key was there. Deleting one is not part of this kind.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

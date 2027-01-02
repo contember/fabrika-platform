@@ -203,6 +203,19 @@ Each finished entry is recorded before the next one starts. An interrupted execu
 look at the entry after it, so a later change of another person's is never read as its failure, and the requester never
 reads of an entry that was not reached. Of the one entry it looks at, the outcome can say that it was so already.
 
+### Named policies
+
+A kind of its own, `policy`, sets one named policy of an environment: its name, its description and every action it
+allows. Asking does not say whether one of that key is there; the page does, with what it gains and loses, everyone who
+holds it, and what they may then give others.
+
+- Only an installation administrator decides it, as in IAM. Anyone else is not shown the request.
+- It names exact actions of the approved contract, no wildcard.
+- A change of the policy, or of who holds it, before the approval closes the request `stale`. A grant left from a deleted
+  policy of the same key counts at once, so the page names it.
+- A key that is a role's is never taken. More grants at the application than IAM answers at once refuse the approval.
+- Deleting a policy comes with the other deletions, since a deletion takes a passkey.
+
 ### Execution and its outcome
 
 Steps run in order, in the decision's call, as the approver, each with its kind's own checks and the before-state read
@@ -283,7 +296,8 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 2. The `setup` request: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
 4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting. Started right after
-   3, without waiting for its trial. Named policies and the sign-in and enrolment mails follow in one of their own.
+   3, without waiting for its trial. Named policies follow in one of their own, and the sign-in and enrolment mails after
+   them.
 5. Deleting a protected environment or its application, and the MCP audience.
 6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 

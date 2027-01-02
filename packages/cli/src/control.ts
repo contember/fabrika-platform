@@ -144,6 +144,8 @@ Usage:
   fabrika control access request-key --app=<id> --action=<action> [--action=<action>…] --label=<text>
                            --expires-in=<seconds> --wait
   fabrika control access request-people --app=<id> --env=<name> --file=<changes.json> [--wait]
+  fabrika control access request-policy --app=<id> --env=<name> --key=<key> --name=<text> [--description=<text>]
+                           --action=<action> [--action=<action>…] [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -291,6 +293,12 @@ with \`emailSignIn\`. One request carries at most 8 entries, or 5 removals; send
 carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link;
 \`--wait\` follows it instead and prints what \`requests get --wait\` does.
 
+\`access request-policy\` asks a person to set one named policy of IAM at an application environment: a role of chosen
+actions that people and keys there can be given. \`--action\` repeats and names everything the policy allows, each an exact
+action the approved contract declares; what an existing policy of that \`--key\` allows beside them is gone once it is
+approved, and so is its description without \`--description\`. It needs \`access.request\` at the app, and only an
+installation administrator decides it. Nothing says whether a policy of that key is there.
+
 Namespace placement options, each defaulting to what the preset would choose:
 
   --project=<name>                  the provider project the namespace owns; on Zerops the default is
@@ -349,7 +357,7 @@ actions at one application, never more than that person may:
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
-  request   access.request: \`access request-grant\`, \`request-people\` and \`request-key\` ask a person, and nothing else
+  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\` and \`request-key\` ask a person, and nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant
@@ -1953,11 +1961,13 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
 
 /**
  * `access request-grant`: ask a person to give a principal one role of an application environment; `access request-key`:
- * ask a person for a key; `access request-people`: ask for a change of the people of one environment (ADR-0083 §8).
+ * ask a person for a key; `access request-people`: ask for a change of the people of one environment;
+ * `access request-policy`: ask for a named policy there (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
 	if (verb === 'request-people') return requestPeople(flags, env)
+	if (verb === 'request-policy') return requestPolicy(flags, env)
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
 	const expiresIn = Number(required(flags, 'expires-in'))
 	if (!Number.isSafeInteger(expiresIn) || expiresIn <= 0) throw new Error('--expires-in must be a positive whole number of seconds')
@@ -1988,6 +1998,20 @@ const requestPeople = async (flags: Flags, env: Readonly<Record<string, string |
 		throw new Error(`${path} names the changes only: give the application and environment as --app and --env`)
 	}
 	await requestChange(controlClient(flags, env), flags, 'people', { ...changes, ...target })
+}
+
+const requestPolicy = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const permissions = flags.repeated.get('action') ?? []
+	if (permissions.length === 0) throw new Error('--action is required: each action the policy allows, e.g. --action=notes.read --action=notes.write')
+	const description = optional(flags, 'description')
+	await requestChange(controlClient(flags, env), flags, 'policy', {
+		appId: required(flags, 'app'),
+		env: required(flags, 'env'),
+		key: required(flags, 'key'),
+		name: required(flags, 'name'),
+		...(description === undefined ? {} : { description }),
+		permissions: [...permissions],
+	})
 }
 
 /**

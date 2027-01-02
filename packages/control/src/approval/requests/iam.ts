@@ -6,6 +6,7 @@
 import { type InferRpcClient, RpcError } from '@fabrika/app'
 import {
 	type CreateGrantRequest,
+	type CreatePolicyInput,
 	type DeleteGrantInput,
 	type IamAdministrationScope,
 	iamAdministrationScope,
@@ -17,6 +18,7 @@ import {
 	type ProvisionRequestedApiKeyRequest,
 	type RequestedApiKey,
 	type UpdateGrantInput,
+	type UpdatePolicyInput,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
@@ -114,6 +116,15 @@ const iamAppSchema = z.object({
 	scopes: z.array(z.object({ type: z.string(), creator: z.string().optional() })),
 	delegations: z.record(z.object({ action: z.string(), dimension: z.string(), purpose: z.enum(['members', 'creates']) })).optional(),
 })
+
+/** A named policy of IAM's own at an application (`policies.list`). */
+export const iamPolicySchema = z.object({
+	key: z.string(),
+	name: z.string(),
+	description: z.string().optional(),
+	permissions: z.array(z.string()),
+})
+export type IamPolicy = z.infer<typeof iamPolicySchema>
 
 export interface IamAppAccess extends Giving {
 	readonly roles: ReadonlyMap<string, IamAppRole>
@@ -222,6 +233,8 @@ export interface IamGrantsReader {
 	rolesAt(app: string): Promise<readonly IamRole[]>
 	/** The roles of the application's own and who may give them, as IAM holds its schema; null for one IAM knows none of. */
 	accessAt(app: string): Promise<IamAppAccess | null>
+	/** The named policies at `app`; null for an application IAM does not know. */
+	policiesAt(app: string): Promise<readonly IamPolicy[] | null>
 }
 
 const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]): CurrentGrant => ({
@@ -309,6 +322,14 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 				throw cause
 			}
 		},
+		async policiesAt(app) {
+			try {
+				return z.object({ items: z.array(iamPolicySchema) }).parse(await client.policies.list({ app })).items
+			} catch (cause) {
+				if (cause instanceof RpcError && cause.httpStatus === 404) return null
+				throw cause
+			}
+		},
 	}
 }
 
@@ -361,6 +382,8 @@ export interface IamApprover {
 	invite(input: InviteRequest): Promise<void>
 	setDisabled(input: UpdatePrincipalInput): Promise<void>
 	promote(input: PromotePrincipalInput): Promise<void>
+	createPolicy(input: CreatePolicyInput): Promise<void>
+	updatePolicy(input: UpdatePolicyInput): Promise<void>
 	/**
 	 * A key the person approved for the agent that asked (`apiKeys.provisionRequested`), encrypted to the agent's public
 	 * key; a repeat under the same request answers the same key. IAM's refusal throws as an `RpcError` with its status.
@@ -423,6 +446,12 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 		},
 		async promote(input) {
 			await client.principals.promote(input)
+		},
+		async createPolicy(input) {
+			await client.policies.create(input)
+		},
+		async updatePolicy(input) {
+			await client.policies.update(input)
 		},
 		async provisionRequestedKey(input, signal) {
 			return requestedKeySchema.parse(await clientFor(signal).apiKeys.provisionRequested(input))

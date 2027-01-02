@@ -1363,7 +1363,8 @@ other environment, before the provider prepares anything, and the write maps a r
   address is never told to the requester. Its before-state names the earlier holders a role of the commit reaches again
   (`earlierHolders`, IAM's `grants.atApp`). `people` (`kinds/people.ts`) changes who is invited, enabled and holds which role:
   `refuseApprover` compares what the request gives with `iamStandingAt`, so nobody approves more than they hold; keep a new
-  way to give access behind that check. Both walk their steps with `kinds/steps.ts`. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
+  way to give access behind that check. `policy` (`kinds/policies.ts`) sets one named policy whole; only an installation administrator
+  sees or decides it, and its before-state holds everyone the key reaches. `setup` and `people` walk their steps with `kinds/steps.ts`. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
   version may have served, `applyNarrowing` then writes the whole schema before it publishes. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;

@@ -369,6 +369,13 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   stops the rest, and what was done stays. One request carries at most 8 entries, or 5 removals: on Cloudflare a request runs at
   most 32 Workers, and each call to IAM is one (`MAX_IAM_CALLS`). Each finished entry is recorded, so an interrupted execution is settled by that
   record and by reading IAM of the next entry, and nothing is written again. An agent never reads what IAM holds, even one that could carry the change out.
+- **A named policy** (`policy`, `fabrika control access request-policy`,
+  [`kinds/policies.ts`](../../packages/control/src/approval/requests/kinds/policies.ts)) creates one of IAM's own policies at an
+  application environment or replaces it, in a request that always waits and only an installation administrator sees and
+  decides. It names exact actions of the approved contract. The page lists what the policy gains and loses, everyone who holds
+  it and what they may then give others; the request binds all of it. It is written with the approver's console token, and IAM's
+  record (`iam.policy.create`, `iam.policy.update`) names the request and its requester. An interrupted execution is settled by reading
+  the policy, and nothing is written again. The requester never learns whether the policy was there or who holds it.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days

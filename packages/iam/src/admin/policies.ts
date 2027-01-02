@@ -5,7 +5,7 @@ import { contractPatternsProblem } from '../contract-rules'
 import { RefusedWriteError, type RoleRow } from '../db'
 import { BUILTIN_ROLES } from '../roles'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
-import { knownApps, rolePermissions } from './grant-support'
+import { approvalRequestOf, knownApps, rolePermissions } from './grant-support'
 
 function toPolicyDto(row: RoleRow): PolicyDto {
 	return {
@@ -98,7 +98,7 @@ export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyIn
 			action: 'iam.policy.create',
 			resourceType: 'policy',
 			resourceId: `${app}/${key}`,
-			metadata: { app, key, permissions: parsed.permissions },
+			metadata: { app, key, permissions: parsed.permissions, ...approvalRequestOf(input) },
 		}),
 	))
 }
@@ -126,7 +126,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 			action: 'iam.policy.update',
 			resourceType: 'policy',
 			resourceId: `${app}/${key}`,
-			metadata: { app, key, permissions: parsed.permissions },
+			metadata: { app, key, permissions: parsed.permissions, ...approvalRequestOf(input) },
 		}),
 	))
 }

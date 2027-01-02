@@ -893,12 +893,15 @@ export interface ListRolesInput {
 export interface CreatePolicyInput {
 	app: string
 	policy: CreatePolicyRequest
+	/** The approval request in Control this carries out, as a grant names it. */
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface UpdatePolicyInput {
 	app: string
 	key: string
 	policy: UpdatePolicyRequest
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface PolicyIdInput {

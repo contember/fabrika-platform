@@ -7,6 +7,7 @@ import { recoverDataOperationKind, resumeAppEnvKind, setBackupScheduleKind, star
 import { createGrantKind } from './kinds/grants'
 import { provisionKeyKind } from './kinds/keys'
 import { peopleKind } from './kinds/people'
+import { policyKind } from './kinds/policies'
 import { registerAppKind } from './kinds/registration'
 import { putEnvironmentKind, updateAppKind } from './kinds/registry'
 import {
@@ -41,6 +42,7 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		recoverDataOperationKind,
 		createGrantKind,
 		peopleKind,
+		policyKind,
 		provisionKeyKind,
 	].map((kind) => [kind.kind, kind]),
 )
