@@ -631,20 +631,118 @@ for (const backend of iamAndControl) {
 			expect(await w.rolesOf(dan)).toEqual(['editor in ws-1', 'editor in ws-2', 'staff'])
 		})
 
-		test('a removal is settled by the person, not by the address they had', async () => {
+		test('a removal and an account are settled by the person, not by the address they had', async () => {
 			const w = await world()
 			await w.give(w.cy, 'support')
-			const request = await w.ask({ remove: [{ email: 'cy@example.test' }] })
-			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
-			const moved = { ...w.iamGrants, personByEmail: () => Promise.resolve(null) }
-			await sweepApprovalRequests({
-				repositories: w.db,
-				lock: w.locks,
-				iamGrants: moved,
-				provider: fakeControlProvider,
-				now: () => Math.floor(Date.now() / 1000) + 3600,
+			const sweepMoved = () =>
+				sweepApprovalRequests({
+					repositories: w.db,
+					lock: w.locks,
+					iamGrants: { ...w.iamGrants, personByEmail: () => Promise.resolve(null) },
+					provider: fakeControlProvider,
+					now: () => Math.floor(Date.now() / 1000) + 3600,
+				})
+			const removal = await w.ask({ remove: [{ email: 'cy@example.test' }] })
+			await w.decide(removal.id, w.ada, await cutFrom(w, w.ada, 0))
+			await sweepMoved()
+			expect((await w.shownTo(w.ada, removal.id)).state).toBe('failed')
+
+			const disabling = await w.ask({ accounts: [{ email: 'cy@example.test', to: 'disabled' }] })
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const setDisabled = async (input: Parameters<typeof iamApprover.setDisabled>[0]) => {
+				await iamApprover.setDisabled(input)
+				throw new Error('the answer was lost')
+			}
+			await w.decide(disabling.id, w.ada, { ...ada, iamApprover: { ...iamApprover, setDisabled } })
+			await sweepMoved()
+			expect((await w.shownTo(w.ada, disabling.id)).state).toBe('executed')
+		})
+
+		test('an account that was already so is read again, and one changed back is not reported done', async () => {
+			const w = await world()
+			await w.iam.principals.disablePrincipal(w.cy.id)
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				accounts: [{ email: 'cy@example.test', to: 'disabled' }],
 			})
-			expect((await w.shownTo(w.ada, request.id)).state).toBe('failed')
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const invite = async (input: Parameters<typeof iamApprover.invite>[0]) => {
+				await iamApprover.invite(input)
+				await w.iam.principals.enablePrincipal(w.cy.id)
+			}
+			expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, invite } })).state).toBe('failed')
+		})
+
+		test('a person the request invited gets no second role once something else came with them', async () => {
+			const w = await world()
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				give: [{ email: 'new@example.test', role: 'staff' }, { email: 'new@example.test', role: 'support' }],
+			})
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const createGrant = async (input: Parameters<typeof iamApprover.createGrant>[0]) => {
+				const outcome = await iamApprover.createGrant(input)
+				await w.iam.membership.openInvitation({
+					tokenHash: 'between',
+					app: APP,
+					scope: WS('ws-1'),
+					roleKey: 'editor',
+					email: 'mallory@example.test',
+					invitedBy: input.principalId,
+					expiresAt: Math.floor(Date.now() / 1000) + 3600,
+				})
+				return outcome
+			}
+			expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, createGrant } })).state).toBe('failed')
+			const invited = await w.byEmail('new@example.test')
+			expect(invited?.grants.map(({ roleKey }) => roleKey)).toEqual(['staff'])
+		})
+
+		test('a role that gives through several relations is the same however IAM orders them', async () => {
+			const w = await world()
+			const dan = await w.fixture.person('dan')
+			await w.give(dan, 'staff')
+			await w.iam.principals.disablePrincipal(dan.id)
+			const personByEmail = async (email: string, app: string) => {
+				const person = await w.iamGrants.personByEmail(email, app)
+				const roleVia = { owner: ['notes.write'], author: ['notes.read'] }
+				return person === null ? null : { ...person, everywhere: person.everywhere.map((grant) => ({ ...grant, roleVia })) }
+			}
+			const iamGrants = { ...w.iamGrants, personByEmail }
+			const input = { appId: 'notes', env: 'prod', accounts: [{ email: 'dan@example.test', to: 'enabled' }] }
+			const request = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'people', input })
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('notes.read through author')
+			expect((await w.decide(request.id, w.ada, { ...await w.person(w.ada), iamGrants })).state).toBe('executed')
+		})
+
+		test('a console session that ends meanwhile is said, not read as holding nothing', async () => {
+			const w = await world()
+			const give = ['cy', 'eve'].map((name) => ({ email: `${name}@example.test`, role: 'staff' }))
+			const request = await w.ask({ give })
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const ended = consoleIamApprover(
+				{ fetch: () => Promise.resolve(Response.json({ error: { type: 'auth', message: 'invalid_token' } }, { status: 401 })) },
+				new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': 'ended' } }),
+			)
+			if (ended === null) throw new Error('no approver')
+			let given = 0
+			const administration = () => given === 0 ? iamApprover.administration() : ended.administration()
+			const createGrant = (input: Parameters<typeof iamApprover.createGrant>[0]) => {
+				given++
+				return iamApprover.createGrant(input)
+			}
+			const decided = await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, administration, createGrant } })
+			expect(decided.state).toBe('failed')
+			expect((await w.shownTo(w.ada, request.id)).error).toContain('your console session ended meanwhile')
+			expect([await w.rolesOf(w.cy), await w.rolesOf(w.eve)]).toEqual([['staff'], []])
 		})
 
 		test('a role, a grant or a mode that changed since it was asked executes nothing', async () => {
@@ -833,6 +931,7 @@ for (const backend of iamAndControl) {
 					state: 'failed',
 					result: { steps: [{ step: 'invite', outcome: 'done' }, { step: 'give', outcome: 'not-started' }] },
 				})
+				expect((await w.shownTo(w.ada, request.id)).error).toStartWith('Control stopped before the next step')
 				await closing?.()
 				closing = null
 			}
@@ -840,7 +939,8 @@ for (const backend of iamAndControl) {
 
 		test("another person's edit of a role is not taken for the one this request gives", async () => {
 			const w = await world()
-			await w.give(w.cy, 'support')
+			// Given by the approver, which an edit keeps: only what it was before tells it from the one asked for.
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'support', grantedBy: w.ada.id })
 			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
 			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
 			for (const { id } of await w.iam.grants.listGrants(w.cy.id)) await w.provisioning.grants.update({ id, roleKey: 'staff' })

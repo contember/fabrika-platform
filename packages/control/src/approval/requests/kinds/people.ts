@@ -3,7 +3,7 @@
 // named by their address: IAM's ids, and whether IAM knows an address, are never told to the requester. A role that is
 // given takes an approver who holds what it gives, and an account's change one who administers the installation.
 
-import { appEnvironmentId, normalizeEmailIdentity, permits } from '@fabrika/auth-core'
+import { appEnvironmentId, canonicalJson, normalizeEmailIdentity, permits } from '@fabrika/auth-core'
 import { type AccessMapRoleDto, type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
@@ -21,6 +21,7 @@ import {
 	type IamPerson,
 	type IamRole,
 	iamRoleSchema,
+	IamUnreachableError,
 	type OpenInvitation,
 	type Standing,
 } from '../iam'
@@ -428,7 +429,10 @@ async function carryOut(
 	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM')
 	const mayStill = async (gained: readonly FirstGrant[], account = false): Promise<void> => {
 		const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
-		const refusal = await beyondOwnRights(iam, input, before, gained, account)
+		const refusal = await beyondOwnRights(iam, input, before, gained, account).catch((cause: unknown) => {
+			if (cause instanceof IamUnreachableError) return 'IAM did not say what you may give: it is away, or your console session ended meanwhile'
+			throw cause
+		})
 		if (refusal !== null) fail(409, refusal)
 		execution.lease.assertHeld()
 	}
@@ -457,7 +461,12 @@ async function carryOut(
 		case 'accounts':
 			return writeEach(named(input.accounts ?? []), async ({ entry: { email, to } }) => {
 				const person = personOf(before, email) ?? fail(409, 'IAM knows no such person')
-				if (isAccount(person, to)) return
+				if (isAccount(person, to)) {
+					// Read again: nothing is written, so nothing else would notice that it changed back.
+					const now = await reader.principalAt(person.id, app)
+					if (now === null || !isAccount(now, to)) fail(409, 'the account is no longer as it was when this was approved')
+					return
+				}
 				await assertAsShown(email)
 				await mayStill([], true)
 				await inIam(c, 'the change of the account', (iam) =>
@@ -468,7 +477,7 @@ async function carryOut(
 		case 'give':
 			return writeEach(named(input.give ?? []), async ({ entry }) => {
 				const role = before.roles.find(({ role }) => role === entry.role) ?? fail(409, 'the role is no longer declared')
-				if (personOf(before, entry.email) !== null) await assertAsShown(entry.email)
+				await assertAsShown(entry.email)
 				const person = await recipientNow(c, input, before, entry)
 				await mayStill([entry])
 				await giveRole(c, execution, app, entry, { role, person })
@@ -547,10 +556,12 @@ function asShown(input: PeopleInput, before: PeopleBefore, step: StepName, email
 		entries.filter((entry) => normalizeEmailIdentity(entry.email) === mailbox)
 	const was = personOf(before, email)
 	const shown = reachOf(before, email)
-	if (shown === undefined || was?.id !== now?.id) return false
+	if (shown === undefined) return false
+	// One the request invites is there from its first step on, and is judged as invited (`recipientNow`).
+	if (was === null ? step === 'invite' && now !== null : was.id !== now?.id) return false
 	const within = (items: readonly unknown[], of: readonly unknown[]): boolean => {
-		const known = new Set(of.map((item) => JSON.stringify(item)))
-		return items.every((item) => known.has(JSON.stringify(item)))
+		const known = new Set(of.map(canonicalJson))
+		return items.every((item) => known.has(canonicalJson(item)))
 	}
 	const account = step === 'invite' || step === 'accounts'
 	const reach = accountReachSchema.parse(account ? reachNow : reachAt(reachNow, appOf(input)))
@@ -599,8 +610,9 @@ async function observe(
 			}
 			case 'accounts': {
 				const entry = input.accounts?.[entryAt]
-				const person = entry === undefined ? null : await now(entry.email)
-				return entry !== undefined && person !== null && person.id === personOf(before, entry.email)?.id && isAccount(person, entry.to)
+				const bound = entry === undefined ? null : personOf(before, entry.email)
+				const person = bound === null ? null : await reader.principalAt(bound.id, appOf(input))
+				return entry !== undefined && person !== null && isAccount(person, entry.to)
 			}
 			case 'give': {
 				const entry = input.give?.[entryAt]
@@ -635,7 +647,9 @@ async function observe(
 	const progress = peopleProgress.safeParse(row.result_json === null ? null : JSON.parse(row.result_json))
 	const earlier = STEP_NAMES.slice(0, STEP_NAMES.indexOf(step)).reduce((sum, name) => sum + (input[name]?.length ?? 0), 0)
 	const finished = (progress.success ? progress.data.finished : 0) - earlier
-	if (finished < 0) return { done: false, error: 'Control stopped before it', untouched: true }
+	if (finished < 0) {
+		return { done: false, error: 'Control stopped before the next step. What was done before it stays; ask again for the rest.', untouched: true }
+	}
 	const recorded = Math.min(finished, names.length)
 	if (recorded === names.length) return { done: true }
 	const reached = recorded + (await done(recorded) ? 1 : 0)
@@ -688,7 +702,8 @@ const roleText = (grant: FirstGrant): string => `role ${grant.role}, ${scopeText
 const ACCOUNT_TEXT: Readonly<Record<(typeof ACCOUNT_STATES)[number], string>> = {
 	enabled: 'may sign in again',
 	disabled: 'may no longer sign in anywhere',
-	internal: 'becomes a person of the organization, for good: they may then hold any role and sign in through the identity provider',
+	internal: 'becomes a person of the organization, for good: they may then hold any role and sign in through the identity provider; '
+		+ 'their sessions, pending password links and sign-in by e-mail end',
 }
 
 /** The keys and links a person issued for others hold no more than the person does, so they gain with them; at `app`, or anywhere. */
@@ -734,6 +749,12 @@ function issuedFacts(person: BoundPerson, reach: AccountReach | undefined, app: 
 			),
 		})),
 	]
+}
+
+/** A key bound to a person and an agent they allowed act with the person's live roles. */
+const OWN_KEYS: ApprovalRequestStep['facts'][number] = {
+	label: 'Also for their keys and agents',
+	value: ownText('a role counts for the keys a person has of their own and, within what they allowed it, for an agent that acts for them'),
 }
 
 function accountFacts(
@@ -832,6 +853,7 @@ function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepNa
 					...inIamNow(grant.email),
 					...issuedBy(grant.email),
 				]),
+				OWN_KEYS,
 				...may(input.give ?? []),
 			]
 		case 'change':
@@ -849,6 +871,7 @@ function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepNa
 						...(before === null || onlyShortens(before, change) ? [] : issuedBy(change.email)),
 					]
 				}),
+				...((input.change ?? []).every((change) => before !== null && onlyShortens(before, change)) ? [] : [OWN_KEYS]),
 				...may((input.change ?? []).map(given)),
 			]
 		case 'remove':

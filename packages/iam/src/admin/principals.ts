@@ -310,7 +310,7 @@ export async function accountReachUseCase(c: AdminContext, input: AccountReachIn
 	const mailbox = normalizeEmailIdentity(input.email)
 	// The lookup normalizes the address itself, and twice is not the same as once (`isNormalizedMailbox`).
 	const user = await c.services.repositories.passwords.lookupActionUser(input.email)
-	// An unknown mailbox is asked about too, so that how long the answer takes does not tell it from a known one.
+	// An unknown mailbox is asked about too: only issued keys, each read on its own, make a known one take longer.
 	const issuer = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
 	const reach = await issuedKeysReach(c.services, issuer, { kind: 'all' }, 'active')
 	const { enabled, audience } = c.services.config.authentication.email

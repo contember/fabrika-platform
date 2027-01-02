@@ -166,7 +166,7 @@ const issuedByThem = (app: string): ApprovalRequestStep['facts'][number] => ({
 	label: 'Keys, share links and invitations',
 	value: ownText(
 		`any that these people issued for others at ${app} in an earlier application of this name act again, as far as the person may, `
-			+ 'and an open invitation they sent can be accepted',
+			+ 'and an open invitation they sent can be accepted. A role counts for their own keys and the agents they allowed too',
 	),
 })
 

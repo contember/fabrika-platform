@@ -59,7 +59,7 @@ export async function walkSteps<Step extends string>(
 			if (outcome.runId !== undefined) runId = outcome.runId
 			continue
 		}
-		error = failure(step, outcome.error)
+		error = outcome.untouched === true ? outcome.error : failure(step, outcome.error)
 		walked.push({
 			step,
 			outcome: outcome.untouched === true ? 'not-started' : 'failed',

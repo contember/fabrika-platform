@@ -117,6 +117,8 @@ const personListSchema = z.object({
 
 const principalSchema = z.object({
 	label: z.string(),
+	status: z.string(),
+	affiliation: z.string(),
 	authentication: z.object({ email: z.object({ permitted: z.boolean() }) }),
 	grants: z.array(
 		heldGrantSchema.extend({
@@ -147,10 +149,10 @@ const grantRequestListSchema = z.object({ items: z.array(openGrantRequestSchema)
 /** IAM's grants and open grant requests, read with Control's provisioning key. */
 export interface IamGrantsReader {
 	/**
-	 * The principal's label and its grants at `app` (an `<app>@<env>` id), cross-app ones left out; null when IAM knows no
-	 * such principal.
+	 * The principal's label, account and grants at `app` (an `<app>@<env>` id), cross-app ones left out; null when IAM
+	 * knows no such principal.
 	 */
-	principalAt(principalId: string, app: string): Promise<{ readonly label: string; readonly grants: readonly CurrentGrant[] } | null>
+	principalAt(principalId: string, app: string): Promise<Omit<IamPerson, 'id' | 'emailSignIn' | 'everywhere'> | null>
 	/**
 	 * The person whose mailbox is `email`, in any spelling IAM takes for the same one, with their grants at `app`; null
 	 * when IAM knows none. A service or an address that only contains it is never the answer.
@@ -193,7 +195,12 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 			const principal = await principalOf(principalId)
 			return principal === null
 				? null
-				: { label: principal.label, grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant) }
+				: {
+					label: principal.label,
+					disabled: principal.status === 'disabled',
+					external: principal.affiliation !== 'internal',
+					grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
+				}
 		},
 		async personByEmail(email, app) {
 			const mailbox = normalizeEmailIdentity(email)
@@ -307,8 +314,8 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 		try {
 			answered = await client.me()
 		} catch (cause) {
-			// A person IAM gives no administration is refused `me`; anything else is IAM not answering.
-			if (cause instanceof RpcError && (cause.httpStatus === 401 || cause.httpStatus === 403)) return null
+			// A person IAM gives no administration is refused `me`; anything else, an ended console token too, says nothing of them.
+			if (cause instanceof RpcError && cause.httpStatus === 403) return null
 			throw new IamUnreachableError()
 		}
 		const parsed = meSchema.safeParse(answered)
