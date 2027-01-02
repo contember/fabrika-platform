@@ -15,7 +15,7 @@ import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { quietIamClient } from '../../lib/iam'
 import { consoleSession } from '../../lib/session'
 import { useRefreshWhenChanged } from '../../lib/waiting-refresh'
-import { requestCategoryLabel, requestEnvLabel, RequestSummary } from './requests/detail'
+import { requestEnvLabel, RequestSummary, requestTitle } from './requests/detail'
 
 // Approvals: deploy runs whose access change waits for a person on a protected environment (ADR-0050), plans approved
 // ahead of a deploy (ADR-0050 §5), requests an agent or a key made for a change it cannot make itself, and console
@@ -293,7 +293,7 @@ function PendingRequests({ requests, viewerId }: { requests: readonly ApprovalRe
 							</td>
 							<td className="stack-full">
 								<Link to="approvals/requests/detail" params={{ id: request.id }} className="row-link-target">
-									{requestCategoryLabel(request.category)} · {request.appId}
+									{requestTitle(request)} · {request.appId}
 								</Link>{' '}
 								<Chip>{requestEnvLabel(request.env)}</Chip>
 								<div className="small">

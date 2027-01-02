@@ -4,15 +4,17 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
-import type { ActionCategory, ApprovalRequestDescription, ApprovalRequestTarget } from '@fabrika/control-contract'
+import type { ActionCategory, ApprovalRequestDescription, ApprovalRequestTarget, PolicyCategory } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import type { z } from 'zod'
 import type { NamespaceProxyChanged } from '../../api/namespaces'
+import type { DeployQueue } from '../../api/runs'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
 import type { ApprovalRequestRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
+import type { IamSchemaPort } from '../../iam-schema'
 import type { Lease } from '../../lease'
 import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
@@ -47,6 +49,10 @@ export interface RequestActionContext extends RequestKindContext {
 	readonly reservedHosts: readonly string[]
 	/** The repository reads a registry write makes: a moved app's default branch (`newAppDefaultBranch`). */
 	readonly commits?: CommitSource
+	/** IAM's schema of an application, written before its first deploy gives a role; absent where Control reaches no IAM. */
+	readonly iamSchema?: IamSchemaPort
+	/** Where a run is queued; absent, a request that deploys is refused. */
+	readonly queue?: DeployQueue
 }
 
 /** An execution acts as the approver, a person in the console, under the environment's lease (`RequestExecution.signal`). */
@@ -105,13 +111,22 @@ export interface RequestExecution {
 }
 
 /** What an execution observed. A throw is neither: the outcome is unknown, and the sweep follows it. */
-export type RequestOutcome = { readonly state: 'executed'; readonly result: JsonValue } | { readonly state: 'failed'; readonly error: string }
+export type RequestOutcome =
+	| { readonly state: 'executed'; readonly result: JsonValue }
+	/** With `result`, what of it was done before it failed, which the requester reads too. */
+	| { readonly state: 'failed'; readonly error: string; readonly result?: JsonValue }
 
 /**
  * Where a requester holds `requesterAction`: at the application, as the procedure's route requires it, or unscoped
  * (`global`), as the procedure's use case requires it for some inputs.
  */
 export type RequesterAt = 'app' | 'global'
+
+/** The Control action a change is carried out with, and where it is held. */
+export interface CarriedOutBy {
+	readonly action: string
+	readonly at: RequesterAt
+}
 
 export interface RequestKindDefinition<Input, Before, Asked = never> {
 	/** The name an agent asks by: the Control procedure the request stands for, or `iam.<procedure>` for IAM's. */
@@ -134,6 +149,16 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 */
 	readonly requesterAction: string
 	/**
+	 * The Control actions carrying the change out takes, and where, when asking for it takes less (`requesterAction`): the
+	 * approver must hold every one, and one who does may ask too. Absent, `requesterAction` is both.
+	 */
+	readonly carriedOutBy?: readonly CarriedOutBy[]
+	/**
+	 * Every category of a request that does several things, the access lines its deploy publishes included: the strictest
+	 * of them decides, and one an environment refuses to a non-person refuses the whole. Absent, `category` alone.
+	 */
+	readonly categories?: (input: Input, before: Before) => readonly PolicyCategory[]
+	/**
 	 * Where `requesterAction` must be held: at the application, as the procedure's own route requires it, unscoped where
 	 * its use case requires that, or at the coordinates (the application or the environment) when absent. A request of
 	 * `ALL_ENVIRONMENTS` takes the application at least. A function decides it per input.
@@ -149,9 +174,12 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
-	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it.
+	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it. It throws
+	 * `IamUnreachableError` when it asks IAM and IAM cannot say.
 	 */
-	readonly refuseApprover?: (approver: AuthContext, input: Input) => string | null
+	readonly refuseApprover?: (approver: RequestApprover, input: Input) => string | null | Promise<string | null>
+	/** Set when the before-state is shown only to one `refuseApprover` admits, its own requester included, not to everyone who holds the actions. */
+	readonly shownToApprover?: true
 	/**
 	 * Whether a person may decide it. Absent: `access.approve` at the coordinates, Control's own kinds. An IAM kind names
 	 * the application's IAM administration here, and throws `IamUnreachableError` when IAM cannot say.
@@ -190,8 +218,9 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	/**
 	 * What the page shows: plain data, with the text the agent wrote marked as such. `before` is null for a reader who may
 	 * not execute the request (`mayExecute`): it shows what changes, never what is there now, a value or a fingerprint.
+	 * `result` is what an execution that ended recorded, null before.
 	 */
-	describe(input: Input, before: Before | null): ApprovalRequestDescription
+	describe(input: Input, before: Before | null, result: JsonValue | null): ApprovalRequestDescription
 	/**
 	 * The one secret or variable the request writes or deletes. Every kind that writes the same thing names it the same way:
 	 * the console offers only the newest request of a target, and would otherwise let a person approve an older value.
@@ -208,6 +237,11 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * judged by its starting protection (`requestReachOf`) instead of refusing the request as absent.
 	 */
 	readonly createsEnvironment?: true
+	/**
+	 * Set when a request of the kind creates the application too: it is then judged by the environment's starting
+	 * protection while neither exists, whether or not that protection is on, since the kind always waits for a person.
+	 */
+	readonly createsApplication?: true
 	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
 	readonly raw?: (input: Input) => RequestRaw | null
 }
@@ -229,7 +263,9 @@ export interface RequestAction {
 	/** The before-state now, in canonical JSON. */
 	captureBefore(c: RequestActionContext): Promise<string>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
-	describe(beforeJson: string, full: boolean): ApprovalRequestDescription
+	describe(beforeJson: string, full: boolean, result: JsonValue | null): ApprovalRequestDescription
+	/** Every category that judges it (`RequestKindDefinition.categories`). */
+	categories(beforeJson: string): readonly PolicyCategory[]
 	/** The secret or variable it writes or deletes (`RequestKindDefinition.target`), or null. */
 	target(): ApprovalRequestTarget | null
 	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
@@ -237,7 +273,7 @@ export interface RequestAction {
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
 	follow(c: RequestKindContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome | { readonly state: 'unknown' }>
 	/** Why `approver` may not approve it, or null (`RequestKindDefinition.refuseApprover`). */
-	refuseApprover(approver: AuthContext): string | null
+	refuseApprover(approver: RequestApprover): Promise<string | null>
 	/** The part of the input shown as it was sent (`RequestKindDefinition.raw`), or null. */
 	raw(): RequestRaw | null
 }
@@ -266,9 +302,15 @@ export interface RequestKind {
 	readonly requesterAction: string
 	/** The strictest scope any input of the kind takes; an action names the one its input does. */
 	readonly requesterAt?: RequesterAt
+	/** Whether only one `refuseApprover` admits is shown the before-state (`RequestKindDefinition.shownToApprover`). */
+	readonly shownToApprover?: true
 	readonly approverMayDecide?: (approver: RequestApprover, coordinates: RequestCoordinates) => Promise<boolean>
 	/** A request of the kind may create the environment it acts at (`RequestKindDefinition.createsEnvironment`). */
 	readonly createsEnvironment?: true
+	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
+	readonly createsApplication?: true
+	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
+	readonly carriedOutBy?: readonly CarriedOutBy[]
 	/** Release what a stored request held; a throw is the caller's to log. */
 	readonly discard?: (c: RequestKindContext, request: ApprovalRequestRow) => Promise<void>
 	/**
@@ -299,11 +341,12 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		inputJson: canonicalJson(input),
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
-		describe: (beforeJson, full) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null),
+		describe: (beforeJson, full, result) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null, result),
+		categories: (beforeJson) => definition.categories?.(input, definition.before.parse(JSON.parse(beforeJson))) ?? [definition.category],
 		target: () => definition.target?.(input) ?? null,
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
-		refuseApprover: (approver) => definition.refuseApprover?.(approver, input) ?? null,
+		refuseApprover: async (approver) => (await definition.refuseApprover?.(approver, input)) ?? null,
 		raw: () => definition.raw?.(input) ?? null,
 	})
 	const strictest = typeof requesterAt === 'function' ? 'global' : requesterAt
@@ -316,7 +359,10 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		requesterAction: definition.requesterAction,
 		...(strictest === undefined ? {} : { requesterAt: strictest }),
 		...(definition.approverMayDecide === undefined ? {} : { approverMayDecide: definition.approverMayDecide }),
+		...(definition.shownToApprover === undefined ? {} : { shownToApprover: definition.shownToApprover }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
+		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
+		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),
 		...(unchanged === undefined || asked !== undefined ? {} : {
 			changesNothing: async (c, raw) => {
 				const parsed = read(definition.input, raw)

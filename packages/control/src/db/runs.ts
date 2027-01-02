@@ -271,12 +271,14 @@ export class RunRepository {
 		/** A manual run only: whether a person in the console started it. */
 		byPerson?: boolean
 		requestJson?: string | null
+		/** An approval given before the run exists, bound to the digests it names (a setup request's). */
+		approvalJson?: string | null
 	}): Promise<RunRow> {
 		const byPerson = input.byPerson === undefined ? null : input.byPerson ? 1 : 0
 		return firstRow<RunRow>(
 			this.d1
-				.prepare(`INSERT INTO runs (id, app_id, env, ref, commit_sha, trigger, status, actor, lane, by_person, request_json)
-					VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?) RETURNING *`)
+				.prepare(`INSERT INTO runs (id, app_id, env, ref, commit_sha, trigger, status, actor, lane, by_person, request_json, approval_json)
+					VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?) RETURNING *`)
 				.bind(
 					input.id,
 					input.appId,
@@ -288,6 +290,7 @@ export class RunRepository {
 					input.lane ?? null,
 					byPerson,
 					input.requestJson ?? null,
+					input.approvalJson ?? null,
 				),
 		)
 	}

@@ -931,7 +931,8 @@ for (const backend of backends) {
 				const decidable = await ask(w)
 				// The rest are newer by their id's timestamp.
 				await Bun.sleep(2)
-				for (let index = 0; index < 100; index++) await ask(w, AGENT, { appId: 'notes', env: 'stage', name: `note-${index}`, value: '' })
+				const other: Who = { ...AGENT, id: 'p-other' }
+				for (let index = 0; index < 100; index++) await ask(w, other, { appId: 'notes', env: 'stage', name: `note-${index}`, value: '' })
 				const prodOnly: Who = { ...BOB, scope: envScope('prod') }
 				expect((await listApprovalRequestsUseCase(context(w, prodOnly))).items.map((item) => item.id)).toEqual([decidable.id])
 				const everywhere = (await listApprovalRequestsUseCase(context(w, BOB))).items

@@ -19,6 +19,7 @@ import {
 	CONTROL_ACTIONS,
 	type CreateApprovalRequestResponse,
 	type DecideApprovalRequestInput,
+	type PolicyCategory,
 } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
@@ -29,9 +30,10 @@ import { jsonValueSchema } from '../../json-value'
 import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
 import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, requireStepUp } from '../step-up'
-import { acquireRequestLease, actionOf, discardRequest, executeApprovedRequest } from './execute'
+import { acquireRequestLease, actionOf, categoriesOf, discardRequest, executeApprovedRequest } from './execute'
 import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
+	RequestAction,
 	RequestActionContext,
 	RequestApprover,
 	RequestCoordinates,
@@ -45,6 +47,7 @@ import { provisionKeyKind } from './kinds/keys'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { refusedKindReason } from './refused'
 import {
+	carriesOut,
 	decidersOf,
 	holdsAtReach,
 	holdsKindAction,
@@ -84,6 +87,9 @@ export interface ApprovalRequestContext extends ApprovalRequestReadContext, Requ
 	/** Unix seconds; the repositories' own clock in a test. */
 	readonly now?: () => number
 }
+
+/** How many undecided requests one requester may hold, so the right to ask cannot bury what a person has to decide. */
+export const OPEN_REQUESTS_PER_REQUESTER = 100
 
 /** The link a person decides a request at; a parked run keeps `<console>/approvals/<run id>`. */
 export function approvalRequestUrl(consoleOrigin: string, id: string): string {
@@ -144,7 +150,8 @@ export async function createApprovalRequestUseCase(
 	const asked = checked.asked
 	const { appId, env } = asked.coordinates
 	const requester = requesterOfKind(kind, asked.requesterAt)
-	if (!holdsKindAction(c.auth, requester, asked.coordinates)) {
+	// One who may make the change may ask for it, though a grant to ask alone suffices.
+	if (!holdsKindAction(c.auth, requester, asked.coordinates) && !carriesOut(c.auth, requester, asked.coordinates)) {
 		// One who holds the action at the application sees it exist; only this input takes it unscoped.
 		if (requester.requesterAt === 'global' && holdsKindAction(c.auth, { ...requester, requesterAt: 'app' }, asked.coordinates)) {
 			fail(403, `not authorized: this change needs global ${kind.requesterAction}, which the person who approves it must hold too`)
@@ -153,15 +160,22 @@ export async function createApprovalRequestUseCase(
 	}
 	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
-	const refusing = refusingEnvironment(reach, kind.category)
-	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, kind.category))
+	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
+		const refusing = refusingEnvironment(reach, categories)
+		if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
+	}
+	refuseRefused([kind.category])
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
+	if ((await c.repositories.approvalRequests.countPending(principal.id)) >= OPEN_REQUESTS_PER_REQUESTER) {
+		fail(409, `${OPEN_REQUESTS_PER_REQUESTER} requests of yours already wait for a person; ask again once some are decided or expire`)
+	}
 	const id = uuidv7()
 	const held = await asked.hold(c, id, c.auth)
 	let row: ApprovalRequestRow
 	try {
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
+		refuseRefused(action.categories(beforeJson))
 		row = await c.repositories.approvalRequests.create({
 			id,
 			kind: kind.kind,
@@ -281,8 +295,15 @@ export async function listApprovalRequestsUseCase(c: ApprovalRequestReadContext)
 		if (page.length < APPROVAL_REQUEST_LIST_LIMIT || last === undefined) break
 		beforeId = last.id
 	}
-	const items = await Promise.all(rows.map((row) => toApprovalRequestDto(c, row)))
+	const items = await Promise.all(rows.map(async (row) => withoutAccessLines(await toApprovalRequestDto(c, row))))
 	return iamUnreachable ? { items, iamUnreachable: true } : { items }
+}
+
+/** A listed request: the access lines its steps publish are on its own page, since a page of them may be megabytes. */
+function withoutAccessLines(request: ApprovalRequestDto): ApprovalRequestDto {
+	const { steps } = request.description
+	if (steps === undefined) return request
+	return { ...request, description: { ...request.description, steps: steps.map(({ access: _, ...step }) => step) } }
 }
 
 /** A request as a decision reads it: still pending, the one the page showed, before its deadline. */
@@ -326,8 +347,7 @@ async function approvableKind(c: ApprovalRequestContext, pending: PendingRequest
 	if (kind === undefined || typeof action === 'string') {
 		fail(409, 'this Control cannot show what the request does, so it cannot approve it; refuse it or let it expire')
 	}
-	await requireApproverMayExecute(c, requesterOfKind(kind, action.requesterAt), row)
-	const refused = action.refuseApprover(c.auth)
+	const refused = await approverRefusal(c, kind, action, row).catch(unavailableIam)
 	if (refused !== null) fail(403, refused)
 	if (!pending.deciders.requesterMayApprove) requireOtherThanRequester(pending.approver, requesterOf(row), 'request')
 	return kind
@@ -432,21 +452,30 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.iamGrants === undefined ? {} : { iamGrants: c.iamGrants }),
 		...(c.iamKeys === undefined ? {} : { iamKeys: c.iamKeys }),
 		...(c.iamApprover === undefined ? {} : { iamApprover: c.iamApprover }),
+		...(c.iamSchema === undefined ? {} : { iamSchema: c.iamSchema }),
 		...(c.maintenance === undefined ? {} : { maintenance: c.maintenance }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
 		...(c.commits === undefined ? {} : { commits: c.commits }),
+		...(c.queue === undefined ? {} : { queue: c.queue }),
 	}
 }
 
+/** The right an approver carries a request of `kind` out with, as a refusal names it. */
+function carriedOutWith(kind: Pick<RequestKind, 'requesterAction' | 'carriedOutBy'>): string {
+	if (kind.carriedOutBy === undefined) return `\`${kind.requesterAction}\` where it acts`
+	return kind.carriedOutBy.map((by) => `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``).join(', ')
+}
+
 /** Who may ask for, and carry out, a request of `kind` with an input that takes the kind's action at `requesterAt`. */
-type KindRequester = Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide'>
+type KindRequester = Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide' | 'carriedOutBy'>
 
 function requesterOfKind(kind: RequestKind, requesterAt: RequesterAt | undefined): KindRequester {
 	return {
 		requesterAction: kind.requesterAction,
 		...(requesterAt === undefined ? {} : { requesterAt }),
 		...(kind.approverMayDecide === undefined ? {} : { approverMayDecide: kind.approverMayDecide }),
+		...(kind.carriedOutBy === undefined ? {} : { carriedOutBy: kind.carriedOutBy }),
 	}
 }
 
@@ -467,27 +496,71 @@ function unlessIamUnreachable(cause: unknown): false {
 	throw cause
 }
 
+/** A 503 for IAM not answering; any other failure rethrown. */
+function unavailableIam(cause: unknown): never {
+	if (cause instanceof IamUnreachableError) {
+		fail(503, 'Control cannot reach IAM to ask whether you administer the application this request acts at; try again in a moment')
+	}
+	throw cause
+}
+
 /** `mayDecide`, where IAM not answering is a 503 rather than a request the caller may not see. */
 async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<boolean> {
 	try {
 		return await mayDecide(c, row)
 	} catch (cause) {
-		if (cause instanceof IamUnreachableError) {
-			fail(503, 'Control cannot reach IAM to ask whether you administer the application this request acts at; try again in a moment')
-		}
+		return unavailableIam(cause)
+	}
+}
+
+/**
+ * Why the caller may not approve the request, or null: an approval executes as the approver, so they hold the action
+ * itself where the request acts, as its use case would ask, and what its kind asks of them beyond that.
+ */
+async function approverRefusal(
+	c: ApprovalRequestReadContext,
+	kind: RequestKind,
+	action: RequestAction,
+	row: ApprovalRequestRow,
+): Promise<string | null> {
+	const requester = requesterOfKind(kind, action.requesterAt)
+	const coordinates = { appId: row.app_id, env: row.env }
+	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(approverOf(c))
+	const missing = kind.carriedOutBy?.filter((by) => !carriesOut(c.auth, { ...requester, carriedOutBy: [by] }, coordinates))
+	return `approving carries the change out as you, and you do not hold ${
+		carriedOutWith(missing === undefined ? requester : { ...requester, carriedOutBy: missing })
+	}; another person decides it`
+}
+
+/** `approverRefusal` as the page says it, where IAM not answering is a reason too, never a permission. */
+async function saidRefusal(c: ApprovalRequestReadContext, kind: RequestKind, action: RequestAction, row: ApprovalRequestRow): Promise<string | null> {
+	try {
+		return await approverRefusal(c, kind, action, row)
+	} catch (cause) {
+		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask what you administer; try again in a moment'
 		throw cause
 	}
 }
 
-/** An approval executes as the approver, so they hold the action itself where the request acts, as its use case would ask. */
-async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: KindRequester, row: ApprovalRequestRow): Promise<void> {
-	if (!(await mayExecute(approverOf(c), kind, { appId: row.app_id, env: row.env }))) {
-		fail(403, `approving carries the change out as you, and you do not hold \`${kind.requesterAction}\` where it acts; another person decides it`)
+/** Why the person may neither approve nor refuse the request, as the page says it, or null for one who may. */
+async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | undefined, row: ApprovalRequestRow): Promise<string | null> {
+	try {
+		if (await mayDecide(c, row)) return null
+	} catch (cause) {
+		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask whether you may; try again in a moment'
+		throw cause
 	}
+	const right = kind?.approverMayDecide === undefined
+		? `do not hold ${CONTROL_ACTIONS.ACCESS_APPROVE} at ${
+			row.env === ALL_ENVIRONMENTS ? `every protected environment of ${row.app_id}` : `${row.app_id}@${row.env}`
+		}`
+		: 'are not an administrator in IAM of what it changes'
+	return `you ${right}, so another person decides it`
 }
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kindsOf(c).get(row.kind))) ?? [], row)
+	const kind = kindsOf(c).get(row.kind)
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
 }
 
 async function auditDecision(
@@ -541,19 +614,23 @@ function describe(
 	row: ApprovalRequestRow,
 	kind: RequestKind | undefined,
 	full: boolean,
+	unshown: string | null,
 ): ApprovalRequestDescription | null {
 	let description: ApprovalRequestDescription
 	try {
 		const action = actionOf(kind, row)
 		if (typeof action === 'string') return null
-		description = action.describe(row.before_json, full)
+		description = action.describe(row.before_json, full, storedResult(row.result_json) ?? null)
 	} catch {
 		return null
 	}
 	if (full || kind === undefined) return description
-	const hidden = kind.approverMayDecide === undefined
-		? `you do not hold \`${kind.requesterAction}\` where it acts, so what it acts on now, its value and any fingerprint are not shown to you; `
-			+ 'you may refuse it, and approving it takes that right'
+	const hidden = unshown !== null
+		? `what it acts on now, its values and any fingerprint: ${unshown}`
+		: kind.approverMayDecide === undefined
+		? `you do not hold ${
+			carriedOutWith(kind)
+		}, so what it acts on now, its value and any fingerprint are not shown to you; approving it takes that right`
 		: 'what it acts on now is shown only to a person who may decide it'
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }
 }
@@ -575,6 +652,9 @@ function storedResult(text: string | null): JsonValue | undefined {
 	return parsed.success ? parsed.data : undefined
 }
 
+/** What one who may only ask for a change reads of its failure, whose reason may tell what else the installation holds. */
+const FAILED_UNSEEN = 'it failed; a person who may carry it out sees why on the request'
+
 export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDto> {
 	const who = await requestDeciders(c, row)
 	const kind = kindsOf(c).get(row.kind)
@@ -586,13 +666,25 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	// one who holds its action where this input takes it. A kind with a decider bound what Control read with its own key
 	// (IAM), which the requester may not read. The result repeats what was asked and set, so one who may ask for it reads
 	// it too.
-	const full = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
+	const permitted = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
+	// Why one who holds the actions is still not shown it, where the kind keeps it to those who may approve it.
+	const unshown = !permitted || kind?.shownToApprover !== true
+		? null
+		: typeof action === 'string'
+		? 'this Control cannot read what it asks for'
+		: await saidRefusal(c, kind, action, row)
+	const full = permitted && unshown === null
 	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates)) ? storedResult(row.result_json) : undefined
-	const description = describe(c, row, kind, full)
+	const description = describe(c, row, kind, full, unshown)
 	const target = description === null || typeof action === 'string' ? null : action.target()
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
+	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)
+	const undecidable = decidesHere ? await decideRefusal(c, kind, row) : null
+	const refusal = decidesHere && undecidable === null && kind !== undefined && typeof action !== 'string'
+		? await saidRefusal(c, kind, action, row)
+		: null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
@@ -614,6 +706,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
+		...(undecidable === null ? {} : { decideRefusal: undecidable }),
+		...(refusal === null ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
 		approvers: who.approvers,
@@ -630,7 +724,9 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		updatedAt: row.updated_at,
 		...(row.operation_id === null ? {} : { operationId: row.operation_id }),
 		...(result === undefined ? {} : { result }),
-		...(row.error === null ? {} : { error: row.error }),
+		...(row.error === null
+			? {}
+			: { error: (kind !== undefined && kind.carriedOutBy === undefined) || full || row.state !== 'failed' ? row.error : FAILED_UNSEEN }),
 		...(delivery === null ? {} : { delivery }),
 		...(raw === null || !rawShown ? {} : { raw: { label: raw.label, bytes: new TextEncoder().encode(raw.text).length } }),
 	}

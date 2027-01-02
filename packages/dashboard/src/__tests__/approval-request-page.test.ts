@@ -42,7 +42,12 @@ const REQUEST: ApprovalRequestDto = {
 }
 
 function view(request: ApprovalRequestDto): string {
-	return renderToStaticMarkup(createElement(ApprovalRequestView, { request }))
+	const router = new Router({
+		routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
+		adapter: createMemoryNavigationAdapter(),
+		pageRegistry: { 'runs/detail': '/runs/:id' },
+	})
+	return renderToStaticMarkup(createElement(BuzolaProvider, { router }, createElement(ApprovalRequestView, { request })))
 }
 
 function decision(request: ApprovalRequestDto, me: string | null): string {
@@ -114,6 +119,66 @@ describe('the approval request page', () => {
 		})
 		expect(html).not.toContain(iso)
 		expect(html.split(fmtDate(at)).length - 1).toBe(2)
+	})
+
+	test('a request of several steps shows each in order, whole, with closer-review lines first, and the button counts them', () => {
+		const steps: ApprovalRequestDto = {
+			...REQUEST,
+			description: {
+				...REQUEST.description,
+				steps: [
+					{
+						summary: [{ text: 'Register ', agent: false }, { text: '<i>intake</i>', agent: true }],
+						facts: [{ label: 'Domain', value: { text: 'intake.example.test', agent: true } }],
+						warnings: [{ text: 'The domain serves people outside', agent: false }],
+					},
+					{
+						summary: [{ text: 'Deploy the first version', agent: false }],
+						facts: [],
+						access: [
+							{ effect: 'widens', line: 'Plain line' },
+							{ effect: 'widens', line: 'Line to look at', review: 'closer', reason: 'anyone-calls' },
+						],
+					},
+				],
+			},
+		}
+		const html = view(steps)
+		const places = [
+			'&lt;i&gt;intake&lt;/i&gt;',
+			'The domain serves people outside',
+			'intake.example.test',
+			'Deploy the first version',
+			'Line to look at',
+			'Plain line',
+		]
+			.map((text) => html.indexOf(text))
+		expect(places.every((place) => place >= 0)).toBe(true)
+		expect(places).toEqual([...places].sort((a, b) => a - b))
+		expect(html).not.toContain('<details')
+		expect(decision(steps, 'user-bo')).toContain('>Approve all 2 steps</button>')
+		expect(html).not.toContain('Done')
+	})
+
+	test('after it ran, each step says what became of it', () => {
+		const ran = (['done', 'failed', 'not-started'] as const).map((outcome) => ({
+			summary: [{ text: `Step ${outcome}`, agent: false }],
+			facts: [],
+			outcome,
+		}))
+		const html = view({ ...REQUEST, state: 'failed', description: { ...REQUEST.description, steps: ran } })
+		for (const text of ['Done', 'Failed', 'Not started']) expect(html).toContain(text)
+		const started = view({
+			...REQUEST,
+			state: 'executed',
+			description: {
+				...REQUEST.description,
+				steps: [{ summary: [{ text: 'Deploy', agent: false }], facts: [], outcome: 'done', runId: 'run-1' }],
+			},
+		})
+		expect(started).toContain('/runs/run-1')
+		expect(started).toContain('Started')
+		expect(started).not.toContain('Done')
 	})
 
 	test('a key says so and names no agent', () => {

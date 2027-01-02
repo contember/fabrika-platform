@@ -48,6 +48,11 @@ export interface ApprovalRequestRow {
 	updated_at: number
 }
 
+/** How an execution ended, as the row stores it; a failed one may say what of it was done. */
+export type StoredRequestOutcome =
+	| { readonly state: 'executed'; readonly resultJson: string }
+	| { readonly state: 'failed'; readonly error: string; readonly resultJson?: string }
+
 export interface ApprovalRequestInput {
 	id: string
 	kind: string
@@ -142,6 +147,15 @@ export class ApprovalRequestRepository {
 		return this.db.prepare('SELECT * FROM approval_requests WHERE id = ?').bind(id).first<ApprovalRequestRow>()
 	}
 
+	/** How many requests of one requester still wait for a decision before their deadline. */
+	async countPending(requesterId: string): Promise<number> {
+		const row = await this.db
+			.prepare("SELECT COUNT(*) AS open FROM approval_requests WHERE state = 'pending' AND deadline > ? AND requester_id = ?")
+			.bind(this.now(), requesterId)
+			.first<{ open: number }>()
+		return Number(row?.open ?? 0)
+	}
+
 	/** Requests still waiting for a decision before their deadline, newest first; older than `beforeId` when given. */
 	async listPending(limit: number, beforeId?: string): Promise<ApprovalRequestRow[]> {
 		const statement = beforeId === undefined
@@ -227,7 +241,7 @@ export class ApprovalRequestRepository {
 	async finish(
 		id: string,
 		operationId: string,
-		outcome: { readonly state: 'executed'; readonly resultJson: string } | { readonly state: 'failed'; readonly error: string },
+		outcome: StoredRequestOutcome,
 		fence: LeaseFence,
 	): Promise<boolean> {
 		return this.fenced(
@@ -236,7 +250,7 @@ export class ApprovalRequestRepository {
 			WHERE id = ? AND state IN ('executing', 'unknown') AND operation_id = ?`,
 			[
 				outcome.state,
-				outcome.state === 'executed' ? outcome.resultJson : null,
+				outcome.resultJson ?? null,
 				outcome.state === 'failed' ? outcome.error : null,
 				this.now(),
 				id,

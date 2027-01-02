@@ -10,10 +10,10 @@ import {
 	satisfies,
 } from '@fabrika/auth-core'
 import { describe, expect, spyOn, test } from 'bun:test'
-import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose'
+import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from 'jose'
 import { hashToken } from '../secret'
 import { getSigner } from '../signing'
-import { mintFromKey, mintToken, signAccessToken } from '../tokens'
+import { boundedToken, mintFromKey, mintToken, signAccessToken } from '../tokens'
 import { createHarness, seedGrant, seedInlineGrant, seedService, seedUser } from './helpers/harness'
 
 const ENV = { FABRIKA_IAM_SIGNING_KEYS: '', ENVIRONMENT: 'local' }
@@ -329,6 +329,21 @@ describe('the access token size bound', () => {
 			const tight = await signAccessToken(services, ENV, { ...person, sessionId: 'session-1' }, before.length)
 			expect(parseAccessClaims(decodeJwt(tight))).toEqual(parseAccessClaims(decodeJwt(before)))
 			expect(warn.mock.calls.flat().join()).toContain('has no room for its session id')
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
+	test('the bound counts an RSA signature: a token that fits under an EC key may be refused under an RSA one', async () => {
+		const services = createHarness().makeServices({ issuer: 'https://iam.test' })
+		const { privateKey } = await generateKeyPair('RS256', { extractable: true, modulusLength: 3072 })
+		const rsaEnv = { ENVIRONMENT: 'stage', FABRIKA_IAM_SIGNING_KEYS: JSON.stringify([await exportJWK(privateKey)]) }
+		const person = { app: 'example-app', subject: 'user-1', type: 'user' as const, label: 'a@b.cz', permissions: [], issuedAt: 1000, expiresAt: 1300 }
+		const bytes = (await signAccessToken(services, ENV, person, MAX_ACCESS_TOKEN_BYTES)).length
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await boundedToken(signAccessToken(services, ENV, person, bytes), { app: 'example-app', subject: 'user-1', bytes })).not.toBeNull()
+			expect(await boundedToken(signAccessToken(services, rsaEnv, person, bytes), { app: 'example-app', subject: 'user-1', bytes })).toBeNull()
 		} finally {
 			warn.mockRestore()
 		}

@@ -124,7 +124,8 @@ protection the environment starts with (the tombstone's, or `prod`'s defaults) j
 binds that the environment is still absent, that starting protection and what the provider says the registration
 creates; its page shows that summary, and the manifest itself to a person who may decide and carry it out. Every other
 non-person's write there is refused (403): it would wait for an environment nobody approved. A registration
-(`apps.register`) that names its trigger ref, domain or public origin stays a person's. `apps.environments.put` and `apps.update` bind
+(`register`) of an application whose environment starts protected always waits, whatever it names and whatever mode was
+kept: an application nobody has seen has nothing a person could have approved before. `apps.environments.put` and `apps.update` bind
 the mode they were judged under to the environment's `generation`, so a stricter mode saved between the check and the
 write refuses the write. A table test lists every mutation of Control's router with its category or the reason it is
 exempt (§9).
@@ -378,8 +379,32 @@ checks the approver as it does today.
   A kind that writes or deletes a secret or a variable also answers it as `target` (`{ type, name }`), so two requests
   for the same one are told apart without reading the description, which is text for people.
 - **The requester's right to ask** is checked when the request is created, from the requester's own token: the action
-  itself, or `access.request` at the application for a grant or a key (a key holding it, or the device grant's `request`
-  preset), which the agent cannot execute itself.
+  itself, or `access.request` at the application for a grant, a key or a registration (a key holding it, or the device
+  grant's `request` preset), which the agent cannot execute itself. A grant names the application's id, so it may ask for
+  one that does not exist yet. One requester holds at most 100 undecided requests.
+- **A registration** (`register`) creates the application with its first environment. It binds that the application is
+  absent, the protection the environment starts with, what the provider says the registration creates, and where the
+  source is read from: the repository, its GitHub connection and its default branch. Approving it takes `access.approve`
+  there and global `app.manage`, the right the change is carried out with. What Control read of the repository is shown
+  to that person only; a requester without `app.manage` is told that the repository cannot be read, or that
+  the domain, target or namespace cannot be used, never why, and the same of a registration that failed.
+- **A new application with what it needs to run** (`setup`) is one request: the registration, the variables and secrets
+  of its environment, the first roles people gain in it, and the first deploy of one commit, done in that order under one
+  approval. It always waits. The
+  strictest of its categories decides, those of every access line the commit publishes included, and a category under
+  `refuse` refuses it when asked. The approver needs the right to every step. Control reads the commit when it is asked
+  for, over an empty publication, and the page shows that access and who gains which role by it. A
+  role is given as the approver's own console grant, so only a person who administers the application in IAM approves a
+  request that gives one: the step writes the commit's schema to IAM first, since IAM knows no role before it. It is
+  refused when asked where grants wait for a second administrator (`grants: person`). The commit must be
+  in the environment's trigger ref or the default branch, protected or not. The run it starts carries the approval of
+  exactly those two digests, the registration and the protection (`deployedWith`), and who asked: on a protected
+  environment other access parks for a person whatever its modes, another registration or protection fails the run, and the
+  requester's person stays barred from approving
+  it where the settings say so. An unprotected environment deploys without an approval, and the page says it. A
+  commit that cannot be the first deploy is refused in one sentence that never says why, since the requester may not be
+  one who may read the repository; Control's log says it. A step that fails stops the rest and takes nothing back; the
+  result names each step as done, failed or not started, and the agent asks for the rest one by one.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -580,6 +605,10 @@ target, artifact or namespace applied at once. From D8 on, an agent's secret, va
 protected environment waits for a person; setting those categories to `off` restores the earlier behaviour, and also
 lets a non-person write the fields it was refused. An existing installation converges with no migration: an environment
 whose policy is null reads the defaults, `person` for the four, from the upgrade on.
+
+A key with global `app.manage` used to register an application with a new `prod` at once when it named no domain, trigger
+ref or public origin. From the release that made a registration a request, it is answered 409 `approval_requested`, as
+for every other waiting write; an application that is registered already is not affected.
 
 ## Consequences
 

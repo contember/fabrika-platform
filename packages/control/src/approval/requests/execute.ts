@@ -6,7 +6,7 @@ import type { AuthContext } from '@fabrika/auth'
 import { ALL_ENVIRONMENTS, isFinalApprovalRequestState, REQUEST_TTL_HOURS } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
-import type { ApprovalRequestRow, ControlRegistryRepository, ControlRepositories } from '../../db'
+import type { ApprovalRequestRow, ControlRegistryRepository, ControlRepositories, StoredRequestOutcome } from '../../db'
 import { acquireLease, acquireLeases, type Lease, type LeaseClock, runLeaseKey } from '../../lease'
 import type { Vault } from '../../vault'
 import type { IamGrantsReader, IamRequestedKeys } from './iam'
@@ -21,7 +21,7 @@ import type {
 } from './kind'
 import { REQUEST_SECRET_LABEL_PREFIX } from './kinds/secrets'
 import { PRODUCTION_REQUEST_KINDS } from './production'
-import { decidersOf, jsonDigest, judging, refusingEnvironment, requestCategory, requesterOf, requestReachOf } from './rules'
+import { decidersOf, jsonDigest, type JudgedCategories, judging, refusingEnvironment, requestCategory, requesterOf, requestReachOf } from './rules'
 
 /** What the row says when an execution threw: its outcome was not observed. Never the error itself, which may carry a secret. */
 const UNKNOWN_OUTCOME = 'the execution did not report its outcome; Control follows its operation'
@@ -46,10 +46,12 @@ async function stricterPolicy(
 	if (judging(reach).length === 0) return null
 	const category = requestCategory(row)
 	if (category === null) return `this Control does not know the category \`${row.category}\``
-	const refusing = refusingEnvironment(reach, category)
-	if (refusing !== null) return `environment \`${refusing.env}\` now refuses this to an agent or a key (${category}: refuse)`
+	const categories = categoriesOf(kind, row)
+	if (categories === null) return 'this Control cannot tell which approval categories judge it'
+	const refusing = refusingEnvironment(reach, categories)
+	if (refusing !== null) return `environment \`${refusing.env}\` now refuses this to an agent or a key (${refusing.category}: refuse)`
 	const where = row.env === ALL_ENVIRONMENTS ? `an environment of \`${row.app_id}\`` : `environment \`${row.env}\``
-	const who = decidersOf(reach, row)
+	const who = decidersOf(reach, categories)
 	if (who.approvers === 2 && row.partial_approver_id === null) return `${where} now takes two people to approve it`
 	if (!who.requesterMayApprove) {
 		const person = requesterOf(row).personId
@@ -78,6 +80,23 @@ export function actionOf(
 		return "this Control reads the request's input without part of it (a later release's), so what it would execute is not the input that was approved"
 	}
 	return checked.action
+}
+
+/** Every category that judges a stored request, or null where this Control cannot tell one and the strictest rule holds. */
+export function categoriesOf(
+	kind: RequestKind | undefined,
+	row: Pick<ApprovalRequestRow, 'kind' | 'category' | 'input_json' | 'input_digest' | 'before_json'>,
+): JudgedCategories {
+	const category = requestCategory(row)
+	if (category === null || kind === undefined) return category === null ? null : [category]
+	const action = actionOf(kind, row)
+	// A request this Control cannot read is never approved or executed, so its own category only says who may refuse it.
+	if (typeof action === 'string') return [category]
+	try {
+		return action.categories(row.before_json)
+	} catch {
+		return null
+	}
 }
 
 /**
@@ -177,8 +196,9 @@ async function auditExecution(
 /** An outcome as the row stores it. */
 function stored(
 	outcome: RequestOutcome,
-): { readonly state: 'executed'; readonly resultJson: string } | { readonly state: 'failed'; readonly error: string } {
-	return outcome.state === 'executed' ? { state: 'executed', resultJson: JSON.stringify(outcome.result) } : outcome
+): StoredRequestOutcome {
+	if (outcome.state === 'executed') return { state: 'executed', resultJson: JSON.stringify(outcome.result) }
+	return { state: 'failed', error: outcome.error, ...(outcome.result === undefined ? {} : { resultJson: JSON.stringify(outcome.result) }) }
 }
 
 /** The kind's settlement of an unknown execution, or null while it stays unknown, a throw included. */

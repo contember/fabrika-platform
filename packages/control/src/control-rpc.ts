@@ -104,6 +104,7 @@ import {
 	listApprovalsUseCase,
 	setEnvironmentProtectionUseCase,
 } from './approval/api'
+import { isConsolePerson } from './approval/human'
 import {
 	type ApprovalPlanContext,
 	challengeApprovalPlanUseCase,
@@ -159,7 +160,7 @@ import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
 import { operationDeploys } from './run-lifecycle'
 import { secretValuesKeptBy } from './secret-resolver'
-import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, vault } from './services'
+import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, iamSchemaDeps, vault } from './services'
 
 export interface ControlRpcContext {
 	readonly env: Env
@@ -702,8 +703,24 @@ export function createControlRpcRouter(
 			}),
 		}),
 		deploy: rpc.procedure.input(deployInput).mutation(({ ctx, input }) => controlCall(() => triggerDeployUseCase(runsContext(ctx), input))),
-		register: rpc.procedure.input(registerInput).require(CONTROL_ACTIONS.APP_MANAGE).mutation(({ ctx, input }) =>
-			controlCall(() => registerAppUseCase(registryContext(ctx), input))
+		// A caller who may only ask for it (`access.request` at the id) has every registration stored as a request.
+		register: rpc.procedure.input(registerInput).mutation(({ ctx, input }) =>
+			controlCall(() => {
+				const registers = ctx.auth.can(CONTROL_ACTIONS.APP_MANAGE)
+				const asks = !isConsolePerson(ctx.auth, { request: ctx.request }) && ctx.auth.can(CONTROL_ACTIONS.ACCESS_REQUEST, appScope(input.id))
+				if (!registers && !asks) fail(403, `not authorized: registering an application needs global \`${CONTROL_ACTIONS.APP_MANAGE}\``)
+				return gated(
+					ctx,
+					{
+						kind: 'register',
+						category: 'registry',
+						coordinates: { appId: input.id, env: input.env },
+						input,
+						...(registers ? {} : { alwaysWaits: true }),
+					},
+					() => registerAppUseCase(registryContext(ctx), input),
+				)
+			})
 		),
 		connectors: rpc.router({
 			describe: rpc.procedure.input(describeConnectorInput).require(CONTROL_ACTIONS.DEPLOY_READ, ({ consumer }) => appScope(consumer)).query((
@@ -982,6 +999,7 @@ export function controlApprovalRequestContext(
 ): ApprovalRequestContext {
 	const runDeps = deps.runDeps
 	const consoleOrigin = controlPublicOrigin(ctx.env)
+	const { iamSchema } = iamSchemaDeps(ctx.env)
 	return {
 		repositories: deps.repositories,
 		provider: deps.provider,
@@ -996,9 +1014,11 @@ export function controlApprovalRequestContext(
 		...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
 		...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
 		...(deps.commits === undefined ? {} : { commits: deps.commits }),
+		queue: deps.queue,
 		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		...passkeyStepUp(ctx),
 		...iamGrantsDeps(ctx.env),
+		...(iamSchema === undefined ? {} : { iamSchema }),
 		...approverIam(ctx),
 	}
 }

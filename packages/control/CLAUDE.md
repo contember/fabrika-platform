@@ -1349,7 +1349,19 @@ other environment, before the provider prepares anything, and the write maps a r
   answers 409 `approval_requested` (`ControlApiError` with `data` `{ id, url, state, fingerprint? }`, the link in the
   message), never 200. On an environment that does not exist but `startsProtected` (`prod`, or a kept protection), only
   a kind with `createsEnvironment` (the put) becomes a request, judged by `getStartingProtection` (`requestReachOf`,
-  `rules.ts`); any other non-person's write there is a 403, and `register` keeps the person rules above. An
+  `rules.ts`); any other non-person's write there is a 403. `register` (`kinds/registration.ts`, `createsApplication`) waits the same way, whatever it names,
+  and a caller with only `access.request` at the id has every registration stored as a request. Asking and carrying it out take
+  different rights (`carriedOutBy`: global `app.manage`, the approver's). It binds the source `resolveRegistrationSource` read, which the
+  execution hands `registerAppUseCase` with its lease; a failed preparation then goes back through `undoRegistration`, because
+  `deleteApp` refuses under a held lease. Never put what Control read of the repository, or a refusal that tells what else the
+  installation holds, into what the requester reads. `setup` (`kinds/setup.ts`) is that registration with its variables, secrets
+  and first deploy: one input of fixed parts, never a list of kinds, walked by `carryOut`, and by `observe` after an interruption,
+  which writes nothing. Its run takes the request's `operationId` as its id and the approval of the two digests the page
+  showed; `categoriesOfSetup` counts every access line, so the strictest decides; why a commit was refused goes to the log only.
+  Its `grants` (`kinds/access.ts`) write the approved commit's schema through `iamSchema` and then make each grant with the
+  approver's console token (`iamApprover`), so the approver must administer `<app>@<env>` in IAM; whether IAM knows an
+  address is never told to the requester. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
+  version may have served, `applyNarrowing` then writes the whole schema before it publishes. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
   `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's

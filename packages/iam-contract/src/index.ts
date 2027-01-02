@@ -679,7 +679,10 @@ export interface PageInput {
 export interface ListPrincipalsInput extends PageInput {
 	type?: PrincipalType
 	status?: PrincipalStatus
+	/** Part of a label or an address. */
 	q?: string
+	/** The whole address, in any spelling IAM takes for the same mailbox. */
+	email?: string
 }
 
 export type ListApiKeysInput = PageInput

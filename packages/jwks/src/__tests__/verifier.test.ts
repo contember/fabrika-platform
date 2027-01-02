@@ -5,9 +5,23 @@
 
 import type { Jwks } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { SignJWT } from 'jose'
+import { base64url, exportJWK, exportSPKI, generateKeyPair, importJWK, type JWK, type KeyLike, SignJWT } from 'jose'
 import { createJwksCache, TokenVerifier } from '../verifier'
-import { APP, ISSUER, KeySource, privateKey, PUBLIC_JWKS, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
+import {
+	APP,
+	ISSUER,
+	KeySource,
+	MIXED_JWKS,
+	privateKey,
+	PUBLIC_JWKS,
+	ROTATED_JWKS,
+	rotatedPrivateKey,
+	RSA_JWK,
+	rsaPrivateKey,
+	SHORT_RSA_JWK,
+	shortRsaPrivateKey,
+	signToken,
+} from './helpers'
 
 const wallClock = () => Math.floor(Date.now() / 1000)
 
@@ -150,3 +164,61 @@ describe('TokenVerifier', () => {
 		expect(keys.calls).toBe(2)
 	})
 })
+
+describe('the algorithm follows from the key', () => {
+	/** The verdict on `token` against `served`, handed over as a service binding does: unparsed. */
+	async function verdict(served: Jwks, token: string): Promise<'valid' | 'invalid' | 'unavailable'> {
+		const keys = new KeySource()
+		keys.served = served
+		const result = await new TokenVerifier({ getJwks: keys.getJwks, issuer: ISSUER, now: wallClock }).verify(token, APP)
+		return result.ok ? 'valid' : result.reason
+	}
+
+	test('a mixed set verifies a token of either key, and an RSA key alone its own', async () => {
+		const rs256 = await signToken({ alg: 'RS256', kid: 'r1', key: rsaPrivateKey })
+		expect(await verdict(MIXED_JWKS, await signToken())).toBe('valid')
+		expect(await verdict(MIXED_JWKS, rs256)).toBe('valid')
+		expect(await verdict({ keys: [RSA_JWK] }, rs256)).toBe('valid')
+		expect(await verdict(PUBLIC_JWKS, rs256)).toBe('invalid')
+	})
+
+	test('a header that names the other key or the other algorithm is refused', async () => {
+		expect(await verdict(MIXED_JWKS, await signToken({ alg: 'RS256', kid: 'k1', key: rsaPrivateKey }))).toBe('invalid')
+		expect(await verdict(MIXED_JWKS, await signToken({ alg: 'ES256', kid: 'r1' }))).toBe('invalid')
+	})
+
+	test('an algorithm outside the list is refused though the key could verify it', async () => {
+		const { alg: _, ...bare } = RSA_JWK
+		const jwk = await exportJWK((await generateKeyPair('RS256', { extractable: true, modulusLength: 3072 })).privateKey)
+		for (const alg of ['PS256', 'RS384', 'RS512']) {
+			const token = await signToken({ alg, kid: 'x', key: await importKey(jwk, alg) })
+			expect(await verdict({ keys: [{ ...bare, n: jwk.n, e: jwk.e, kid: 'x' }] }, token)).toBe('invalid')
+		}
+		const p384 = await generateKeyPair('ES384')
+		expect(await verdict(PUBLIC_JWKS, await signToken({ alg: 'ES384', key: p384.privateKey }))).toBe('invalid')
+	})
+
+	test('an HMAC over the published RSA key, and a token without a signature, are refused', async () => {
+		const spki = await exportSPKI(await importKey({ ...RSA_JWK, ext: true }, 'RS256'))
+		for (const secret of [spki, RSA_JWK.n ?? '', JSON.stringify(RSA_JWK)]) {
+			expect(await verdict(MIXED_JWKS, await signToken({ alg: 'HS256', kid: 'r1', key: new TextEncoder().encode(secret) }))).toBe('invalid')
+		}
+		const [, payload] = (await signToken()).split('.')
+		for (const kid of ['k1', 'r1']) {
+			expect(await verdict(MIXED_JWKS, `${base64url.encode(JSON.stringify({ alg: 'none', kid }))}.${payload}.`)).toBe('invalid')
+		}
+	})
+
+	test('an RSA key under 3072 bits verifies nothing, and a set of such keys alone is an outage', async () => {
+		const token = await signToken({ alg: 'RS256', kid: 'short', key: shortRsaPrivateKey })
+		expect(await verdict({ keys: [...PUBLIC_JWKS.keys, SHORT_RSA_JWK] }, token)).toBe('invalid')
+		expect(await verdict({ keys: [...PUBLIC_JWKS.keys, SHORT_RSA_JWK] }, await signToken())).toBe('valid')
+		expect(await verdict({ keys: [SHORT_RSA_JWK] }, token)).toBe('unavailable')
+	})
+})
+
+async function importKey(jwk: JWK, alg: string): Promise<KeyLike> {
+	const key = await importJWK(jwk, alg)
+	if (key instanceof Uint8Array) throw new Error('not an asymmetric key')
+	return key
+}

@@ -12,7 +12,7 @@
 
 # IAM auth secrets. Empty FABRIKA_IAM_SIGNING_KEYS → an ephemeral ES256 key is
 # generated per isolate (dev only; sessions reset on restart). Real keys (stage/prod) are a JSON
-# array of EC P-256 private JWKs, provisioned via `wrangler secret put FABRIKA_IAM_SIGNING_KEYS`.
+# array of private JWKs (EC P-256, or RSA of at least 3072 bits), provisioned via `wrangler secret put FABRIKA_IAM_SIGNING_KEYS`.
 FABRIKA_IAM_SIGNING_KEYS=
 # OIDC client secret — required only when OIDC is enabled. The provider is generic:
 # OIDC_ISSUER (a var) selects ANY OIDC provider via discovery; only the secret lives here.

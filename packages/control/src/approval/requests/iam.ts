@@ -4,6 +4,7 @@
 // person's console token, so IAM checks them as it checks the console.
 
 import { type InferRpcClient, RpcError } from '@fabrika/app'
+import { normalizeEmailIdentity } from '@fabrika/auth-core'
 import {
 	type CreateGrantRequest,
 	type IamAdministrationScope,
@@ -34,6 +35,19 @@ export interface CurrentGrant extends HeldGrant {
 	readonly grantedBy: string | null
 }
 
+export interface IamPerson {
+	readonly id: string
+	readonly label: string
+	readonly disabled: boolean
+	/** From outside the organization: holds only roles declared external (ADR-0051). */
+	readonly external: boolean
+	readonly grants: readonly CurrentGrant[]
+}
+
+const personListSchema = z.object({
+	items: z.array(z.object({ id: z.string(), email: z.string().nullable(), status: z.string(), affiliation: z.string() })),
+})
+
 const principalSchema = z.object({
 	label: z.string(),
 	grants: z.array(
@@ -63,12 +77,19 @@ export interface IamGrantsReader {
 	 * such principal.
 	 */
 	principalAt(principalId: string, app: string): Promise<{ readonly label: string; readonly grants: readonly CurrentGrant[] } | null>
+	/**
+	 * The person whose mailbox is `email`, in any spelling IAM takes for the same one, with their grants at `app`; null
+	 * when IAM knows none. A service or an address that only contains it is never the answer.
+	 */
+	personByEmail(email: string, app: string): Promise<IamPerson | null>
 	/** The grant requests at `app` that wait for an administrator. */
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 }
 
+const NO_PRINCIPAL = 'nobody'
+
 export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): IamGrantsReader {
-	return {
+	const reader: IamGrantsReader = {
 		async principalAt(principalId, app) {
 			let raw: unknown
 			try {
@@ -91,10 +112,23 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 				}))
 			return { label: principal.label, grants }
 		},
+		async personByEmail(email, app) {
+			const mailbox = normalizeEmailIdentity(email)
+			// IAM normalizes it itself, and twice is not the same as once (`normalizeEmailIdentity`).
+			const { items } = personListSchema.parse(await client.principals.list({ type: 'user', email }))
+			// An IAM released before the filter answers with anybody, which says nothing of this address.
+			if (items.some((item) => item.email !== mailbox)) throw new Error('IAM does not look a person up by address')
+			const [found] = items
+			// An unknown address is asked about too, so that how long the answer takes does not tell it from a known one.
+			const principal = await reader.principalAt(found?.id ?? NO_PRINCIPAL, app)
+			if (found === undefined || principal === null) return null
+			return { ...principal, id: found.id, disabled: found.status === 'disabled', external: found.affiliation !== 'internal' }
+		},
 		async openGrantRequests(app) {
 			return grantRequestListSchema.parse(await client.grantRequests.list({ app })).items
 		},
 	}
+	return reader
 }
 
 /** What a grant answered: the grant made, or IAM's own request for a second administrator where the application's grants wait. */

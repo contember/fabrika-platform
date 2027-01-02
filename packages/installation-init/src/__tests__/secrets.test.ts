@@ -1,5 +1,6 @@
+import { tokenKeyAlg } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { generateInstallationSecrets } from '../secrets'
+import { generateInstallationSecrets, generateSigningKeys } from '../secrets'
 
 describe('the generated secrets', () => {
 	test('each has the shape the service that reads it parses', () => {
@@ -27,6 +28,18 @@ describe('the generated secrets', () => {
 		// IAM's data key is a second AES key of the same shape, never the vault's.
 		expect(Buffer.from(secrets.dataKey, 'base64')).toHaveLength(32)
 		expect(secrets.dataKey).not.toBe(secrets.vaultKey)
+	})
+
+	test('RS256 is generated only when asked for: an RSA-3072 key with every private member and its thumbprint', async () => {
+		const signingKeys: unknown = JSON.parse(generateSigningKeys('RS256'))
+		const key = Array.isArray(signingKeys) ? signingKeys[0] : undefined
+		expect(signingKeys).toHaveLength(1)
+		expect(key).toMatchObject({ kty: 'RSA', e: 'AQAB', alg: 'RS256', use: 'sig' })
+		for (const member of ['d', 'p', 'q', 'dp', 'dq', 'qi']) expect(key).toHaveProperty(member, expect.any(String))
+		expect(tokenKeyAlg(key)).toBe('RS256')
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`{"e":"AQAB","kty":"RSA","n":"${key.n}"}`))
+		expect(key.kid).toBe(Buffer.from(digest).toString('base64url'))
+		expect(JSON.parse(generateSigningKeys())).toMatchObject([{ kty: 'EC', alg: 'ES256' }])
 	})
 
 	test('no base64url value starts with `-` or `_`, which downstream would read as a flag', () => {

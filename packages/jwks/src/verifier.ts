@@ -13,7 +13,9 @@ import {
 	matchesTokenAudience,
 	parseAccessClaims,
 	RESOURCE_ACCESS_TOKEN_TYP,
+	TOKEN_ALGS,
 	type TokenAudienceProfile,
+	tokenKeyAlg,
 } from '@fabrika/auth-core'
 import { createLocalJWKSet, errors as joseErrors, jwtVerify } from 'jose'
 
@@ -35,7 +37,7 @@ export const JWKS_REFETCH_COOLDOWN_SECONDS = 30
 /** Sentinel distinguishing "no signing key matched (kid rotation)" from a real verification failure. */
 const NO_KEY = Symbol('no-matching-key')
 
-/** Raised only by `keySet`, so `verify` can tell an unfetchable key set from an untrustworthy token. */
+/** Raised only by `keySet`, so `verify` can tell a key set it could not get or use from an untrustworthy token. */
 class JwksUnavailableError extends Error {
 	constructor() {
 		super('the IAM key set could not be fetched')
@@ -139,7 +141,7 @@ export class TokenVerifier {
 		const keys = await this.keySet(force)
 		const audience = profile.kind === 'app' ? profile.app : profile.resource
 		try {
-			const { payload, protectedHeader } = await jwtVerify(token, keys, { issuer: this.issuer, audience })
+			const { payload, protectedHeader } = await jwtVerify(token, keys, { algorithms: [...TOKEN_ALGS], issuer: this.issuer, audience })
 			if (profile.kind === 'resource' && protectedHeader.typ !== RESOURCE_ACCESS_TOKEN_TYP) return null
 			return payload
 		} catch (err) {
@@ -162,7 +164,12 @@ export class TokenVerifier {
 			// key set is not a fallback either — it may have been rotated out because it was compromised.
 			throw new JwksUnavailableError()
 		}
-		const keys = createLocalJWKSet(jwks)
+		// Here and not only in `parseJwks`: a service binding hands the key set over unparsed.
+		const usable = jwks.keys.filter((key) => tokenKeyAlg(key) !== null)
+		if (usable.length === 0 && jwks.keys.length > 0) {
+			throw new JwksUnavailableError()
+		}
+		const keys = createLocalJWKSet({ keys: usable })
 		// A fetch that ends after one started later (a forced refetch) leaves that one's newer key set in place.
 		if (this.cache.entry === null || this.cache.entry.fetch < started) {
 			this.cache.entry = { keys, expiresAt: now + this.ttlSeconds, fetch: started }

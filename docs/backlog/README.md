@@ -88,7 +88,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [203](203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md): An app or env delete leaves its vault rows, its IAM keys and its IAM schema.
 - [204](204-a-redelivered-push-webhook-creates-a-second-run.md): A redelivered push creates another run; deduplicate over the signed push.
 - [205](205-operations-ingest-robustness.md): An item type echoed into a response header, an unbounded redaction recursion, untruncated frames.
-- [206](206-iam-token-and-oidc-hardening.md): The shared token verifier pins no algorithm.
 - [207](207-three-service-log-lines-skip-redaction.md): Three `console.error` calls print an error's text or object without redaction.
 - [208](208-application-framework-and-data-layer-review-follow-ups.md): Six small `@fabrika/app` and `@fabrika/db` findings: two clocks, `bound` insert, `.input()`, prototype methods, insert under `in`, `releaseBytes`.
 - [209](209-a-public-procedure-binds-a-token-id-to-its-purpose.md): Any text of any verified token unlocks a row; bind the id to its purpose and table.
@@ -203,3 +202,5 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
 - [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.
 - [349](349-a-rate-limited-read-is-refused-while-an-environment-is-read-only.md): a public query with a rate limit answers 503 while its environment is read-only, because its counter is a write.
+- [350](350-a-request-step-checks-its-lease-but-does-not-fence-its-writes.md): an approved request checks its lease before each write, not in it, so a process stalled past the lease can land one late write.
+- [351](351-the-page-does-not-name-the-earlier-holders-of-a-role.md): grants an earlier application of a name left take effect again with its role, and the request page says so without names.

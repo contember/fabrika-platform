@@ -809,6 +809,11 @@ describe('a write that waits for a person', () => {
 				['apps', ['variables', 'delete', '--app=notes', '--name=REGION'], undefined],
 				['apps', ['secrets', 'delete', '--app=notes', '--env=prod', '--name=API_KEY'], undefined],
 				['apps', ['environments', 'put', '--app=notes', '--env=prod', `--manifest=${manifest}`], 'zerops'],
+				[
+					'register',
+					['--app=notes', '--env=prod', '--repo=acme/notes', '--public-origin=https://notes.example.test', `--manifest=${manifest}`],
+					'zerops',
+				],
 				['apps', ['environments', 'suspend', '--app=notes', '--env=prod'], undefined],
 				['apps', ['environments', 'resume', '--app=notes', '--env=prod'], undefined],
 			] as const
@@ -1749,9 +1754,9 @@ describe('control access request-key', () => {
 
 	test('a request that does not settle in time says the key cannot be fetched elsewhere and is revoked unfetched', async () => {
 		const asked = control('unknown')
-		// Each reading of the clock is 16 minutes on, so the 15-minute bound on a decided request passes at once.
+		// Each reading of the clock is 41 minutes on, so the 40-minute bound on a decided request passes at once.
 		let now = Date.now()
-		const clock = spyOn(Date, 'now').mockImplementation(() => (now += 16 * 60_000))
+		const clock = spyOn(Date, 'now').mockImplementation(() => (now += 41 * 60_000))
 		let failure: unknown
 		try {
 			await captureStderr(async () => {
@@ -1760,7 +1765,7 @@ describe('control access request-key', () => {
 		} finally {
 			clock.mockRestore()
 		}
-		expect(String(failure)).toContain('the request is still unknown after 15 minutes')
+		expect(String(failure)).toContain('the request is still unknown after 40 minutes')
 		expect(String(failure)).toContain('no other process can fetch the key')
 		expect(String(failure)).toContain('revoked')
 		expect(String(failure)).not.toContain('Control keeps following it')

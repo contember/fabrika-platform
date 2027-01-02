@@ -5,7 +5,7 @@ import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { StepUpMode } from './approval-policy.js'
 import type { ApprovalStepUp } from './approval-step-up.js'
-import type { AccessMapRoleDto, ListResponse } from './index.js'
+import type { AccessChangeDto, AccessMapRoleDto, ListResponse } from './index.js'
 
 /**
  * `pending` waits for a decision; `approved`, `rejected` and `expired` follow it. An approved request moves to `executing`
@@ -42,6 +42,22 @@ export interface ApprovalRequestDescription {
 	role?: AccessMapRoleDto
 	/** What the person should weigh before approving, which the page sets apart (a key exceeding its requester). */
 	warnings?: ApprovalRequestText[]
+	/** The steps of a request that carries out several things, in the order they run; absent for a request of one. */
+	steps?: ApprovalRequestStep[]
+}
+
+/** One step of a request: what it does, in its own kind's words. */
+export interface ApprovalRequestStep {
+	summary: ApprovalRequestText[]
+	facts: { label: string; value: ApprovalRequestText }[]
+	role?: AccessMapRoleDto
+	warnings?: ApprovalRequestText[]
+	/** The access the step's commit publishes, every line of it, as a deploy's approval shows it. */
+	access?: AccessChangeDto[]
+	/** What became of the step once the request ran; absent before. A step after a failed one never starts. */
+	outcome?: 'done' | 'failed' | 'not-started'
+	/** The deploy run the step started; "done" says it started, and the run says how it ended. */
+	runId?: string
 }
 
 /**
@@ -99,6 +115,10 @@ export interface ApprovalRequestDto {
 	 * key it does not know), `description` names the kind and shows the raw input, and the request can only be refused.
 	 */
 	described: boolean
+	/** Why the person reading it in the console may neither approve nor refuse it; absent for one who may decide it. */
+	decideRefusal?: string
+	/** Why the person reading it in the console may not approve it, though they may refuse it; absent for one who may. */
+	approveRefusal?: string
 	/** The secret or variable it writes or deletes; absent for a kind that names none, and where `described` is false. */
 	target?: ApprovalRequestTarget
 	/** `sha256:<hex>` of the canonical input: the decision posts it back, so it decides only what the page showed. */

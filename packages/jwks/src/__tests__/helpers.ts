@@ -15,7 +15,13 @@ const primary = await generateKeyPair('ES256')
 /** A key ROTATED IN: unpublished until a test serves `ROTATED_JWKS`, after which it must verify. */
 const rotated = await generateKeyPair('ES256')
 
+/** RSA keys: one IAM may publish beside or instead of its EC key, and one too short to ever be trusted. */
+const rsa = await generateKeyPair('RS256', { modulusLength: 3072 })
+const shortRsa = await generateKeyPair('RS256', { modulusLength: 2048 })
+
 export const privateKey = primary.privateKey
+export const rsaPrivateKey = rsa.privateKey
+export const shortRsaPrivateKey = shortRsa.privateKey
 export const rotatedPrivateKey = rotated.privateKey
 
 async function jwksOf(key: KeyLike, kid: string): Promise<Jwks> {
@@ -24,6 +30,15 @@ async function jwksOf(key: KeyLike, kid: string): Promise<Jwks> {
 }
 
 export const PUBLIC_JWKS: Jwks = await jwksOf(primary.publicKey, 'k1')
+async function rsaJwkOf(key: KeyLike, kid: string): Promise<Jwks['keys'][number]> {
+	const jwk = await exportJWK(key)
+	return { kty: 'RSA', n: jwk.n, e: jwk.e, kid, alg: 'RS256', use: 'sig' }
+}
+
+export const RSA_JWK = await rsaJwkOf(rsa.publicKey, 'r1')
+export const SHORT_RSA_JWK = await rsaJwkOf(shortRsa.publicKey, 'short')
+/** What IAM serves while it rotates to an RSA key: the EC key signs, the RSA key is published. */
+export const MIXED_JWKS: Jwks = { keys: [...PUBLIC_JWKS.keys, RSA_JWK] }
 /** What IAM serves AFTER a rotation: `k1` is gone and `rotatedPrivateKey` signs as `k2`. */
 export const ROTATED_JWKS: Jwks = await jwksOf(rotated.publicKey, 'k2')
 
@@ -31,8 +46,9 @@ export interface SignOptions {
 	ttlSeconds?: number
 	audience?: string
 	issuer?: string
-	key?: KeyLike
+	key?: KeyLike | Uint8Array
 	kid?: string
+	alg?: string
 }
 
 export async function signToken(options: SignOptions = {}): Promise<string> {
@@ -48,7 +64,7 @@ export async function signToken(options: SignOptions = {}): Promise<string> {
 		expiresAt: now + (options.ttlSeconds ?? 300),
 	})
 	return new SignJWT({ ...claims })
-		.setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1' })
+		.setProtectedHeader({ alg: options.alg ?? 'ES256', kid: options.kid ?? 'k1' })
 		.sign(options.key ?? primary.privateKey)
 }
 
