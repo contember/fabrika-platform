@@ -42,6 +42,68 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		expect((await consoleRpc(f, cy.id, 'grants.atApp', { app: GONE })).status).toBe(403)
 	})
 
+	test('a grant whose places end apart says when each of them does', async () => {
+		const repositories = repositoriesOf()
+		const f = await membershipFixture(repositories)
+		const admin = await f.person('admin')
+		await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
+		const cy = await f.person('cy')
+		const soon = Math.floor(Date.now() / 1000) + 1
+		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: soon }
+		expect((await f.adminRpc('grants.create', set)).status).toBe(200)
+		const read = async () => (await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body
+		expect(JSON.stringify(await read())).not.toContain('valueExpiresAt')
+		await Bun.sleep(1500)
+		await repositories.membership.grantMembershipRole({
+			app: APP,
+			principalId: cy.id,
+			roleKey: 'editor',
+			scope: { type: 'workspace', value: 'ws-2' },
+			grantedBy: admin.id,
+		})
+		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [soon, null] }
+		expect(await read()).toMatchObject({ result: { items: [ends] } })
+		expect((await consoleRpc(f, admin.id, 'principals.get', { principalId: cy.id })).body).toMatchObject({ result: { grants: [ends] } })
+	})
+
+	test('what an account brings: the live keys and share links it issued, and only to an installation administrator', async () => {
+		const repositories = repositoriesOf()
+		const f = await membershipFixture(repositories)
+		const admin = await f.person('admin')
+		await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
+		const [dan, eve] = [await f.person('J\u030cx'), await f.person('eve')]
+		// Two mailboxes that look alike: the second spelling is what normalizing the first one twice gives.
+		await f.person('\u01f0x')
+		const key = (tokenHash: string, expiresAt: number | null) =>
+			repositories.credentials.createCredential({ tokenHash, label: 'k', principalId: eve.id, app: APP, issuedBy: dan.id, expiresAt, grants: [] })
+		const reach = async (email: string) => (await consoleRpc(f, admin.id, 'principals.accountReach', { email })).body
+		const nothing = { bootstrap: false, issuedKeysAt: [], issuedLinksAt: [] }
+		await key('ended', 1)
+		await key('live', null)
+		await repositories.grants.createGrant({ principalId: eve.id, app: APP, roleKey: 'staff', expiresAt: 1 })
+		// A key whose holder's only grant ended gives nothing back.
+		expect(await reach('J\u030cx@example.test')).toMatchObject({ result: nothing })
+		await repositories.grants.createGrant({ principalId: eve.id, app: APP, roleKey: 'support' })
+		const link = await repositories.credentials.createLinkCredential({
+			tokenHash: 'link',
+			label: 'l',
+			app: APP,
+			issuedBy: dan.id,
+			expiresAt: Math.floor(Date.now() / 1000) + 3600,
+			grants: [{ action: 'notes.read', scopeType: 'note', scopeValue: 'n-1' }],
+			link: { mount: 'shared', chain: [{ type: 'note', value: 'n-1' }, { type: 'workspace', value: 'ws-1' }] },
+			checked: { grants: ['notes.read'], issuedBy: 'notes.share', maxDays: 30 },
+		})
+		expect(link).not.toBeNull()
+		expect(await reach('J\u030cx@example.test')).toMatchObject({ result: { ...nothing, issuedKeysAt: [APP], issuedLinksAt: [APP] } })
+		for (const email of ['\u01f0x@example.test', 'nobody@example.test']) expect(await reach(email)).toMatchObject({ result: nothing })
+		expect((await consoleRpc(f, eve.id, 'principals.accountReach', { email: 'eve@example.test' })).status).toBe(403)
+		// The same for an invitation: the account is stored as the address is read later.
+		expect((await f.adminRpc('principals.invite', { email: 'K\u030cy@example.test', affiliation: 'internal' })).status).toBe(200)
+		const found = await f.adminRpc('principals.list', { type: 'user', email: 'K\u030cy@example.test' })
+		expect(await found.json()).toMatchObject({ result: { items: [{ status: 'invited' }] } })
+	})
+
 	test('a grant of several places is one, and more than it answers is said', async () => {
 		const repositories = repositoriesOf()
 		const f = await membershipFixture(repositories)

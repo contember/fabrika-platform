@@ -797,8 +797,12 @@ export interface AccountReachInput {
 export interface AccountReachDto {
 	/** Listed in `IAM_BOOTSTRAP_ADMINS`: internal and enabled, the person administers the installation. */
 	bootstrap: boolean
-	/** Where the live keys they issued for others act, which hold nothing while they are disabled; null for everywhere. */
+	/** Where the live keys they issued for others act, which hold no more than their issuer does; null for everywhere. */
 	issuedKeysAt: (string | null)[]
+	/** The applications of the live share links they issued, which open nothing once their issuer may not. */
+	issuedLinksAt: string[]
+	/** Whom an invitation here may let sign in by e-mail; empty where the method is off. */
+	emailSignInFor: PrincipalAffiliation[]
 }
 
 export interface AppInput {

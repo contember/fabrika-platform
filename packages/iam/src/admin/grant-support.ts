@@ -3,7 +3,7 @@ import { type CreateGrantRequest, type GrantApprovalRequestRef, type GrantDto, M
 import { type GrantRow, type ListedGrantRow, type RoleRow } from '../db'
 import { BUILTIN_ROLES, isKnownRole, makeRoleSource } from '../roles'
 import { type Services } from '../services'
-import { parseStoredPermissions } from '../stored-permissions'
+import { parseStoredPermissions, parseStoredVia } from '../stored-permissions'
 import { type AdminContext } from './context'
 
 /** Parse a `roles` row's JSON permissions into a string array (fail-closed on junk, incl. unparseable text). */
@@ -143,6 +143,7 @@ export function dbRoleToDef(row: RoleRow): RoleDef {
 			? { member: { scope: row.member_scope, ...(row.assignable_by === null ? {} : { assignableBy: parseJsonStringArray(row.assignable_by) }) } }
 			: {}),
 		...(row.external === 1 ? { external: true } : {}),
+		...(row.via === null ? {} : { via: parseStoredVia(row.via) }),
 	}
 }
 

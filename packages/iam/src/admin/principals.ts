@@ -164,7 +164,8 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	if (email === '') return fail(400, 'email required')
 	const normalizedEmail = normalizeEmailIdentity(email)
 	requireInvitableMailbox(c, normalizedEmail)
-	const existing = await c.services.repositories.passwords.lookupActionUser(normalizedEmail)
+	// The repositories normalize the address themselves, and twice is not the same as once (`isNormalizedMailbox`).
+	const existing = await c.services.repositories.passwords.lookupActionUser(email)
 	if (existing.status !== 'missing') {
 		return fail(409, 'a user with this email already exists')
 	}
@@ -175,7 +176,7 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	try {
 		// The mailbox is what identifies the human; the spelling the admin typed survives as the label.
 		principal = await c.services.repositories.principals.inviteUser(
-			normalizedEmail,
+			email,
 			email,
 			(principalId) =>
 				adminEvent(c, {
@@ -188,7 +189,7 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 			emailSignIn,
 		)
 	} catch (cause) {
-		if ((await c.services.repositories.passwords.lookupActionUser(normalizedEmail)).status !== 'missing') {
+		if ((await c.services.repositories.passwords.lookupActionUser(email)).status !== 'missing') {
 			return fail(409, 'a user with this email already exists')
 		}
 		throw cause
@@ -303,12 +304,17 @@ export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdI
 /** What an account of the mailbox brings beside its grants: asked before a person is invited or enabled. */
 export async function accountReachUseCase(c: AdminContext, input: AccountReachInput): Promise<AccountReachDto> {
 	const mailbox = normalizeEmailIdentity(input.email)
-	const user = await c.services.repositories.passwords.lookupActionUser(mailbox)
+	// The lookup normalizes the address itself, and twice is not the same as once (`isNormalizedMailbox`).
+	const user = await c.services.repositories.passwords.lookupActionUser(input.email)
 	// An unknown mailbox is asked about too, so that how long the answer takes does not tell it from a known one.
-	const reach = await issuedKeysReach(c.services, user.status === 'found' ? user.principal.id : NO_PRINCIPAL, { kind: 'all' })
+	const issuer = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
+	const reach = await issuedKeysReach(c.services, issuer, { kind: 'all' }, 'active')
+	const { enabled, audience } = c.services.config.authentication.email
 	return {
 		bootstrap: c.services.config.bootstrapAdmins.has(mailbox),
 		issuedKeysAt: [...new Set(reach.map(({ app }) => app))].sort((a, b) => (a ?? '').localeCompare(b ?? '')),
+		issuedLinksAt: await c.services.repositories.credentials.listLiveLinkApps(issuer),
+		emailSignInFor: !enabled ? [] : audience === 'external' ? ['external'] : ['internal', 'external'],
 	}
 }
 
