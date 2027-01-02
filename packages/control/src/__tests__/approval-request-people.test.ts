@@ -276,6 +276,7 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(given.id, w.uma)).state).toBe('executed')
 			const sooner = await w.ask({ change: [{ ...held, to: { role: 'editor', scope: WS('ws-2'), expiresAt: end - 60 } }] })
 			expect((await w.decide(sooner.id, w.uma)).state).toBe('executed')
+			expect((await w.byEmail('cy@example.test'))?.grants).toMatchObject([{ scopeValues: ['ws-2'], expiresAt: end - 60 }])
 			expect((await w.decide((await w.ask({ remove: [held] })).id, w.uma)).state).toBe('executed')
 			expect(await w.rolesOf(w.cy)).toEqual([])
 		})
@@ -570,6 +571,13 @@ for (const backend of iamAndControl) {
 				},
 				{ changes: { give: [{ email: 'dan@example.test', role: 'staff' }] }, change: (w, dan) => w.iam.principals.enablePrincipal(dan.id) },
 				{ changes: { give: [{ email: 'dan@example.test', role: 'staff' }] }, change: (w, dan) => w.give(dan, 'editor', 'ws-9') },
+				// A role this request gives only later is another person's too.
+				{
+					changes: {
+						give: [{ email: 'dan@example.test', role: 'staff' }, { email: 'dan@example.test', role: 'editor', scope: WS('ws-9') }],
+					},
+					change: (w, dan) => w.give(dan, 'editor', 'ws-9'),
+				},
 				{
 					changes: { change: [{ email: 'dan@example.test', role: 'support', to: { role: 'staff' } }] },
 					change: (w, dan) =>
@@ -658,6 +666,54 @@ for (const backend of iamAndControl) {
 			await w.decide(disabling.id, w.ada, { ...ada, iamApprover: { ...iamApprover, setDisabled } })
 			await sweepMoved()
 			expect((await w.shownTo(w.ada, disabling.id)).state).toBe('executed')
+		})
+
+		test('a role given meanwhile is not reported as taken away', async () => {
+			for (const held of ['support', null]) {
+				const w = await world()
+				if (held !== null) await w.give(w.cy, held)
+				const request = await w.ask({
+					invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+					remove: [{ email: 'cy@example.test', ...(held === null ? { role: 'staff' } : {}) }],
+				})
+				const ada = await w.person(w.ada)
+				const { iamApprover } = ada
+				if (iamApprover === undefined) throw new Error('no approver')
+				const invite = async (input: Parameters<typeof iamApprover.invite>[0]) => {
+					await iamApprover.invite(input)
+					await w.give(w.cy, 'staff')
+				}
+				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, invite } })).state).toBe('failed')
+				expect(await w.rolesOf(w.cy)).toEqual(['staff'])
+				await closing?.()
+				closing = null
+			}
+		})
+
+		test('an interrupted change is not settled by an edit that reaches another place too', async () => {
+			const w = await world()
+			await w.give(w.cy, 'support')
+			const request = await w.ask({
+				change: [{ email: 'cy@example.test', role: 'support', to: { role: 'editor', scope: WS('ws-1') } }],
+			})
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const updateGrant = () => Promise.reject(new Error('IAM went away'))
+			await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, updateGrant } })
+			for (const { id } of await w.iam.grants.listGrants(w.cy.id)) {
+				await w.provisioning.grants.update({ id, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-1', 'ws-2'], expiresAt: null })
+			}
+			expect((await settled(w, request.id)).state).toBe('failed')
+		})
+
+		test('what was done stays without a warning once the role it gave has ended', async () => {
+			const w = await world()
+			const expiresAt = Math.floor(Date.now() / 1000) + 3
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff', expiresAt }] })
+			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+			await Bun.sleep(expiresAt * 1000 - Date.now() + 1000)
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).not.toContain('nothing is done')
 		})
 
 		test('an account that was already so is read again, and one changed back is not reported done', async () => {
@@ -793,6 +849,9 @@ for (const backend of iamAndControl) {
 				{ give: [{ email: 'cy@example.test', role: 'editor' }] },
 				{ give: [{ ...cy, scope: WS('ws-1') }] },
 				{ give: [{ ...cy, expiresAt: 1 }] },
+				{ invite: Array.from({ length: 51 }, (_, index) => ({ email: `new-${index}@example.test`, affiliation: 'internal' })) },
+				// An address that reads as another one on the page.
+				...['a\u200bb@example.test', 'a\u202eb@example.test', 'a\u0000b@example.test'].map((email) => ({ invite: [{ email, affiliation: 'internal' }] })),
 				{ give: [cy, { ...cy, email: 'CY@example.test' }] },
 				{ give: [cy], remove: [cy] },
 				{ give: [cy], remove: [{ email: 'CY@example.test' }] },

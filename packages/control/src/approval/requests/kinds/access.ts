@@ -22,7 +22,8 @@ const SCHEMA_WRITE_TIMEOUT_MS = 30_000
 const MAX_EXPIRY = 2_147_483_647
 
 export const firstGrant = z.object({
-	email: z.string().max(320).regex(/^[^\s@]+@[^\s@]+$/, 'a person is named by their address'),
+	/** Without invisible and direction characters, which would show as another address. */
+	email: z.string().max(320).regex(/^[^\s@\p{C}]+@[^\s@\p{C}]+$/u, 'a person is named by their address'),
 	role: z.string().min(1).max(200),
 	/** The value of the role's dimension a membership role is granted in; absent for an application-wide role. */
 	scope: z.object({ type: z.string().min(1).max(200), value: z.string().min(1).max(200) }).optional(),

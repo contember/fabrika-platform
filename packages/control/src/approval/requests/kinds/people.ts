@@ -436,7 +436,7 @@ async function carryOut(
 		if (refusal !== null) fail(409, refusal)
 		execution.lease.assertHeld()
 	}
-	const named = <T>(items: readonly T[]) => items.map((entry, index) => ({ name: namesOf(input, step)[index] ?? '', entry }))
+	const named = <T>(items: readonly T[]) => items.map((entry, index) => ({ name: namesOf(input, step)[index] ?? '', entry, index }))
 	/** The grant IAM holds now is the one the page showed: the writes before this one took their time. */
 	const assertUnchanged = async (person: BoundPerson, held: HeldGrant): Promise<void> => {
 		const now = heldGrants((await reader.principalAt(person.id, app))?.grants ?? []).find(({ id }) => id === held.id)
@@ -444,9 +444,9 @@ async function carryOut(
 		execution.lease.assertHeld()
 	}
 	/** What IAM knows of the person is still no more than the page showed: the writes before this one took their time. */
-	const assertAsShown = async (email: string): Promise<void> => {
+	const assertAsShown = async (email: string, made: readonly FirstGrant[] = []): Promise<void> => {
 		const reach = await reader.accountReach(email)
-		if (!asShown(input, before, step, email, await reader.personByEmail(email, app), reach)) {
+		if (!asShown(input, before, step, made, { email, person: await reader.personByEmail(email, app), reach })) {
 			fail(409, 'the person, or what comes with them, changed in IAM since it was approved')
 		}
 		execution.lease.assertHeld()
@@ -475,22 +475,23 @@ async function carryOut(
 						: iam.setDisabled({ principalId: person.id, disabled: to === 'disabled', approvalRequest }))
 			}, finished)
 		case 'give':
-			return writeEach(named(input.give ?? []), async ({ entry }) => {
+			return writeEach(named(input.give ?? []), async ({ entry, index }) => {
+				const made = (input.give ?? []).slice(0, index)
 				const role = before.roles.find(({ role }) => role === entry.role) ?? fail(409, 'the role is no longer declared')
-				await assertAsShown(entry.email)
-				const person = await recipientNow(c, input, before, entry)
+				await assertAsShown(entry.email, made)
+				const person = await recipientNow(c, input, before, entry, made)
 				await mayStill([entry])
 				await giveRole(c, execution, app, entry, { role, person })
 			}, finished)
 		case 'change':
-			return writeEach(named(input.change ?? []), async ({ entry }) => {
+			return writeEach(named(input.change ?? []), async ({ entry, index }) => {
 				const person = personOf(before, entry.email)
 				const held = person === null ? undefined : heldExactly(person, entry)
 				if (person === null || held === undefined) fail(409, 'the person does not hold the role')
 				const { role, scope, expiresAt } = entry.to
 				await assertUnchanged(person, held)
 				if (!onlyShortens(before, entry)) {
-					await assertAsShown(entry.email)
+					await assertAsShown(entry.email, [...(input.give ?? []), ...(input.change ?? []).slice(0, index).map(given)])
 					await mayStill([given(entry)])
 				}
 				if (expiresAt !== undefined && expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
@@ -508,11 +509,10 @@ async function carryOut(
 		case 'remove':
 			return writeEach(named(input.remove ?? []), async ({ entry }) => {
 				const person = personOf(before, entry.email)
-				if (person === null) return
 				const removed = removedBy(before, entry)
 				for (const [taken, held] of removed.entries()) {
 					const outcome = await outcomeOf(async () => {
-						await assertUnchanged(person, held)
+						if (person !== null) await assertUnchanged(person, held)
 						await inIam(c, 'to take the role away', async (iam) => {
 							const waits = await iam.deleteGrant({ id: held.id, approvalRequest })
 							if (waits !== null) fail(409, `IAM waits for a second administrator (grant request ${waits.grantRequestId})`)
@@ -521,9 +521,15 @@ async function carryOut(
 					})
 					if (outcome.state === 'failed') fail(409, `${outcome.error}${partlyTaken(taken, removed.length)}`)
 				}
+				const now = person === null ? await reader.personByEmail(entry.email, app) : await reader.principalAt(person.id, app)
+				if (stillHolds(entry, now?.grants ?? [])) fail(409, 'another person gave them a role meanwhile that this was to take away')
 			}, finished)
 	}
 }
+
+/** Whether a removal leaves something of what it names: a grant somebody made since the page was shown. */
+const stillHolds = ({ role, scope }: Removal, grants: readonly HeldGrant[]): boolean =>
+	role === undefined ? grants.length > 0 : grants.some((grant) => isAskedGrant({ role, scope: scope ?? null }, grant))
 
 /** What of one removal is done when it stops between two roles: the entry is not finished, and the page says so. */
 const partlyTaken = (taken: number, of: number): string => taken === 0 ? '' : ` (${taken} of the ${of} roles it takes away are gone already)`
@@ -532,7 +538,13 @@ const partlyTaken = (taken: number, of: number): string => taken === 0 ? '' : ` 
 const peopleProgress = z.object({ finished: z.number().int().nonnegative() })
 
 /** Who gets the role: the person the page showed, or the one this request invited, as IAM knows them now. */
-async function recipientNow(c: RequestKindContext, input: PeopleInput, before: PeopleBefore, grant: FirstGrant): Promise<Bound['person']> {
+async function recipientNow(
+	c: RequestKindContext,
+	input: PeopleInput,
+	before: PeopleBefore,
+	grant: FirstGrant,
+	made: readonly FirstGrant[],
+): Promise<Bound['person']> {
 	const known = personOf(before, grant.email)
 	if (known !== null) return known
 	const invited = inviteOf(input, grant.email)
@@ -540,7 +552,7 @@ async function recipientNow(c: RequestKindContext, input: PeopleInput, before: P
 	if (invited === undefined || person === null) return null
 	const affiliated = person.external === (invited.affiliation === 'external')
 	// A role this request gave them just before is its own; anything else is another person's doing since the page was shown.
-	const asked = (input.give ?? []).filter(({ email }) => normalizeEmailIdentity(email) === normalizeEmailIdentity(grant.email))
+	const asked = made.filter(({ email }) => normalizeEmailIdentity(email) === normalizeEmailIdentity(grant.email))
 	const expected = person.grants.every((held) => asked.some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
 	if (!affiliated || person.disabled || !expected) fail(409, 'IAM knows the invited person differently than the request invited them')
 	return { ...bind(person, false), grants: [] }
@@ -550,7 +562,14 @@ const isAccount = (person: Pick<BoundPerson, 'disabled' | 'external'>, to: (type
 	to === 'internal' ? !person.external : person.disabled === (to === 'disabled')
 
 /** Whether all that a write gives with the person was on the page: what is gone since gives less, and what this request did itself counts as shown. */
-function asShown(input: PeopleInput, before: PeopleBefore, step: StepName, email: string, now: IamPerson | null, reachNow: AccountReach): boolean {
+function asShown(
+	input: PeopleInput,
+	before: PeopleBefore,
+	step: StepName,
+	/** The grants this request made so far: one it asks for later is another person's when it is there already. */
+	made: readonly FirstGrant[],
+	{ email, person: now, reach: reachNow }: { readonly email: string; readonly person: IamPerson | null; readonly reach: AccountReach },
+): boolean {
 	const mailbox = normalizeEmailIdentity(email)
 	const mine = <T extends { readonly email: string }>(entries: readonly T[] = []): T[] =>
 		entries.filter((entry) => normalizeEmailIdentity(entry.email) === mailbox)
@@ -577,7 +596,7 @@ function asShown(input: PeopleInput, before: PeopleBefore, step: StepName, email
 	}
 	const changed = mine(input.accounts).map(({ to }) => to)
 	const disabled = changed.includes('disabled') || (was.disabled && !changed.includes('enabled'))
-	const given = person.grants.filter((held) => !mine(gives(input)).some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
+	const given = person.grants.filter((held) => !mine(made).some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
 	return reaches && person.disabled === disabled && person.external === (was.external && !changed.includes('internal')) && within(given, was.grants)
 }
 
@@ -631,13 +650,15 @@ async function observe(
 				const held = entry === undefined || person === null ? undefined : heldExactly(person, entry)
 				if (entry === undefined || held === undefined) return false
 				const after = (await grantsNow(entry.email)).find(({ id }) => id === held.id)
-				return after !== undefined && isAskedGrant(asAsked(given(entry)), after) && holdsAsAsked(given(entry), after)
+				return after !== undefined && (after.scopeValues?.length ?? 1) === 1 && isAskedGrant(asAsked(given(entry)), after)
+					&& holdsAsAsked(given(entry), after)
 			}
 			case 'remove': {
 				const entry = input.remove?.[entryAt]
 				if (entry === undefined) return false
 				const gone = new Set(removedBy(before, entry).map(({ id }) => id))
-				return !(await grantsNow(entry.email)).some(({ id }) => gone.has(id))
+				const now = await grantsNow(entry.email)
+				return !now.some(({ id }) => gone.has(id)) && !stillHolds(entry, now)
 			}
 		}
 	}
@@ -979,8 +1000,9 @@ export const peopleKind = requestKind<PeopleInput, PeopleBefore>({
 			}],
 			steps: stepsOf(input).map((step): ApprovalRequestStep => {
 				const reported = read.success ? read.data.steps.find((item) => item.step === step) : undefined
+				// Once it ran, its outcome says it: a problem of today, as an end that has passed, is none of it.
 				const warnings = before === null ? [] : [
-					...problemsOf(input, before, step).map((problem) => agentText(`${problem}. Approved as it is, nothing is done`)),
+					...(read.success ? [] : problemsOf(input, before, step)).map((problem) => agentText(`${problem}. Approved as it is, nothing is done`)),
 					...(step !== 'accounts' ? [] : (input.accounts ?? []).flatMap(({ email, to }) => {
 						const person = personOf(before, email)
 						return person === null ? [] : accountWarnings(person, reachOf(before, email), to).map(ownText)
