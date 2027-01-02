@@ -745,7 +745,7 @@ export interface ProviderNamespacePlan {
 /** How a provider takes over an existing resource as a namespace. */
 export interface ProviderNamespaceAdoption {
 	/** What the takeover does to what the resource holds already, in words for the person who approves it. */
-	readonly effect: string
+	effect(input: ProviderNamespacePlanInput): string
 	/** The plan of a namespace over `resource`, by the provider's own id of it, with the same pinned proxy source as `plan`. Pure. */
 	plan(input: ProviderNamespacePlanInput, resource: string): ProviderNamespacePlan
 	/** The id of the resource a stored namespace or environment target lives in; absent while it is not known. */

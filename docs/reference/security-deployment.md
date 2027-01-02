@@ -406,7 +406,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   or another proxy source is 400. A new one is judged by the environment it is for, at its starting protection while it does
   not exist. An update is judged by every environment in the namespace: one of another application that refuses registry
   changes is 403 without its name. Whoever may only ask reads the request and its state, never the other applications; the number of approvers and the deadline it reads are the strictest of theirs. An
-  interrupted creation is settled by whether the namespace exists, an update by whether the change holds.
+  interrupted creation is settled by whether the namespace exists as asked, an update by whether the change holds.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days

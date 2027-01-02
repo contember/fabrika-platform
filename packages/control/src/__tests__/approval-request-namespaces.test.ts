@@ -96,7 +96,7 @@ function providerOf(state: Installation): ControlProvider {
 				presets: [],
 				plan: (input) => plan(input),
 				adoption: {
-					effect: 'the proxy that runs there is replaced',
+					effect: () => 'the proxy that runs there is replaced',
 					plan,
 					resourceOf: (target) => text(field(target.payload, 'projectId')) ?? undefined,
 				},
@@ -133,6 +133,7 @@ async function world() {
 	const audits: DomainEvent[] = []
 	const sent: ControlJobMessage[] = []
 	const state: Installation = { pin: 'pin-new', fault: null }
+	let queueFails = false
 	const provider = providerOf(state)
 	const locks = new SqlDeployLocks(d1)
 	const namespace = (id: string, payload: JsonValue) =>
@@ -178,6 +179,7 @@ async function world() {
 			lock: locks,
 			queue: {
 				send: (message) => {
+					if (queueFails) return Promise.reject(new Error('the queue did not answer'))
 					sent.push(message)
 					return Promise.resolve()
 				},
@@ -197,6 +199,9 @@ async function world() {
 		read,
 		place,
 		namespace,
+		failQueue: () => {
+			queueFails = true
+		},
 		/** Runs `change` after an execution's last look at the before-state. */
 		beforeExecution: (change: () => Promise<unknown>) => {
 			const requests = db.approvalRequests
@@ -395,13 +400,17 @@ describe('a creation that lost its id to another', () => {
 		const { id } = await w.ask('namespaces.create', CREATE)
 		const { registry } = w.db
 		const write = registry.createDeploymentNamespaceWithResourceClaims.bind(registry)
-		registry.createDeploymentNamespaceWithResourceClaims = async (input, claims) => {
-			await write({ ...input, env: 'stage', exclusiveAppId: 'billing' }, claims)
-			throw new Error('the connection dropped')
+		const second = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-two' })
+		const target = JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload: { proxySource: 'pin-other' } })
+		for (const [request, rival] of [[id, { env: 'stage', exclusiveAppId: 'billing' }], [second.id, { providerTargetJson: target }]] as const) {
+			registry.createDeploymentNamespaceWithResourceClaims = async (input, claims) => {
+				await write({ ...input, ...rival }, claims)
+				throw new Error('the connection dropped')
+			}
+			expect((await w.decide(request)).state).toBe('unknown')
+			await w.sweep()
+			expect(await w.read(request)).toMatchObject({ state: 'failed' })
 		}
-		expect((await w.decide(id)).state).toBe('unknown')
-		await w.sweep()
-		expect(await w.read(id)).toMatchObject({ state: 'failed' })
 	})
 })
 
@@ -491,6 +500,16 @@ describe('a change of a deployment namespace as an approval request', () => {
 			expect((await w.read(id)).state).not.toBe('executed')
 			expect(await w.payload('apps-prod')).toMatchObject({ proxySource: 'pin-old' })
 		}
+	})
+
+	test('a stored proxy source whose rebuild was never queued is told apart from a finished one', async () => {
+		const w = await world()
+		const { id } = await w.ask('namespaces.update', UPDATE)
+		w.failQueue()
+		expect((await w.decide(id)).state).toBe('unknown')
+		await w.sweep()
+		const ended = await w.read(id)
+		expect([ended.state, JSON.stringify(ended.result).includes('not rebuilt from it yet')]).toEqual(['executed', true])
 	})
 
 	test('a refused change is not taken for made when the installation returns to the earlier source', async () => {

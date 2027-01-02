@@ -99,7 +99,12 @@ async function plannedBeforeOf(c: RequestActionContext, input: CreateInput, reso
 		targetDigest: jsonDigest(canonicalJson(namespace)),
 		facts: presentation.facts.map(({ label, value }) => ({ label, value })),
 		instructions: [...presentation.instructions],
-		...(resource === undefined ? {} : { effect: c.provider.namespaces?.operator?.adoption?.effect ?? 'the provider does not say' }),
+		...(resource === undefined
+			? {}
+			: {
+				effect: c.provider.namespaces?.operator?.adoption?.effect({ id: input.namespaceId, env: input.env, preset: input.preset })
+					?? 'the provider does not say',
+			}),
 	}
 }
 
@@ -121,11 +126,17 @@ const started = (row: { readonly id: string; readonly env: string }): { [key: st
 })
 
 /** The id is unique, so what stands under it is this request's namespace, or one somebody created in the same moment. */
-async function followNew(c: RequestKindContext, input: CreateInput, resource?: string) {
+async function followNew(c: RequestKindContext, input: CreateInput, before: PlannedBefore, resource?: string) {
 	const row = await c.repositories.registry.getDeploymentNamespace(input.namespaceId)
-	const adoption = c.provider?.namespaces?.operator?.adoption
+	const operator = c.provider?.namespaces?.operator
+	const adoption = operator?.adoption
+	// A fact that names a live resource is known only once the provider made it.
+	const other = row !== null && 'facts' in before && operator !== undefined
+		&& operator.present(toProviderNamespace(row)).facts.some((fact) =>
+			fact.resource !== true && !before.facts.some((was) => was.label === fact.label && was.value === fact.value)
+		)
 	if (
-		row === null || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)
+		row === null || other || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)
 		|| (resource !== undefined && adoption?.resourceOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target')) !== resource)
 	) {
 		return { state: 'failed' as const, error: 'the namespace was not created as asked; ask again if it is still needed' }
@@ -193,7 +204,7 @@ function describeNew(input: CreateInput, before: PlannedBefore | null, resource?
 				? [{
 					label: 'If the id was used before',
 					value: ownText(
-						`the provider may still hold what a removed namespace ${input.namespaceId} left. Fabrika then takes it over, its databases and their data included`,
+						`the provider may still hold what a removed namespace ${input.namespaceId} left. Fabrika then takes it over, its databases and their data included, unless another namespace holds it by now`,
 					),
 				}]
 				: []),
@@ -224,7 +235,7 @@ export const createNamespaceKind = requestKind<CreateInput, PlannedBefore>({
 			const { namespace } = await planOf(c, input)
 			return started(await createNamespaceUseCase(useCaseContext(c, execution), namespace))
 		}),
-	follow: (c, input) => followNew(c, input),
+	follow: (c, input, _execution, before) => followNew(c, input, before),
 	describe: (input, before) => describeNew(input, before),
 })
 
@@ -250,7 +261,7 @@ export const adoptNamespaceKind = requestKind<z.infer<typeof adoptInput>, Planne
 				await lease.release()
 			}
 		}),
-	follow: (c, input) => followNew(c, input, input.resource),
+	follow: (c, input, _execution, before) => followNew(c, input, before, input.resource),
 	describe: (input, before) => describeNew(input, before, input.resource),
 })
 
@@ -352,7 +363,19 @@ export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
 		if (isUnconfirmedNamespaceUpdate(row) || operator === undefined || changed.length === 0) return { state: 'unknown' }
 		const now = operator.present(toProviderNamespace(row)).facts
 		return changed.every((fact) => now.some((is) => is.label === fact.label && is.value === fact.value))
-			? { state: 'executed', result: { namespaceId: row.id, state: row.state } }
+			? {
+				state: 'executed',
+				result: {
+					namespaceId: row.id,
+					state: row.state,
+					...(row.state === 'ready'
+						? {}
+						: {
+							warning:
+								`The change is stored and the proxy is not rebuilt from it yet. Reconcile the namespace ${row.id} on its page if it stays ${row.state}`,
+						}),
+				},
+			}
 			: { state: 'failed', error: 'the change is not in effect: it did not apply, or a later one replaced it; ask again if it is still needed' }
 	},
 	describe: (input, before) => {

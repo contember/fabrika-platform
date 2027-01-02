@@ -333,7 +333,8 @@ started; creating takes minutes.
 Namespace placement options, each defaulting to what the preset would choose:
 
   --project=<name>                  the provider project the namespace owns; on Zerops the default is
-                                    fabrika-<env>-<namespace id>, beside the installation's fabrika-<env>
+                                    fabrika-<env>-<namespace id>, beside the installation's fabrika-<env>; with
+                                    \`--resource\`, the project's own name, by default the namespace id
   --core-package=<LIGHT|SERIOUS>    defaults to LIGHT on every environment, \`prod\` included (ADR-0038).
                                     SERIOUS is a deliberate choice: a project cannot be downgraded again
   --public-access=<custom-domain|zerops-subdomain>

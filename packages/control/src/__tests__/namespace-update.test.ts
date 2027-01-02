@@ -834,6 +834,39 @@ describe('a PostgreSQL type change', () => {
 	})
 })
 
+describe('one Zerops project serves one namespace', () => {
+	test('a removed namespace created again does not take back the project another one adopted since', async () => {
+		const zerops = fakeZerops()
+		const harness = makeHarness(zeropsProvider(zerops))
+		const { registry } = harness.deps.repositories
+		await createDefaultNamespace(harness)
+		expect((await rpcResult(rpcRequest('namespaces.remove', { namespaceId: 'apps-prod' }), harness.deps)).status).toBe(200)
+		// What Zerops answers of a service nobody published.
+		for (const service of zerops.services) service.subdomainAccess = false
+		const operator = harness.deps.provider.namespaces?.operator
+		const plan = { id: 'apps-two', env: 'prod', preset: 'cheap', options: { projectName: 'fabrika-prod-apps-prod' } }
+		const adopted = operator?.adoption?.plan(plan, 'project-1').namespace
+		if (adopted === undefined) throw new Error('Zerops plans no adoption')
+		expect((await rpcResult(rpcRequest('namespaces.adopt', { namespaceId: 'apps-two', namespace: adopted }), harness.deps)).status).toBe(200)
+		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+
+		const again = operator?.plan({ id: 'apps-prod', env: 'prod', preset: 'cheap' }).namespace
+		const builds = () => zerops.calls.filter((call) => call.startsWith('createAppVersion')).length
+		const before = builds()
+		expect((await rpcResult(rpcRequest('namespaces.create', again), harness.deps)).status).toBe(200)
+		await harnessDatabase(harness.deps.repositories)
+			.prepare(`UPDATE deployment_namespaces SET created_at = created_at - 60 WHERE id = 'apps-two'`).run()
+		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-prod', status: 'failed' }])
+		const row = await registry.getDeploymentNamespace('apps-prod')
+		expect(row?.last_error).toContain('resourceClaimConflict: deployment namespace apps-two holds project-1 already')
+		expect(builds()).toBe(before)
+
+		// The one that holds it is not stopped by the later one.
+		expect((await rpcResult(rpcRequest('namespaces.reconcile', { namespaceId: 'apps-two' }), harness.deps)).status).toBe(200)
+		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-two', status: 'ready' }])
+	})
+})
+
 describe('an update payload is checked strictly', () => {
 	test('refuses a misspelt or unsupported field before any provider effect', async () => {
 		const zerops = fakeZerops()

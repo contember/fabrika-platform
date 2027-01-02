@@ -169,9 +169,12 @@ export const createZeropsNamespaceOperator = (
 		publicAccess: { choices: ZEROPS_NAMESPACE_PUBLIC_ACCESS, installation: options.installationPublicAccess ?? null },
 		plan,
 		adoption: {
-			effect: 'the Zerops project must hold a service `proxy` already, and with the preset `cheap` a shared `postgres`. Fabrika deploys its own '
-				+ 'proxy in place of what `proxy` runs, so whatever is reached through it now stops being served. The database stays with its data, '
-				+ 'and every application placed here later shares it',
+			effect: ({ preset }) =>
+				'the Zerops project must hold a service `proxy` already. Fabrika deploys its own proxy in place of what it runs, so whatever is reached '
+				+ 'through it now stops being served. '
+				+ (preset === 'cheap'
+					? 'The project must hold a service `postgres` too: it stays with its data, and every application placed here later shares it'
+					: 'A project that holds a service `postgres` is refused'),
 			plan(input, resource) {
 				const projectId = resource.trim()
 				if (projectId === '') throw new Error('Zerops namespace adoption takes the id of the project it takes over')

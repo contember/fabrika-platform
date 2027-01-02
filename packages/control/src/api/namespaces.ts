@@ -614,6 +614,28 @@ export async function runNamespaceJob(deps: NamespaceJobDeps, message: Namespace
 	}
 }
 
+/**
+ * Two namespaces over one provider resource would rebuild one proxy in turn, so the earlier one keeps it. A creation
+ * learns its resource only here: the provider finds again what a removed namespace of the same id left, which another
+ * namespace may have taken over since.
+ */
+async function assertResourceNotHeld(deps: NamespaceJobDeps, row: DeploymentNamespaceRow, namespace: ProviderDeploymentNamespace): Promise<void> {
+	const adoption = deps.provider.namespaces?.operator?.adoption
+	const resource = adoption?.resourceOf(namespace.target)
+	if (adoption === undefined || resource === undefined) return
+	const holder = (await deps.repositories.registry.listDeploymentNamespaces()).find((other) =>
+		other.id !== row.id
+		&& (other.created_at < row.created_at || (other.created_at === row.created_at && other.id < row.id))
+		&& adoption.resourceOf(parseStoredEnvelope(other.provider_target_json, `target for namespace ${other.id}`)) === resource
+	)
+	if (holder === undefined) return
+	throw new ProviderNamespaceError(
+		`deployment namespace ${holder.id} holds ${resource} already; remove this one and create it under another id`,
+		'resourceClaimConflict',
+		false,
+	)
+}
+
 type NamespaceMutationStatus = 'ready' | 'failed' | 'skipped'
 
 /**
@@ -643,6 +665,7 @@ async function mutateNamespace(
 				if (!sameCoordinates(namespace, current, deps.provider.id)) {
 					throw namespaceCheckpointInvariant('provider checkpoint changed namespace coordinates')
 				}
+				await assertResourceNotHeld(deps, row, namespace)
 				// `current` is always the stored target: the failure write below records it again.
 				await writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities })
 				current = namespace
@@ -651,6 +674,7 @@ async function mutateNamespace(
 		},
 	}
 	try {
+		await assertResourceNotHeld(deps, row, current)
 		const input = { ...providerInput, brand: await installationBrand(deps, row.id) }
 		const result = mutation === 'provision' ? await capabilities.provision(input) : await capabilities.reconcile(input)
 		if (!sameCoordinates(result, current, deps.provider.id)) throw new Error('provider result changed namespace coordinates')

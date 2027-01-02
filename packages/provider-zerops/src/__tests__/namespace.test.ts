@@ -1002,7 +1002,9 @@ describe('Zerops namespace policy and topology', () => {
 		expect(() => operator.adoption?.plan(input, ' ')).toThrow('takes the id of the project')
 		expect(operator.adoption?.resourceOf(adopted.namespace.target)).toBe('project-7')
 		expect(operator.adoption?.resourceOf(operator.plan(input).namespace.target)).toBeUndefined()
-		expect(operator.adoption?.effect).toContain('stops being served')
+		expect(operator.adoption?.effect(input)).toContain('stops being served')
+		expect(operator.adoption?.effect(input)).not.toContain('shares it')
+		expect(operator.adoption?.effect({ ...input, preset: 'cheap' })).toContain('every application placed here later shares it')
 	})
 
 	test('offers each public access it can plan, and names the one of the installation', () => {
