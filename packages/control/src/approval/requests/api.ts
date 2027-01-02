@@ -133,8 +133,8 @@ function approverOf(c: ApprovalRequestReadContext): RequestApprover {
 }
 
 /**
- * Store a non-person's request for a person's approval (ADR-0083 §8). Refused: a person in the console (409: they act
- * directly), a kind no request may name (400, naming why), a kind this release does not route through a request (400),
+ * Store a request for a person's approval (ADR-0083 §8). Refused: a person in the console (409: they act directly, unless
+ * the kind has no direct write, `everyoneAsks`), a kind no request may name (400, naming why), a kind this release does not route through a request (400),
  * an input its kind refuses (400), a requester whose own token lacks the kind's right to ask at the coordinates (404, as
  * an absent environment answers), and an action an environment it reaches refuses to a non-person (403). A secret value
  * is sealed under the request's own purpose before the row is written, and its fingerprint answered.
@@ -145,7 +145,8 @@ export async function createApprovalRequestUseCase(
 ): Promise<CreateApprovalRequestResponse> {
 	const principal = c.auth.principal
 	if (principal === null) fail(403, 'an anonymous caller cannot ask for an approval')
-	if (isConsolePerson(c.auth, c.admission)) {
+	const fromConsole = isConsolePerson(c.auth, c.admission)
+	if (fromConsole && kindsOf(c).get(body.kind)?.everyoneAsks !== true) {
 		fail(409, 'a person signed in to the console makes the change directly; an approval request is how an agent or a key asks a person')
 	}
 	const refused = refusedKindReason(body.kind)
@@ -168,6 +169,8 @@ export async function createApprovalRequestUseCase(
 	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
 	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
+		// `refuse` keeps a non-person out; a person who asks is who it leaves the change to.
+		if (fromConsole) return
 		const refusing = refusingEnvironment(reach, categories)
 		if (refusing === null) return
 		fail(
@@ -202,7 +205,7 @@ export async function createApprovalRequestUseCase(
 				id: principal.id,
 				type: principal.type,
 				label: principal.label,
-				credential: c.auth.oauth === undefined ? 'key' : 'oauth',
+				credential: fromConsole ? 'console' : c.auth.oauth === undefined ? 'key' : 'oauth',
 				clientId: c.auth.oauth?.clientId ?? null,
 				grantId: c.auth.oauth?.grantId ?? null,
 				// The verified token names no issuer of the key it was minted from; a later auth context that does fills it.

@@ -900,7 +900,9 @@ other environment, before the provider prepares anything, and the write maps a r
   so a new backup closes no request; `Pass.run` computes it again from the record. Every pass compares both buckets before
   it deletes anything and hands the provider exactly the keys it compared. The files without another copy are recorded by
   key, never as a count: as many others may be missing later.
-  `data.originals.erase` always waits for a person; `data.originals.stop` never does, as it only keeps data.
+  `data.originals.erase` has no direct write, for a person in the console either: the route is `requestOnly`, its kind sets
+  `everyoneAsks` and `alwaysPasskey`, and only the kind's `execute` calls the use case. Never add an `apply` beside it.
+  `data.originals.stop` waits for nobody, as it only keeps data.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.

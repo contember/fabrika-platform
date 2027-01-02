@@ -4,6 +4,7 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import type { ApplicationObjects, DomainEvent } from '@fabrika/auth-core'
+import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
 import {
@@ -14,13 +15,17 @@ import {
 	type ProviderFilesRelocation,
 } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { z } from 'zod'
+import { storedPolicy, storedSettings } from '../approval/categories'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
 import {
 	type ApprovalRequestContext,
+	challengeApprovalRequestUseCase,
 	createApprovalRequestUseCase,
 	decideApprovalRequestUseCase,
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
+import { iamPasskeyStepUp } from '../approval/step-up'
 import {
 	advanceDataOperation,
 	type DataOperationDeps,
@@ -58,6 +63,7 @@ import { createHarness } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
 import { fixtureProtect } from './helpers/lock'
 import { FakeEnvironments, type Fault, key } from './helpers/ops-environments'
+import { answerChallenge, consoleTokenHeaders, fakePasskeyIam } from './helpers/passkeys'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
@@ -1172,11 +1178,12 @@ for (const backend of backends) {
 				reader: who('reader', 'data.read'),
 				agent: who('agent', 'data.read', 'data.manage', 'access.request'),
 				person: who('person', 'data.read', 'data.manage', 'access.approve'),
+				second: who('second', 'data.read', 'data.manage', 'access.approve'),
 			}
-			/** A call by key: what the command-line client and an agent are. */
-			const call = async (auth: AuthContext, method: string, input: Record<string, unknown> = {}) => {
+			/** A call by key, what the command-line client and an agent are, or from the console. */
+			const call = async (auth: AuthContext, method: string, input: Record<string, unknown> = {}, from: 'key' | 'console' = 'key') => {
 				const request = rpcRequest(method, { ...TARGET, ...input })
-				request.headers.set('Authorization', 'Bearer px_test')
+				if (from === 'key') request.headers.set('Authorization', 'Bearer px_test')
 				const response = await rpcResult(request, {
 					repositories: f.b.repositories,
 					auth,
@@ -1190,24 +1197,42 @@ for (const backend of backends) {
 				const body: unknown = await response.json()
 				return { status: response.status, body }
 			}
-			const context = (auth: AuthContext, headers: Record<string, string>): ApprovalRequestContext => ({
-				repositories: f.b.repositories,
-				reservedHosts: [],
-				provider: f.provider,
-				vault: () => Promise.resolve(vault),
-				auth,
-				admission: { request: new Request('https://console.example.test/api/rpc', { method: 'POST', headers }) },
-				lock: f.locks,
-				maintenance: { lock: f.locks, ops: m.deps().ops },
-				consoleOrigin: 'https://console.example.test',
-			})
+			const iam = fakePasskeyIam(['p-person', 'p-second'])
+			const context = (auth: AuthContext, headers: Record<string, string>): ApprovalRequestContext => {
+				const request = new Request('https://console.example.test/api/rpc', { method: 'POST', headers })
+				const stepUp = iamPasskeyStepUp(iam.gateway, request)
+				return {
+					...(stepUp === null ? {} : { stepUp }),
+					repositories: f.b.repositories,
+					reservedHosts: [],
+					provider: f.provider,
+					vault: () => Promise.resolve(vault),
+					auth,
+					admission: { request },
+					lock: f.locks,
+					maintenance: { lock: f.locks, ops: m.deps().ops },
+					consoleOrigin: 'https://console.example.test',
+				}
+			}
 			const asAgent = context(people.agent, { Authorization: 'Bearer px_test' })
-			const asPerson = context(people.person, { 'X-Fabrika-Token': 'console', 'Sec-Fetch-Site': 'same-origin' })
+			const inConsole = (auth: AuthContext) => context(auth, { ...consoleTokenHeaders(auth.principal?.id ?? ''), 'Sec-Fetch-Site': 'same-origin' })
+			const asPerson = inConsole(people.person)
 			const ask = async (digest: string) => await createApprovalRequestUseCase(asAgent, { kind: 'data.originals.erase', input: { ...TARGET, digest } })
 			const read = async (id: string) => await getApprovalRequestUseCase(asPerson, id)
-			const approve = async (id: string) =>
-				await decideApprovalRequestUseCase(asPerson, { id, decision: 'approve', inputDigest: (await read(id)).inputDigest })
-			return { ...m, audits, people, call, ask, read, approve }
+			const approve = async (id: string, who: AuthContext = people.person, passkey = true) => {
+				const c = inConsole(who)
+				const input = { id, decision: 'approve' as const, inputDigest: (await getApprovalRequestUseCase(c, id)).inputDigest }
+				const stepUp = passkey ? answerChallenge(await challengeApprovalRequestUseCase(c, input), who.principal?.id ?? '') : undefined
+				return await decideApprovalRequestUseCase(c, { ...input, ...(stepUp === undefined ? {} : { stepUp }) })
+			}
+			/** The console's own call, which every caller gets a request from; the request it made. */
+			const askInConsole = async (digest: string, who: AuthContext = people.person) => {
+				const { status, body } = await call(who, 'data.originals.erase', { digest }, 'console')
+				const message = z.object({ error: z.string() }).parse(body).error
+				expect({ status, message }).toEqual({ status: 409, message: expect.stringContaining('the change was not made') })
+				return message.match(/\/approvals\/requests\/([0-9a-f-]+)/)?.[1] ?? ''
+			}
+			return { ...m, iam, audits, people, call, ask, askInConsole, read, approve }
 		}
 
 		test('over the API: a key reads the dry run, its erasure waits for a person, and a stop needs none', async () => {
@@ -1268,6 +1293,56 @@ for (const backend of backends) {
 			expect(m.audits.map(({ action }) => action)).toContain('data.originals.erase')
 			expect(await m.advance(erasure?.id ?? '')).toBe('succeeded')
 			expect(m.f.outside.heldOutside('rehearsal').tables).toEqual([])
+		})
+
+		test('a person in the console gets a request too, whatever the protection, and only a passkey starts the erasure', async () => {
+			for (
+				const protection of [
+					{ on: true, policy: STRICT_POLICY },
+					{ on: true, policy: { ...STRICT_POLICY, data: 'off' as const } },
+					{ on: true, policy: { ...STRICT_POLICY, data: 'refuse' as const } },
+					{ on: false, policy: STRICT_POLICY },
+				]
+			) {
+				const m = await approvals()
+				await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, protection.on, Date.now, storedPolicy(protection.policy))
+				const nothing = async () => {
+					expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+					expect(m.deletions()).toEqual([])
+				}
+				const digest = await m.digest()
+				if (protection.policy.data === 'refuse') expect((await m.call(m.people.agent, 'data.originals.erase', { digest })).status).toBe(403)
+				const id = await m.askInConsole(digest)
+				await nothing()
+				expect(await m.read(id)).toMatchObject({ state: 'pending', stepUp: 'webauthn', requester: { credential: 'console', personId: 'p-person' } })
+				await expect(m.approve(id, m.people.person, false)).rejects.toThrow('takes a passkey')
+				m.iam.people.clear()
+				await expect(m.approve(id)).rejects.toThrow('no passkey')
+				await nothing()
+				expect((await m.read(id)).state).toBe('pending')
+				// One administrator is enough under the defaults: the person who asked, with their passkey.
+				m.iam.people.add('p-person')
+				const decided = await m.approve(id)
+				expect(decided.state).toBe('executed')
+				expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toMatchObject({ id: decided.operationId, actor: 'user:p-person' })
+			}
+		})
+
+		test('where the requester may not approve, one administrator alone erases nothing: a second person decides, or the setting changes', async () => {
+			const settings = { ...STRICT_SETTINGS, requesterMayApprove: { ...STRICT_SETTINGS.requesterMayApprove, data: false } }
+			const protect = async (m: Awaited<ReturnType<typeof approvals>>, held: typeof STRICT_SETTINGS) =>
+				await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY), storedSettings(held))
+			for (const way of ['second person', 'setting'] as const) {
+				const m = await approvals()
+				await protect(m, settings)
+				const id = await m.askInConsole(await m.digest())
+				await expect(m.approve(id)).rejects.toThrow('another person with access.approve decides it')
+				expect(m.iam.bindings).toEqual([])
+				expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+				// The settings are read at the decision, so the waiting request need not be asked for again.
+				if (way === 'setting') await protect(m, STRICT_SETTINGS)
+				expect((await m.approve(id, way === 'setting' ? m.people.person : m.people.second)).state).toBe('executed')
+			}
 		})
 
 		test('a request whose plan changed before its approval starts nothing', async () => {

@@ -1,6 +1,7 @@
 // The `data` kind that erases for good what a move left outside the data jurisdiction (ADR-0113 §5). Its input names the
 // digest of the plan its requester read; the page shows that plan as Control reads it now, and the execution reads it
 // again under the lease. It records the erasure under the request's operation id, and the maintenance pass deletes.
+// Nobody erases but through it, a person in the console included, and deciding it always takes a passkey.
 
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, ORIGINALS_DIGEST_PATTERN } from '@fabrika/control-contract'
 import { z } from 'zod'
@@ -164,6 +165,8 @@ export const eraseDataOriginalsKind = requestKind<EraseInput, EraseBefore>({
 	before: eraseBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
+	alwaysPasskey: true,
+	everyoneAsks: true,
 	admit: async (c, input) => {
 		if (c.maintenance === undefined) fail(503, 'data operations unavailable')
 		await refuseOperatorDatabase(c.repositories, input.appId, input.env)

@@ -18,7 +18,7 @@ export interface ApprovalRequestRow {
 	requester_id: string
 	requester_type: string
 	requester_label: string
-	requester_credential: 'oauth' | 'key'
+	requester_credential: 'oauth' | 'key' | 'console'
 	requester_client_id: string | null
 	requester_grant_id: string | null
 	requester_issuer_id: string | null
@@ -65,7 +65,7 @@ export interface ApprovalRequestInput {
 		readonly id: string
 		readonly type: string
 		readonly label: string
-		readonly credential: 'oauth' | 'key'
+		readonly credential: 'oauth' | 'key' | 'console'
 		readonly clientId: string | null
 		readonly grantId: string | null
 		readonly issuerId: string | null

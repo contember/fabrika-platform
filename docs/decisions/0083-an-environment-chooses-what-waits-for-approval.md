@@ -118,7 +118,7 @@ never answers 200, so a client older than requests shows the message with the li
 write; the command-line client prints the request and exits 75, or follows it with `--wait`. A write that changes
 nothing (every field it names already holds that value, as the request page would show "Changes: none") applies as
 under `off`; a secret is never judged so, since that would take reading a plaintext. A person in the console applies
-directly. On an environment that does not exist yet but starts protected (`prod`, or one deleted while protected), its
+directly, except what nobody does without a decided request (`everyoneAsks`: the erasure of ADR-0113 §5). On an environment that does not exist yet but starts protected (`prod`, or one deleted while protected), its
 creation (`apps.environments.put`) waits as a request too: the row has no foreign key to the environment, and the
 protection the environment starts with (the tombstone's, or `prod`'s defaults) judges it until it exists. The request
 binds that the environment is still absent, that starting protection and what the provider says the registration
@@ -438,6 +438,9 @@ checks the approver as it does today.
   `access.request` and approved by who would set it: a person with a global `access.approve`. The page names each tool the
   environment's contract declares, or a dev environment's workspaces each declare, and says whose model reads the answers.
   Another tool deployed meanwhile closes the request `stale`.
+- **The erasure of what a move left outside** (`data.originals.erase`, ADR-0113 §5) has no direct write at all
+  (`everyoneAsks`): a person in the console asks as everyone does, and deciding it always takes a passkey. Their request
+  says it was asked in the console, and a category's `refuse` does not stop it, since that keeps only a non-person out.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

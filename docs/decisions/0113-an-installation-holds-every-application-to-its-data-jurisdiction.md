@@ -281,14 +281,19 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
   undelete. The move's own way back ended earlier, when the new object could hold writes; the erasure takes the old copy
   itself. What stays is the moved copy, its backups since the move, and the backups from before it, which the move copied
   into the new bucket, until they expire.
-- **A person approves it, always.** A key, an agent and the command-line client get an approval request on every
-  environment, protected or not (`alwaysWaits`, as an import does). A person signed in to the console with `data.manage`
-  applies it directly. The digest covers the move, each object's ledger, tables, row counts and number of entries beside
+- **A person approves it with a passkey, always.** Nothing brings the deleted data back, so a session alone is not
+  enough. Nobody erases directly: a key, an agent and a person signed in to the console all get an approval request, on
+  every environment, protected or not, whatever its `data` category says (`everyoneAsks`), and deciding it takes a passkey
+  (`alwaysPasskey`, ADR-0083 §8). The digest covers the move, each object's ledger, tables, row counts and number of entries beside
   them, the key, size and etag of every object in the bucket, and which files the new bucket does not hold; anything
   that changed since starts nothing. An object's size in bytes is shown and not covered, since SQLite changes it alone.
-- **Not built yet: it has to take a passkey, always.** Nothing brings the deleted data back, so a session alone must not
-  be enough, for a person in the console and for the approver of a request, whatever the environment's `data` category
-  says. The approvals have no such rule yet. Until the erasure takes one, it is not to be used on a real installation.
+- **One administrator can erase alone, unless the environment says otherwise.** By default the person who asked may
+  approve, so one administrator with a passkey is enough. Where the environment wants two approvers for `data`, or someone
+  other than the requester's person (`requesterMayApprove: false`), the erasure keeps that rule and one administrator alone
+  cannot start it. Either a second person with `access.approve`, `data.manage` and a passkey decides, or the
+  administrator first changes that setting, which is audited; the waiting request is judged by the settings at the
+  decision. The erasure makes no exception of its own, which would let one person pass a rule that somebody set on
+  purpose.
 - **Proof before every pass, not only at the start.** The environment is open and no data operation holds it; the move
   settled and Control's record names the jurisdiction for both the object and the bucket; the running version binds the
   bucket the move filled; the serving object answers `open`; and a backup of that object succeeded after the move and has

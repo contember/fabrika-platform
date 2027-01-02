@@ -112,7 +112,9 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'data.start': { category: 'data' },
 	'data.recover': { category: 'data' },
 	'data.backups.setSchedule': { category: 'data' },
-	'data.originals.erase': { category: 'data' },
+	'data.originals.erase': {
+		exempt: 'never applies directly, for a person in the console either: always a request of this kind, which one confirms with a passkey',
+	},
 	'data.originals.stop': { exempt: 'keeps what an erasure has not deleted yet; nothing to approve' },
 	'data.imports.upload': {
 		exempt:
@@ -170,7 +172,6 @@ const GATED_INPUTS: Readonly<Record<string, JsonValue>> = {
 	'data.start': { appId: 'notes', env: 'prod', kind: 'maintenance', mode: 'read-only' },
 	'data.recover': { appId: 'notes', env: 'prod', operationId: 'op-1', resolution: 'open' },
 	'data.backups.setSchedule': { appId: 'notes', env: 'prod', daily: false },
-	'data.originals.erase': { appId: 'notes', env: 'prod', digest: 'a'.repeat(64) },
 }
 
 describe("every mutation judged by a category meets the gate on a non-person's write", () => {
@@ -192,11 +193,20 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 			const kind = PRODUCTION_REQUEST_KINDS.get(method)
 			const judgedBy: string | null = 'category' in entry ? entry.category : null
 			const kindCategory: string | null = kind?.category ?? null
-			// One no mode judges is only ever asked for, with `access.request`: no write turns into it by itself.
-			if (kind !== undefined && 'exempt' in entry) {
+			// The write of one everyone asks for is the request itself, so it is asked for with the write's own action (below).
+			if (kind?.everyoneAsks === true) expect({ method, exempt: 'exempt' in entry }).toEqual({ method, exempt: true })
+			// Any other no mode judges is only ever asked for, with `access.request`: no write turns into it by itself.
+			else if (kind !== undefined && 'exempt' in entry) {
 				expect({ method, asks: kind.requesterAction }).toEqual({ method, asks: CONTROL_ACTIONS.ACCESS_REQUEST })
 			} else if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
 		}
+	})
+
+	test('a kind a person in the console asks for too always takes a passkey', () => {
+		const everyone = [...PRODUCTION_REQUEST_KINDS.values()].filter((kind) => kind.everyoneAsks === true)
+		expect(everyone.map(({ kind, alwaysPasskey, requesterAction }) => ({ kind, alwaysPasskey, requesterAction }))).toEqual([
+			{ kind: 'data.originals.erase', alwaysPasskey: true, requesterAction: CONTROL_ACTIONS.DATA_MANAGE },
+		])
 	})
 
 	test('under refuse each is a 403 naming its category, before its use case runs', async () => {

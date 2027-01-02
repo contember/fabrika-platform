@@ -248,6 +248,11 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly createsApplication?: true
 	/** Set when a decision of the kind takes a passkey whatever the environment's settings, protected or not: what it does is not undone. */
 	readonly alwaysPasskey?: true
+	/**
+	 * Set when a person in the console asks as everyone does: the kind has no direct write, so nothing carries it out but a
+	 * decided request. Set `alwaysPasskey` beside it, or the same session could ask and approve with nothing more.
+	 */
+	readonly everyoneAsks?: true
 	/** Set when the result tells more than was asked: one who may only ask reads the state alone. */
 	readonly resultToApprover?: true
 	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
@@ -321,6 +326,8 @@ export interface RequestKind {
 	readonly createsApplication?: true
 	/** Deciding a request of the kind takes a passkey whatever the settings (`RequestKindDefinition.alwaysPasskey`). */
 	readonly alwaysPasskey?: true
+	/** A person in the console asks too (`RequestKindDefinition.everyoneAsks`). */
+	readonly everyoneAsks?: true
 	/** Whether the result is kept from one who may only ask (`RequestKindDefinition.resultToApprover`). */
 	readonly resultToApprover?: true
 	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
@@ -381,6 +388,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
 		...(definition.alwaysPasskey === undefined ? {} : { alwaysPasskey: definition.alwaysPasskey }),
+		...(definition.everyoneAsks === undefined ? {} : { everyoneAsks: definition.everyoneAsks }),
 		...(definition.resultToApprover === undefined ? {} : { resultToApprover: definition.resultToApprover }),
 		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),
 		...(unchanged === undefined || asked !== undefined ? {} : {

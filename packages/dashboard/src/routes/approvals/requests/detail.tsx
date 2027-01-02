@@ -216,7 +216,13 @@ export function ApprovalRequestView({ request }: { request: ApprovalRequestDto }
 /** The whole of a request as a person reads it before deciding: on its own page, and in a list that is ticked. */
 export function ApprovalRequestBody({ request }: { request: ApprovalRequestDto }) {
 	const { requester, description } = request
-	const via = requester.credential === 'oauth' ? 'through an agent' : requester.principal.type === 'service' ? 'with a service key' : 'with a key'
+	const via = requester.credential === 'oauth'
+		? 'through an agent'
+		: requester.credential === 'console'
+		? 'in the console'
+		: requester.principal.type === 'service'
+		? 'with a service key'
+		: 'with a key'
 	return (
 		<>
 			<p className="deploy-request-lead">

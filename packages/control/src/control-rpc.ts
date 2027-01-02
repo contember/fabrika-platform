@@ -50,7 +50,7 @@ import { dataImportUploadUseCase } from './api/data-import'
 import { applicationExceptionsUseCase, dataJurisdictionSettingUseCase, readDataJurisdictionUseCase } from './api/data-jurisdiction'
 import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
-import { eraseDataOriginalsUseCase, readDataOriginalsUseCase, stopDataOriginalsErasureUseCase } from './api/data-originals'
+import { readDataOriginalsUseCase, stopDataOriginalsErasureUseCase } from './api/data-originals'
 import { fail } from './api/domain'
 import { listFleetUseCase } from './api/fleet'
 import {
@@ -130,7 +130,7 @@ import {
 } from './approval/requests/api'
 import { consoleIamApprover, type IamApprover } from './approval/requests/iam'
 import { layerCoordinates } from './approval/requests/kinds/shared'
-import { type DirectWrite, gateDirectWrite } from './approval/requests/route'
+import { type DirectWrite, gateDirectWrite, requestOnly } from './approval/requests/route'
 import { iamPasskeyStepUp, type PasskeyStepUpPort, stepUpAssertionSchema } from './approval/step-up'
 import { listBackups, toBackupScheduleDto } from './backups'
 import { describeConnector } from './connectors'
@@ -848,11 +848,7 @@ export function createControlRpcRouter(
 				erase: rpc.procedure.input(eraseDataOriginalsInputSchema).mutation(({ ctx, input }) =>
 					controlCall(async () => {
 						await requireDataEnvironment(dataContext(ctx), CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
-						return gated(
-							ctx,
-							{ kind: 'data.originals.erase', category: 'data', coordinates: { appId: input.appId, env: input.env }, input, alwaysWaits: true },
-							() => eraseDataOriginalsUseCase(dataContext(ctx), input),
-						)
+						return requestOnly(approvalRequestContext(ctx), { kind: 'data.originals.erase', input })
 					})
 				),
 				stop: rpc.procedure.input(dataEnvironment).mutation(({ ctx, input }) =>

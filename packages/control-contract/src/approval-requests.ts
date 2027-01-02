@@ -79,8 +79,8 @@ export const APPROVAL_REQUEST_LIST_LIMIT = 100
 export interface ApprovalRequesterDto {
 	/** The person the credential acts for, or the service principal that holds it. */
 	principal: { id: string; type: string; label: string }
-	/** `oauth`: an OAuth client acting for the person; `key`: an API key or another bearer. */
-	credential: 'oauth' | 'key'
+	/** `oauth`: an OAuth client acting for the person; `key`: an API key or another bearer; `console`: the person, signed in to the console. */
+	credential: 'oauth' | 'key' | 'console'
 	/** The OAuth client's id (its metadata URL); the client wrote it, so it is the agent's text. */
 	clientId?: string
 	/** The OAuth grant the token was minted from. */

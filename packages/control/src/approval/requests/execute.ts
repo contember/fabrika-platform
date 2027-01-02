@@ -49,7 +49,8 @@ async function stricterPolicy(
 	if (category === null) return `this Control does not know the category \`${row.category}\``
 	const categories = categoriesOf(kind, row)
 	if (categories === null) return 'this Control cannot tell which approval categories judge it'
-	const refusing = refusingEnvironment(reach, categories)
+	// `refuse` keeps a non-person out, not a person who asked in the console.
+	const refusing = row.requester_credential === 'console' ? null : refusingEnvironment(reach, categories)
 	// Never which of several: who asked reads this too.
 	const where = row.env === ALL_ENVIRONMENTS ? `an environment of \`${row.app_id}\`` : `environment \`${row.env}\``
 	if (refusing !== null) return `${where} now refuses this to an agent or a key (${refusing.category}: refuse)`

@@ -352,6 +352,9 @@ async function carryOut(
 			) {
 				return { done: false, error: 'there is nothing to deploy to' }
 			}
+			// A person registers in the console directly, so no such request was asked for there.
+			const requestedWith = row.requester_credential
+			if (requestedWith === 'console') return { done: false, error: 'a person in the console registers directly' }
 			// An application's own fields change without the lease; the run is held to the digest of the rows compared here.
 			if (!(await isRegisteredAs(c, input.application, before, app, appEnv))) {
 				return { done: false, error: 'the registration is no longer the one this request made' }
@@ -369,7 +372,7 @@ async function carryOut(
 							id: execution.operationId,
 							request: {
 								principal: { id: row.requester_id, type: row.requester_type, label: row.requester_label },
-								credential: row.requester_credential,
+								credential: requestedWith,
 								...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }),
 								commitMessage: message,
 							},

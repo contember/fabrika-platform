@@ -843,10 +843,7 @@ describe('env erase-originals', () => {
 		expect(err).toBe('an erasure is running')
 	})
 
-	test('--confirm names the plan, --stop ends the running one', async () => {
-		const started = fakeControl({ result: ERASURE })
-		expect((await erase(`--confirm=${DIGEST}`)).err).toBe('follow it: fabrika env erase-originals notes prod')
-		expect(started.calls[0]?.body).toEqual({ method: 'data.originals.erase', input: { appId: 'notes', env: 'prod', digest: DIGEST } })
+	test('--stop ends the running one', async () => {
 		const stopped = fakeControl({ result: { ...ERASURE, state: 'failed', errorCode: 'stopped', finishedAt: 1_761_307_260 } })
 		expect((await erase('--stop')).out).toBe(
 			`erasure\t${ERASURE.id}\tfailed\tobjects\t0\tstopped\t-\t2025-10-24T12:00:00.000Z\t2025-10-24T12:01:00.000Z`,
@@ -854,10 +851,11 @@ describe('env erase-originals', () => {
 		expect(stopped.calls[0]?.body).toEqual({ method: 'data.originals.stop', input: { appId: 'notes', env: 'prod' } })
 	})
 
-	test('an agent is handed the link, and nothing else reads as done', async () => {
+	test('--confirm names the plan and hands out the link where a person decides, and never reads as done', async () => {
 		const url = 'https://console.example.test/approvals/requests/q1'
-		fakeControl({ error: { type: 'approval_requested', message: 'waits', data: { id: 'q1', url, state: 'pending' } } }, 409)
+		const asked = fakeControl({ error: { type: 'approval_requested', message: 'waits', data: { id: 'q1', url, state: 'pending' } } }, 409)
 		await expect(runEnvCli('erase-originals', ['notes', 'prod', '--confirm', DIGEST], CONTROL_ENV)).rejects.toBeInstanceOf(ApprovalPendingError)
+		expect(asked.calls[0]?.body).toEqual({ method: 'data.originals.erase', input: { appId: 'notes', env: 'prod', digest: DIGEST } })
 	})
 
 	test('a wrong flag deletes nothing', async () => {

@@ -124,8 +124,8 @@ files bucket with every file in it. Nothing in Fabrika brings them back. Alone i
 prints each object with its rows, the bucket with its files, what stays and serves, and the plan's digest, or why nothing
 can be erased now; then the newest erasure. Control answers a plan only while the environment is open and serves from the
 moved copy, a backup of that copy succeeded since the move, and the old object still holds the rows the move recorded.
-\`--confirm=<digest>\` asks for the erasure of exactly that plan: a key's or an agent's waits for a person on every
-environment, protected or not, and a plan that changed meanwhile deletes nothing. Control then deletes in passes and
+\`--confirm=<digest>\` asks for the erasure of exactly that plan. A person decides it in the console, always with a
+passkey, on every environment, protected or not, and a plan that changed meanwhile deletes nothing. Control then deletes in passes and
 checks all of it again before each; an interrupted one goes on by itself, and one whose check fails waits and says why.
 An old copy that changed, or a file the new bucket lost since the plan, ends it: read the plan and ask again.
 \`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
@@ -753,8 +753,9 @@ const runEraseOriginals = async (args: EnvArgs, env: Environment): Promise<void>
 		const input = eraseDataOriginalsInputSchema.safeParse({ ...target, digest: args.confirm })
 		if (!input.success) throw new Error("--confirm takes the plan's digest as the dry run prints it")
 		const client = controlClient(args, env)
-		const result = await directWrite(client, args, () => client.data.originals.erase(input.data))
-		if (result !== null) emitErasure(args, parseErasure(result), target)
+		await directWrite(client, args, () => client.data.originals.erase(input.data))
+		// Only `--wait` gets here, once a person approved it: Control then deletes in passes of its own.
+		note(`follow it: fabrika env erase-originals ${appId} ${environment}`)
 		return
 	}
 	const parsed = originalsSchema.safeParse(await controlClient(args, env).data.originals.plan(target))

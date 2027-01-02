@@ -67,6 +67,14 @@ describe('whose turn the decision plate names', () => {
 		expect(decision({ ...byKey, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
 	})
 
+	test('one who asked in the console is told to decide only when they may', () => {
+		const inConsole: ApprovalRequestDto = { ...REQUEST, requester: { ...REQUEST.requester, credential: 'console' } }
+		expect(decision(inConsole, 'user-ana')).toContain('Needs your decision')
+		expect(decision({ ...inConsole, decideRefusal: 'you do not hold access.approve' }, 'user-ana')).not.toContain('Needs your decision')
+		expect(decision({ ...inConsole, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
+		expect(view(inConsole)).toContain('asks in the console')
+	})
+
 	test("the person behind an agent's request reads it in the console only with the right to decide, so it is their turn", () => {
 		expect(decision(REQUEST, 'user-ana')).toContain('Needs your decision')
 		expect(decision({ ...REQUEST, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')

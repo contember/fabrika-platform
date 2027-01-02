@@ -473,7 +473,8 @@ export interface ControlRpcContract {
 		 */
 		originals: {
 			plan: RpcProcedure<AppEnvironmentInput, DataOriginalsDto>
-			erase: RpcProcedure<EraseDataOriginalsInput, DataOriginalsErasureDto>
+			/** Never applies: every caller gets `approval_requested`, a person in the console too. */
+			erase: RpcProcedure<EraseDataOriginalsInput, never>
 			stop: RpcProcedure<AppEnvironmentInput, DataOriginalsErasureDto>
 		}
 	}

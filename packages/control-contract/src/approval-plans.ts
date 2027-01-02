@@ -63,7 +63,7 @@ export interface ApprovalPlanLineDto {
  * Who asked for the plan: as an approval request's requester, `console` for a person who made it there, or `github` for a
  * plan Control imported from a GitHub review, whose requester is the pull request's author on GitHub.
  */
-export type ApprovalPlanRequesterDto = Omit<ApprovalRequesterDto, 'credential'> & { credential: 'oauth' | 'key' | 'console' | 'github' }
+export type ApprovalPlanRequesterDto = Omit<ApprovalRequesterDto, 'credential'> & { credential: ApprovalRequesterDto['credential'] | 'github' }
 
 /** The GitHub review an imported plan stands for: the access check Control posted on the reviewed commit. */
 export interface ApprovalPlanGitHubReviewDto {

@@ -1067,17 +1067,20 @@ from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<a
    below does that.
 4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.
 
-**Erasing what the move left outside** deletes the old object's rows and the old bucket with every file. **Nothing brings them back**, in Fabrika or in R2. **Do not use it on a real installation yet:** it does not ask for a passkey as it
-should (ADR-0113 §5). It needs the application deployed on a
+**Erasing what the move left outside** deletes the old object's rows and the old bucket with every file. **Nothing brings them back**, in Fabrika or in R2. It needs the application deployed on a
 framework that serves the operation, `data.read` for the dry run and `data.manage` for the rest:
 
 1. `fabrika env erase-originals <app> <env>` is the dry run: each old object with its tables and rows, the old bucket with
    its files, what stays and serves, and a digest; or `refused <code>` and the reason. `no_backup_since_move` ends with
    the next daily backup, `originals_unanswered` usually with a deploy on a newer framework.
    Compare the rows and files with what you expect of the day of the move.
-2. `fabrika env erase-originals <app> <env> --confirm=<digest>` asks for it. A key's and an agent's call always becomes an
-   approval request, whose page shows the same plan as Control reads it at that moment. Approve it only when no old copy
-   is wanted for anything.
+2. `fabrika env erase-originals <app> <env> --confirm=<digest>` asks for it and prints a link. The page there
+   shows the same plan as Control reads it at that moment. A person with `access.approve` and `data.manage` decides it in
+   the console, always with a passkey, so register one on IAM's account page first. Approve it only when no old copy is
+   wanted for anything. By default the person who asked may approve, so one administrator is enough. Where the environment
+   wants two approvers for `data`, or someone other than the requester, either a second such person decides, or the
+   administrator changes that setting of the environment first, approves, and sets it back. Where the requester may not
+   approve, ask with your own sign-in or key, not a service key: nobody can approve a service key's request there.
 3. The maintenance pass deletes, the objects first. The dry run now prints `erasure <id> running …` with the files deleted
    and, when a check does not hold, the code it waits for: it deletes nothing meanwhile and goes on by itself once the
    check passes. `pass_failed` means that Control's log says what went wrong.
