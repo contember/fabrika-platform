@@ -38,7 +38,7 @@ export interface Giver {
 	readonly global: boolean
 }
 
-export type Gives = Pick<AccessMapRoleDto, 'mayGive' | 'managesPeople'>
+export type Gives = Pick<AccessMapRoleDto, 'mayGive' | 'mayCreate' | 'managesPeople'>
 
 export function givingOf(contract: ContractArtifact): Giving {
 	return {
@@ -86,20 +86,27 @@ export function givesOf({ roles, manage, relationOnly, creates }: Giving, giver:
 		return reached
 	}
 	const given = closed(givenBy(giver))
-	// Who creates a place gets its creator's role there, and gives others what that role assigns.
+	// Who creates a place holds its creator's role there, and gives others what that role assigns.
 	const creating = [giver, ...giversOf(given)].filter(({ global }) => global)
-	const created = closed(creates.filter(({ action }) => creating.some((from) => may(from, action))).map(({ role }) => role))
-	const mayGive = [...new Set([...given, ...created])].sort(compareText).map((role): GivenOnRoleDto => {
+	const creators = new Set(creates.filter(({ action }) => creating.some((from) => may(from, action))).map(({ role }) => role))
+	const created = closed(giversOf(creators).flatMap(givenBy))
+	const described = (role: string, inCreated: boolean): GivenOnRoleDto => {
 		const { permissions = [], via, member } = roles.get(role) ?? {}
 		const through = Object.entries(via ?? {}).flatMap(([relation, actions]) => actions.map((action) => `${action} through ${relation}`))
 		return {
 			role,
 			scope: member?.scope ?? null,
-			...(given.has(role) ? {} : { created: true }),
+			...(inCreated ? { created: true } : {}),
 			may: [...permissions, ...through].sort(compareText),
 		}
-	})
-	return { ...(mayGive.length === 0 ? {} : { mayGive }), ...(manages(giver) ? { managesPeople: true } : {}) }
+	}
+	const mayGive = [...new Set([...given, ...created])].sort(compareText).map((role) => described(role, !given.has(role)))
+	const mayCreate = [...creators].sort(compareText).map((role) => described(role, true))
+	return {
+		...(mayGive.length === 0 ? {} : { mayGive }),
+		...(mayCreate.length === 0 ? {} : { mayCreate }),
+		...(manages(giver) ? { managesPeople: true } : {}),
+	}
 }
 
 /** What the role `key` lets its holder give; nothing for one that is not there. */

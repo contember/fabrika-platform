@@ -365,6 +365,11 @@ function RequestedRole({ role }: { role: AccessMapRoleDto }) {
 					{given.may.join(', ')}
 				</p>
 			))}
+			{(role.mayCreate ?? []).map((given) => (
+				<p key={given.role} className="small">
+					Who creates a {given.scope ?? 'place'} holds {given.role} there: {given.may.join(', ')}
+				</p>
+			))}
 		</div>
 	)
 }

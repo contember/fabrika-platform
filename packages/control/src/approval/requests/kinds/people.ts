@@ -246,8 +246,11 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 		const { person, reach } = accountsNow[index] ?? fail(503, 'IAM did not say who the request names')
 		const returning = inIam === null || person === null || !counting.has(mailbox) ? [] : givesByGrants(
 			inIam,
-			person.everywhere.filter((grant) => (grant.app === null || grant.app === appOf(input)) && counts(grant))
-				.map((grant) => ({ ...grant, permissions: grant.rolePermissions })),
+			// A grant at every service counts at the platform's own alone.
+			person.everywhere.filter((grant) => grant.app === appOf(input)).map((grant) => ({
+				...grant,
+				permissions: grant.permissions ?? grant.rolePermissions,
+			})),
 		)
 		return {
 			mailbox,

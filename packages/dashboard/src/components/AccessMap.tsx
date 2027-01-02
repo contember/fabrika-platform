@@ -49,6 +49,7 @@ export function roleSummary(role: AccessMapRoleDto): string {
 	const details = `${assigned.length === 0 ? '' : `, ${assigned.join(' and ')}`}${role.external ? ', external people too' : ''}`
 	const gives = [
 		...(role.mayGive ?? []).map((given) => given.role),
+		...(role.mayCreate ?? []).map((given) => `${given.role} to whoever creates a ${given.scope ?? 'place'}`),
 		...(role.managesPeople === true ? ['any app-wide role within their own actions'] : []),
 	]
 	return `${where}${details} · ${count} ${count === 1 ? 'action' : 'actions'}${gives.length === 0 ? '' : ` · may give others: ${gives.join(', ')}`}`

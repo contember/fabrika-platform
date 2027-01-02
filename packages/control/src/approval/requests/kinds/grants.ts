@@ -33,13 +33,11 @@ const grantInput = z.object({
 })
 type GrantInput = z.infer<typeof grantInput>
 
+const givenRoles = z.array(
+	z.object({ role: z.string(), scope: z.string().nullable(), created: z.literal(true).optional(), may: z.array(z.string()) }),
+).optional()
 /** What some access lets its holder give others (`Gives`). */
-export const givesFields = {
-	mayGive: z.array(
-		z.object({ role: z.string(), scope: z.string().nullable(), created: z.literal(true).optional(), may: z.array(z.string()) }),
-	).optional(),
-	managesPeople: z.literal(true).optional(),
-}
+export const givesFields = { mayGive: givenRoles, mayCreate: givenRoles, managesPeople: z.literal(true).optional() }
 
 /** The role as the environment's approved contract declares it, in the shape the approval pages show it. */
 export const roleSchema = z.object({

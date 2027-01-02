@@ -559,7 +559,7 @@ export interface GivenOnRoleDto {
 	role: string
 	/** The dimension a membership role is granted in; null for an application-wide role. */
 	scope: string | null
-	/** Given only in places the giver creates, where they hold what such a place's creator gets; absent otherwise. */
+	/** Only in places they create; absent otherwise. */
 	created?: true
 	/** What it lets its holder do, one held through a relation with its relation. */
 	may: string[]
@@ -577,6 +577,8 @@ export interface AccessMapRoleDto {
 	external: boolean
 	/** The roles its holder may give others; absent when there is none, and from a Control released before it. */
 	mayGive?: GivenOnRoleDto[]
+	/** The roles that creating a place gives its creator there, for its holder and whom they give a role; absent when none does. */
+	mayCreate?: GivenOnRoleDto[]
 	/** Its holder also gives and takes any application-wide role whose every action they hold, by whatever role; absent otherwise. */
 	managesPeople?: true
 	/** The actions it grants, in name order. */

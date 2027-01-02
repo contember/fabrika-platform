@@ -515,17 +515,62 @@ for (const backend of iamAndControl) {
 			expect(await w.rolesOf(w.cy)).toEqual([])
 		})
 
+		test('a role is not given while IAM lets its holder create a place, or give an action held through a relation, and the contract does not', async () => {
+			const w = await world()
+			const asked = async (role: string, change: (access: IamAppAccess) => IamAppAccess): Promise<string> => {
+				const iamGrants: IamGrantsReader = {
+					...w.iamGrants,
+					accessAt: async (app) => {
+						const access = await w.iamGrants.accessAt(app)
+						return access === null ? null : change(access)
+					},
+				}
+				const { id } = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, {
+					kind: 'people',
+					input: { appId: 'notes', env: 'prod', give: [{ email: 'cy@example.test', role }] },
+				})
+				return (await w.decide(id, w.ada, { ...await w.person(w.ada), iamGrants })).state
+			}
+			expect(await asked('support', (access) => ({ ...access, creates: [{ action: 'notes.read', role: 'owner' }] }))).toBe('failed')
+			expect(await asked('administrator', (access) => ({ ...access, relationOnly: ['notes.publish'] }))).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual([])
+			expect(await asked('support', (access) => access)).toBe('executed')
+		})
+
+		test('a role that ends while the request waits changes nothing that was approved', async () => {
+			const w = await world()
+			const ends = Math.floor(Date.now() / 1000) + 1000
+			await w.give(w.cy, 'administrator', undefined, ends)
+			await w.iam.principals.disablePrincipal(w.cy.id)
+			const request = await w.ask({ accounts: [{ email: 'cy@example.test', to: 'enabled' }] })
+			setSystemTime((ends + 5) * 1000)
+			try {
+				expect(JSON.stringify(await w.shownTo(w.ada, request.id))).not.toContain('may give others')
+				expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+			} finally {
+				setSystemTime()
+			}
+		})
+
 		test('the page says what an enabled person may give others again here, as IAM holds it, and nothing of a role that ended', async () => {
 			const w = await world()
 			await w.give(w.cy, 'staff')
 			await w.give(w.cy, 'administrator', undefined, 1)
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, permissions: ['people.manage', 'people.list'] })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, roleKey: 'admin' })
 			await w.iam.principals.disablePrincipal(w.cy.id)
 			const request = await w.ask({ accounts: [{ email: 'cy@example.test', to: 'enabled' }] })
 			const { description } = await w.shownTo(w.ada, request.id)
-			expect(description.steps?.[0]?.facts.filter(({ label }) => label.includes('may give others'))).toEqual([{
-				label: 'Role staff may give others',
-				value: { text: 'editor, in a workspace (may notes.read, notes.share, notes.write)', agent: true },
-			}])
+			expect(description.steps?.[0]?.facts.filter(({ label }) => label.includes('may give others'))).toEqual([
+				{
+					label: 'Actions people.manage, people.list may give others',
+					value: { text: 'reader, application-wide (may people.list); any other application-wide role whose every action they hold', agent: true },
+				},
+				{
+					label: 'Role staff may give others',
+					value: { text: 'editor, in a workspace (may notes.read, notes.share, notes.write)', agent: true },
+				},
+			])
 			expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain('may give others')
 			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
 		})

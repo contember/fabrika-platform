@@ -5,8 +5,8 @@
 // are not the requester's to know, and whether IAM knows an address is never told to them.
 
 import { RpcError } from '@fabrika/app'
-import { appEnvironmentId, normalizeEmailIdentity } from '@fabrika/auth-core'
-import type { AccessMapDto, AccessMapRoleDto, ApprovalRequestStep } from '@fabrika/control-contract'
+import { appEnvironmentId, canonicalJson, normalizeEmailIdentity } from '@fabrika/auth-core'
+import type { AccessMapDto, AccessMapRoleDto, ApprovalRequestStep, GivenOnRoleDto } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { isIamUnavailable, writeIamSchema } from '../../../iam-schema'
@@ -113,32 +113,35 @@ export type Bound = AccessBefore[number]
 /** IAM's own role, which reaches everything the contract declares whatever roles that names. */
 const ADMIN_ROLE = 'admin'
 
-/** Access somebody holds that lets them give others a role, and what it lets them give. */
-export const heldGives = z.object({ held: z.string(), ...givesFields })
+/** A grant that lets its holder give others a role until it ends, and what it lets them give. */
+export const heldGives = z.object({ held: z.string(), expiresAt: z.number().nullable(), ...givesFields })
 type HeldGives = z.infer<typeof heldGives>
 
-/** What of `grants` lets its holder give others a role, once per role, named policy or set of actions. */
+/** What of `grants` lets its holder give others a role, ended or not: an end that passes changes nothing a request binds. */
 export function givesByGrants(
 	giving: Giving,
-	grants: readonly (Pick<HeldGrant, 'roleKey' | 'scopeType'> & { readonly permissions: readonly string[] })[],
+	grants: readonly (Pick<HeldGrant, 'roleKey' | 'scopeType' | 'expiresAt'> & { readonly permissions: readonly string[] })[],
 ): HeldGives[] {
-	const found = new Map<string, HeldGives>()
-	// What counts application-wide first: the same role in one place only may let them give less.
-	for (const { roleKey, scopeType, permissions } of [...grants].sort((a, b) => Number(a.scopeType !== null) - Number(b.scopeType !== null))) {
+	return grants.flatMap(({ roleKey, scopeType, permissions, expiresAt }) => {
 		const held = roleKey === null
 			? `Actions ${permissions.join(', ')}`
 			: `${roleKey === ADMIN_ROLE || giving.roles.has(roleKey) ? 'Role' : 'Policy'} ${roleKey}`
 		const gives = givesOf(giving, { role: roleKey, permissions, global: scopeType === null })
-		if (givesText(gives) !== null && !found.has(held)) found.set(held, { held, ...gives })
-	}
-	return [...found.values()].sort((a, b) => (a.held < b.held ? -1 : a.held > b.held ? 1 : 0))
+		return givesText(gives) === null
+			? []
+			: [{ key: canonicalJson({ held, inPlace: scopeType !== null, expiresAt }), gives: { held, expiresAt, ...gives } }]
+	}).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map(({ gives }) => gives)
 }
 
-export const givesFacts = (gives: readonly HeldGives[]): ApprovalRequestStep['facts'] =>
-	gives.flatMap(({ held, ...given }) => {
+/** One line for each different thing that what counts now lets its holder give. */
+export function givesFacts(gives: readonly HeldGives[]): ApprovalRequestStep['facts'] {
+	const facts = new Map<string, ApprovalRequestStep['facts'][number]>()
+	for (const { held, expiresAt, ...given } of gives) {
 		const text = givesText(given)
-		return text === null ? [] : [{ label: `${held} may give others`, value: agentText(text) }]
-	})
+		if (text !== null && counts({ expiresAt })) facts.set(`${held}\n${text}`, { label: `${held} may give others`, value: agentText(text) })
+	}
+	return [...facts.values()]
+}
 
 /** The grants an earlier application of the same id left that the commit's contract makes count again. */
 export const earlierHolders = z.object({
@@ -163,7 +166,7 @@ export async function earlierHoldersOf(c: RequestKindContext, app: string, contr
 		permissions ?? (roleKey === ADMIN_ROLE
 			? ['*']
 			: policies.find(({ key }) => key === roleKey)?.permissions ?? contract.roles.get(roleKey ?? '')?.permissions ?? [])
-	const giving = givesByGrants(contract, grants.filter(counts).map((grant) => ({ ...grant, permissions: permissionsOf(grant) })))
+	const giving = givesByGrants(contract, grants.map((grant) => ({ ...grant, permissions: permissionsOf(grant) })))
 	return { grants, more, policies, ...(giving.length === 0 ? {} : { giving }) }
 }
 
@@ -392,12 +395,14 @@ export function roleFacts(roles: readonly AccessMapRoleDto[]): ApprovalRequestSt
 }
 
 /** The roles a holder may give without anybody's further approval; null for a role that gives none. */
-function givesText({ mayGive = [], managesPeople }: Gives): string | null {
-	const roles = mayGive.map(({ role, scope, created, may }) =>
-		`${role}, ${scope === null ? 'application-wide' : `in a ${scope}${created === true ? ' they create' : ''}`} (may ${
-			may.length === 0 ? 'do nothing by itself' : may.join(', ')
-		})`
-	)
+function givesText({ mayGive = [], mayCreate = [], managesPeople }: Gives): string | null {
+	const mayText = ({ may }: GivenOnRoleDto): string => `(may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')})`
+	const roles = mayGive.map((given) => {
+		const { role, scope, created } = given
+		return `${role}, ${scope === null ? 'application-wide' : `in a ${scope}${created === true ? ' they create' : ''}`} ${mayText(given)}`
+	})
+	const creators = mayCreate.map((given) => `who creates a ${given.scope ?? 'place'} holds ${given.role} there ${mayText(given)}`)
 	const people = managesPeople === true ? ['any other application-wide role whose every action they hold'] : []
-	return roles.length + people.length === 0 ? null : [...roles, ...people].join('; ')
+	const all = [...roles, ...people, ...creators]
+	return all.length === 0 ? null : all.join('; ')
 }
