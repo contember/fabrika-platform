@@ -120,10 +120,9 @@ const warned = (warning: string | undefined): Record<string, string> => (warning
 function unseenEnd(environments: readonly EnvironmentBefore[]): Record<string, string> {
 	const namespaces = [...new Set(environments.flatMap(({ routedBy }) => (routedBy === null ? [] : [routedBy])))].sort()
 	return warned(
-		namespaces.length === 0
-			? undefined
-			: 'It was deleted, but Control did not see the proxy stop routing to it. '
-				+ `Reconcile the deployment namespace ${namespaces.join(', ')} to be sure`,
+		'It was deleted, but Control did not see the end of it. What the provider kept was not recorded: check there for a credential of it, '
+			+ 'such as a Hyperdrive config'
+			+ (namespaces.length === 0 ? '' : `. The proxy may still route to it: reconcile the deployment namespace ${namespaces.join(', ')}`),
 	)
 }
 
@@ -163,7 +162,7 @@ async function admitDeletion(requester: AuthContext, appId: string, refuse: () =
 		if (!(cause instanceof ControlApiError) || cause.httpStatus !== 409 || requester.can(CONTROL_ACTIONS.APP_MANAGE, appScope(appId))) throw cause
 		fail(
 			409,
-			'it cannot be deleted now: something of it still runs or exists at the provider, or a workspace or a namespace still needs it; '
+			'it cannot be deleted now: something of it still runs or exists at the provider, or a deploy run, a workspace or a namespace still needs it; '
 				+ 'who manages the application can see what',
 		)
 	}

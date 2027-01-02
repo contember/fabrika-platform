@@ -223,10 +223,12 @@ export async function createApprovalRequestUseCase(
 	}
 }
 
-/** One request: the requester's own, or any at coordinates where the caller may decide it. */
+/** One request: the requester's own, one the caller approved, or any at coordinates where the caller may decide it. */
 export async function getApprovalRequestUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestDto> {
 	const row = await c.repositories.approvalRequests.get(id)
-	if (row === null || (!isRequester(c.auth, row) && !(await decides(c, row)))) fail(404, 'approval request not found')
+	if (row === null || (!isRequester(c.auth, row) && !(await decides(c, row)) && !(await approvedIt(c, row)))) {
+		fail(404, 'approval request not found')
+	}
 	return toApprovalRequestDto(c, row)
 }
 
@@ -521,6 +523,24 @@ function unavailableIam(cause: unknown): never {
 async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<boolean> {
 	try {
 		return await mayDecide(c, row)
+	} catch (cause) {
+		return unavailableIam(cause)
+	}
+}
+
+/**
+ * Whether the caller approved the request and may still carry out such a change: the end of a deletion tells its approver
+ * what is left to do, also where the application has no environment any more to hold `access.approve` at.
+ */
+async function approvedIt(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<boolean> {
+	const me = c.auth.principal?.id
+	const kind = kindsOf(c).get(row.kind)
+	if (me === undefined || kind === undefined || row.state === 'rejected' || !isConsolePerson(c.auth, c.admission)) return false
+	if (row.decided_by_id !== me && row.partial_approver_id !== me) return false
+	const action = actionOf(kind, row)
+	if (typeof action === 'string') return false
+	try {
+		return await mayExecute(approverOf(c), requesterOfKind(kind, action.requesterAt), { appId: row.app_id, env: row.env })
 	} catch (cause) {
 		return unavailableIam(cause)
 	}

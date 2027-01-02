@@ -22,7 +22,7 @@ import {
 import { sweepApprovalRequests } from '../approval/requests/execute'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import { type ControlRepositories, createControlRepositories } from '../db'
-import { appScope } from '../iam'
+import { appScope, envScope } from '../iam'
 import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureProtect } from './helpers/lock'
@@ -103,6 +103,8 @@ interface Who {
 	readonly credential: 'console' | 'oauth' | 'key'
 	readonly id: string
 	readonly actions: readonly string[]
+	/** The one environment `access.approve` is held at, instead of the application. */
+	readonly approvesAt?: string
 }
 
 const APPROVER = [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.APP_MANAGE]
@@ -233,7 +235,11 @@ for (const backend of backends) {
 			if (who.credential !== 'console') headers.Authorization = 'Bearer px_test'
 			const request = new Request(`${ORIGIN}/api/rpc`, { method: 'POST', headers })
 			const stepUp = iamPasskeyStepUp(w.iam.gateway, request)
-			const grants = who.actions.map((action) => ({ action, scope: appScope('notes'), source: 'grant' as const }))
+			const grants = who.actions.map((action) => ({
+				action,
+				scope: who.approvesAt !== undefined && action === CONTROL_ACTIONS.ACCESS_APPROVE ? envScope(who.approvesAt) : appScope('notes'),
+				source: 'grant' as const,
+			}))
 			const auth: AuthContext = {
 				ok: true,
 				principal: { id: who.id, type: who.credential === 'key' ? 'service' : 'user', label: who.id },
@@ -562,6 +568,18 @@ for (const backend of backends) {
 				expect(w.asked.filter((line) => !line.startsWith('check:'))).toEqual([])
 			})
 
+			test('a deploy run that has not ended refuses the request', async () => {
+				const w = await world()
+				await w.db.runs.createRun({ id: 'run-1', appId: 'notes', env: 'prod', ref: 'main', trigger: 'manual', actor: 'user:test' })
+				for (const [kind, input] of [[ENV, prod], [APP, { appId: 'notes' }]] as const) {
+					const refused = await status(ask(w, kind, input, OPERATOR))
+					expect(refused.status).toBe(409)
+					expect(refused.message).toContain('app env notes/prod has a run that is pending')
+					expect((await status(ask(w, kind, input))).message).not.toContain('notes/prod')
+				}
+				expect((await status(ask(w, ENV, { appId: 'notes', env: 'stage' }))).status).toBe(200)
+			})
+
 			test('one that started to run again while the request waited keeps the environment', async () => {
 				const w = await world()
 				const { id } = await ask(w, ENV, prod)
@@ -619,7 +637,7 @@ for (const backend of backends) {
 					const settled = await read(w, one.id)
 					expect(settled.state).toBe('executed')
 					// The end was lost: whoever approved it is told which proxy may still route to it.
-					expect(settled.result).toMatchObject({ warning: expect.stringContaining('Reconcile the deployment namespace apps-prod') })
+					expect(settled.result).toMatchObject({ warning: expect.stringContaining('reconcile the deployment namespace apps-prod') })
 
 					const all = await ask(w, APP, { appId: 'notes' })
 					w.failRepublish = true
@@ -635,6 +653,21 @@ for (const backend of backends) {
 					closing = null
 				}
 			})
+		})
+
+		test('who approved an application away at its environment alone still reads how it ended', async () => {
+			const w = await world(['prod'])
+			await protect(w, 'prod')
+			const eva: Who = { ...ADA, approvesAt: 'prod' }
+			const { id } = await ask(w, APP, { appId: 'notes' })
+			w.failRepublish = true
+			expect((await decide(w, id, 'approve', eva)).state).toBe('unknown')
+			await sweep(w)
+			const settled = await read(w, id, eva)
+			expect([settled.state, JSON.stringify(settled.result).includes('apps-prod')]).toEqual(['executed', true])
+			for (const other of [{ ...eva, id: 'p-bob' }, { ...eva, actions: [CONTROL_ACTIONS.ACCESS_APPROVE] }]) {
+				expect((await status(read(w, id, other))).status).toBe(404)
+			}
 		})
 
 		describe('what the page says', () => {

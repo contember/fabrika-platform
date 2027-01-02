@@ -252,8 +252,9 @@ application's executes as the console's delete does, as the approver, who needs 
 - Whoever may only ask reads the request's state, and not the result, the application's environments or why it failed.
 - It warns that nothing in Fabrika restores a backup afterwards, and that the originals a move into a data jurisdiction
   left outside can no longer be erased by any command once the environment is gone.
-- An environment that still runs, a claimed resource that still exists, a dev sandbox and an exclusive namespace refuse
-  the request when it is asked, and again when it executes.
+- A claimed resource that still exists, a deploy run that has not ended of an environment with claims, a Worker of a
+  Cloudflare environment on Postgres, a dev sandbox and an exclusive namespace refuse the request when it is asked, and
+  again when it executes. A Worker without Postgres is not looked for: the page says it keeps running.
 - Only the application and the environments the page showed go. One that changed, or that the application got since, closes the request `stale`.
 - The leases of the environments are held through the delete, and the outcome is recorded under them. A deletion cut off is
   settled by whether the same environment is still registered.

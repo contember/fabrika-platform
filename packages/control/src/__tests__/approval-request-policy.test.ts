@@ -1,6 +1,7 @@
 // A named policy an agent asks for (ADR-0083 §8): what the page shows of whom it reaches, who may confirm it, and that
 // exactly the confirmed policy is written, on both databases.
 
+import { RpcError } from '@fabrika/app'
 import type { AuthContext } from '@fabrika/auth'
 import { type ContractArtifact, permits, type RoleArtifact } from '@fabrika/auth-core'
 import { CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
@@ -623,6 +624,21 @@ for (const backend of iamAndControl) {
 					expect([shown.state, shown.result, JSON.stringify(shown).includes('no policy')]).toEqual(['executed', undefined, false])
 				}
 				expect((await status(w.askDelete('two words'))).status).toBe(400)
+				expect(await keys(w)).toEqual(['kept', 'ops'])
+			})
+
+			test('an IAM that does not know the procedure, or does not answer, ends the same for a policy that is there and one that is not', async () => {
+				const w = await seeded()
+				const { iamApprover } = await w.person(w.ada)
+				if (iamApprover === undefined) throw new Error('no approver')
+				for (const answer of [new RpcError({ type: 'not_found', message: 'unknown procedure', httpStatus: 404 }), new Error('the connection was lost')]) {
+					for (const key of ['ops', 'absent']) {
+						const { id } = await w.askDelete(key)
+						await w.confirm(id, w.ada, { iamApprover: { ...iamApprover, deletePolicy: () => Promise.reject(answer) } })
+						await w.sweep()
+						expect((await getApprovalRequestUseCase(w.agent, id)).state).toBe('failed')
+					}
+				}
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})
 

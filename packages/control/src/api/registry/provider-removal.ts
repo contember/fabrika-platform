@@ -4,7 +4,7 @@ import type { AppEnvRow, ClaimReleaseFence } from '../../db'
 import { acquireEachLease, type Lease, runLeaseKey } from '../../lease'
 import { providerEnvironment } from '../../run-lifecycle'
 import { ControlApiError, fail } from '../domain'
-import { toProviderNamespace } from '../namespaces'
+import { assertNoRunInFlight, toProviderNamespace } from '../namespaces'
 import type { RegistryUseCaseContext } from './context'
 
 /** What an approved request's execution deletes under: the leases it holds, and the environments a person saw. */
@@ -34,8 +34,8 @@ const REMOVAL_TIMEOUT_MS = 60_000
 
 /**
  * Whether the provider would let `rows` be deleted now, asked before a person is asked to confirm it: refuses while one
- * still runs and binds what its removal deletes, or while a resource whose name it holds still exists. Deletes nothing;
- * the deletion asks again.
+ * still runs and binds what its removal deletes, or while one that holds resource names has a run that has not ended or a
+ * resource of such a name still exists. Deletes nothing; the deletion asks again.
  */
 export async function assertRemovable(c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>, rows: readonly AppEnvRow[]): Promise<void> {
 	const signal = AbortSignal.timeout(REMOVAL_TIMEOUT_MS)
@@ -47,6 +47,7 @@ export async function assertRemovable(c: Pick<RegistryUseCaseContext, 'repositor
 			.catch(unanswered)
 		if (answer?.state === 'running') fail(409, `${label}: ${answer.running}`)
 		const keys = (await c.repositories.registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).map((claim) => claim.resource_key)
+		if (keys.length > 0) await assertNoRunInFlight(c, { appId: row.app_id, env: row.env })
 		const namespace = row.namespace_id === null ? null : await c.repositories.registry.getDeploymentNamespace(row.namespace_id)
 		if (keys.length === 0 || namespace === null || check === undefined) continue
 		const live = (await check({ namespace: toProviderNamespace(namespace), resourceKeys: keys, signal }).catch(unanswered))

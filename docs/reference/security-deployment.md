@@ -386,13 +386,15 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   passkey, also on an unprotected environment; an approval that carries none executes nothing. A bearer's direct delete of
   a protected environment is still 403. The environment's or application's runs the console's delete as the approver, who
   needs `app.manage`, under the leases the execution holds, and only on the application, environments and generations the page
-  showed. The page names the resource names that go, that an environment's secrets and variables stay and an application's go,
-  that the provider's resources and IAM's grants stay, that no backup can be restored afterwards, and the originals a move
-  into a data jurisdiction left outside, which no command can erase once the environment is gone. What still runs or exists
-  at the provider refuses the request when asked. Whoever holds only `access.request` reads its state, never the result or
-  the application's environments. A policy's is seen and decided by an installation administrator only; its write, like a
-  replaced policy's, is an IAM procedure of its own (`policies.deleteRequested`, `policies.updateRequested`), which refuses it
-  when the policy changed since (409) and which an IAM that does not know it refuses whole.
+  showed. The page names the resource names that go, that an environment's secrets and variables stay and an application's
+  go, that the provider's resources and IAM's grants stay, that no backup can be restored afterwards, and the originals a
+  move into a data jurisdiction left outside, which no command can erase once the environment is gone. A reserved resource
+  name that still exists at the provider, a run that has not ended of an environment holding one, and a Worker of a
+  Cloudflare environment on Postgres refuse the request when asked; another Worker is not looked for and keeps running.
+  Whoever holds only `access.request` reads its state, never the result or the application's environments. A policy's is
+  seen and decided by an installation administrator only; its write, like a replaced policy's, is an IAM procedure of its
+  own (`policies.deleteRequested`, `policies.updateRequested`), which refuses it when the policy changed since (409) and
+  which an IAM that does not know it refuses whole.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days
