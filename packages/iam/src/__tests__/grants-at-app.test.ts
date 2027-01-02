@@ -62,12 +62,12 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 				scope: { type: 'workspace', value: 'ws-2' },
 				grantedBy: admin.id,
 			})
+			const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [soon, null] }
+			expect(await read()).toMatchObject({ result: { items: [ends] } })
+			expect((await consoleRpc(f, admin.id, 'principals.get', { principalId: cy.id })).body).toMatchObject({ result: { grants: [ends] } })
 		} finally {
 			setSystemTime()
 		}
-		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [soon, null] }
-		expect(await read()).toMatchObject({ result: { items: [ends] } })
-		expect((await consoleRpc(f, admin.id, 'principals.get', { principalId: cy.id })).body).toMatchObject({ result: { grants: [ends] } })
 	})
 
 	test('what an account brings: the live keys and share links it issued, and only to an installation administrator', async () => {
