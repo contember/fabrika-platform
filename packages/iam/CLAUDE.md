@@ -553,7 +553,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   of the app (`managesApp`), a person in a session and not the requester, approves (`grantRequests.decide`): the
   original checks run again as the approver, and `GrantRepository.applyRequest` claims the request (`pending` →
   `approved`, a fresh `decision_id`) and writes the guarded change with its own record in one batch; a change that
-  writes nothing closes it `failed` in the same batch (no record exists). The requester may reject: a caller without
+  writes nothing closes it `failed` in the same batch (no record exists). An `update` or a `revoke` keeps what the grant
+  held when it was asked for (`grant_state`, 0069): an edit keeps the grant's id, so an approval that finds anything else
+  there, or a request without it, is 409. The requester may reject: a caller without
   an administration lists and withdraws its own requests only (`appPeople`), and decides nothing else (404). A request
   expires after `GRANT_REQUEST_TTL_SECONDS`.
 - **A USER ADMINISTRATOR MANAGES THE PEOPLE OF APPLICATIONS AND STOPS AT THE INSTALLATION** (ADR-0058,

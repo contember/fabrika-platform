@@ -169,6 +169,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0065_sign_outs.sql' },
 			{ bundle: 'iam', name: '0066_action_consent.sql' },
 			{ bundle: 'iam', name: '0068_principal_sign_in_revision.sql' },
+			{ bundle: 'iam', name: '0069_grant_request_state.sql' },
 		])
 	})
 

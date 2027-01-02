@@ -1245,6 +1245,7 @@ describe.skipIf(!hasPostgres)('writing one while it is being declared, on Postgr
 							...input,
 							kind: 'create',
 							grantId: null,
+							against: null,
 							roleKey: null,
 							scopeType: null,
 							scopeValues: null,

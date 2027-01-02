@@ -312,7 +312,7 @@ export interface GrantRequestDto {
 	principalLabel: string | null
 	/** The grant an `update` edits or a `revoke` removes; null for `create`. */
 	grantId: string | null
-	/** The role the grant an open `update` edits holds now. Absent for any other request, an inline grant, and an IAM released before it. */
+	/** The role the grant of an `update` held when it was asked for. Absent for any other request, an inline grant, and an IAM released before it. */
 	fromRoleKey?: string
 	roleKey: string | null
 	permissions: string[] | null

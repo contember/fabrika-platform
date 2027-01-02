@@ -597,7 +597,7 @@ export class GrantRepository {
 	 * Write the change an approved grant request asks for (ADR-0083), in one transaction with the approval's claim: the
 	 * request moves `pending` → `approved` under `decision.id`, and the change carries a guard on that claim, so of two
 	 * approvals one claims and writes, the other writes nothing. `current` is the grant an `update` edits or a `revoke`
-	 * removes, as the approver's checks read it; an edit applies only while the principal's grants are as read. A grant of
+	 * removes, as the approver's checks read it; both apply only while the principal's grants are as read. A grant of
 	 * several values is written, replaced or removed whole (ADR-0085). `claimed` false: decided or lapsed meanwhile.
 	 * `changed` null with `claimed`: the change wrote nothing (a role grant already held, a grant gone or edited since).
 	 * A value of a new set the principal already holds the role in fails the unique index, and a refused replacement throws
@@ -694,10 +694,13 @@ export class GrantRepository {
 					.bind(`grant-set:${grantId}`, ...unchanged.binds, grantId, grantId),
 			)
 		} else {
+			if (current === null) return { claimed: false, changed: null }
 			leading.push(grantRemovalStatement(this.db, { principalId: request.principal_id }), claim)
+			// As the update: only the grant the approver's checks read is taken away, never one edited since.
 			changes = [{
-				sql: `DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${guard.sql} RETURNING *`,
-				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds],
+				sql: `DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${guard.sql}
+					AND (SELECT grant_revision FROM principals WHERE id = ?) = ? RETURNING *`,
+				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds, request.principal_id, current.grantRevision + 1],
 			}]
 		}
 		// Rolls the approval back, so the request stays open and its approver is told why. A revocation stores nothing.

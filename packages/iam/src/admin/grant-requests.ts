@@ -25,6 +25,7 @@ import {
 	RefusedWriteError,
 	type RequestClient,
 } from '../db'
+import { grantState, requestedFromRole } from '../repositories/grant-requests'
 import { requestScopeValues } from '../repositories/grants'
 import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
@@ -205,6 +206,12 @@ async function approvable(c: AdminContext, request: GrantRequestRow): Promise<Gr
 	if (request.kind !== 'create' && (held === undefined || held.app !== request.app || held.principal_id !== principal.id)) {
 		return fail(409, 'the grant is gone; reject the request')
 	}
+	// An edit keeps the grant's id, so the id alone would let an approval change or remove access nobody asked about. The
+	// write is guarded by the grant revision of this same read.
+	if (current !== null) {
+		if (request.grant_state === null) return fail(409, 'the request does not say what access it was made against; reject it and ask again')
+		if (request.grant_state !== grantState(current.rows)) return fail(409, 'the access changed since the request; reject the request')
+	}
 	if (request.kind === 'revoke') return current
 	if (!(await appField(c, { app: request.app })).ok) return fail(409, 'the application is no longer registered; reject the request')
 	const parsed = await parseRoleOrInline(
@@ -286,20 +293,14 @@ export async function setGrantApprovalUseCase(c: AdminContext, input: SetGrantAp
 }
 
 async function toGrantRequestDto(services: Services, row: GrantRequestRow, now: number): Promise<GrantRequestDto> {
-	const { principals, grants } = services.repositories
-	const [holder, requester, held] = await Promise.all([
-		principals.getPrincipalById(row.principal_id),
-		principals.getPrincipalById(row.requested_by),
-		row.grant_id === null ? null : grants.getGrantById(row.grant_id),
-	])
-	return grantRequestDto(
-		{ ...row, principal_label: holder?.label ?? null, requested_by_label: requester?.label ?? null, held_role_key: held?.role_key ?? null },
-		now,
-	)
+	const { principals } = services.repositories
+	const [holder, requester] = await Promise.all([principals.getPrincipalById(row.principal_id), principals.getPrincipalById(row.requested_by)])
+	return grantRequestDto({ ...row, principal_label: holder?.label ?? null, requested_by_label: requester?.label ?? null }, now)
 }
 
 function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantRequestDto {
 	const status = row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status
+	const fromRoleKey = row.kind === 'update' ? requestedFromRole(row) : null
 	return {
 		id: row.id,
 		app: row.app,
@@ -307,8 +308,7 @@ function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantReques
 		principalId: row.principal_id,
 		principalLabel: row.principal_label,
 		grantId: row.grant_id,
-		// Only while it is open: once decided, the grant holds the new role.
-		...(row.kind === 'update' && status === 'pending' && row.held_role_key !== null ? { fromRoleKey: row.held_role_key } : {}),
+		...(fromRoleKey === null ? {} : { fromRoleKey }),
 		roleKey: row.role_key,
 		permissions: row.permissions === null ? null : parseStoredPermissions(row.permissions),
 		scopeType: row.scope_type,
