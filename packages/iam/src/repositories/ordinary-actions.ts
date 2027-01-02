@@ -17,6 +17,16 @@ export class RelationOnlyActionError extends RefusedWriteError {
 	}
 }
 
+export const CHANGED_POLICY = 'the policy was created, changed or removed meanwhile; nothing was written'
+
+/** A policy that is not stored as whoever writes it read it. Nothing was written. */
+export class ChangedPolicyError extends RefusedWriteError {
+	override readonly name = 'ChangedPolicyError'
+	constructor() {
+		super(CHANGED_POLICY)
+	}
+}
+
 /** The one sentence of the rule, on every write path. */
 export function relationOnlyMessage(action: string): string {
 	return `'${action}' is held through a relation only: a role gives it under via, and no grant, policy or key names it`

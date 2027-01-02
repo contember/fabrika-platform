@@ -919,6 +919,30 @@ function relationActionSuite(backend: () => Backend): void {
 			}
 		})
 
+		test('a policy created, edited or removed since it was read is not written over, and nothing is recorded', async () => {
+			const w = await world(ORDINARY)
+			const { appSchema } = w.repositories
+			const policy: Parameters<typeof appSchema.upsertRole>[0] = { app: APP, roleKey: 'ops', name: 'Ops', permissions: ['notes.read'], origin: 'custom' }
+			const audit = {
+				requestId: 'test',
+				principalId: null,
+				principalLabel: 'test',
+				app: APP,
+				action: 'test.policy',
+				resourceType: 'policy',
+				resourceId: 'ops',
+			}
+			const first = await appSchema.upsertRole(policy, audit, null)
+			await expect(appSchema.upsertRole({ ...policy, name: 'Again' }, audit, null)).rejects.toThrow('changed or removed meanwhile')
+			const second = await appSchema.upsertRole({ ...policy, description: 'On call' }, audit, first)
+			await expect(appSchema.upsertRole({ ...policy, name: 'Late' }, audit, first)).rejects.toThrow('changed or removed meanwhile')
+			expect(await appSchema.getRole(APP, 'ops')).toMatchObject({ name: 'Ops', description: 'On call' })
+			await appSchema.deleteRole(APP, 'ops')
+			await expect(appSchema.upsertRole(policy, audit, second)).rejects.toThrow('changed or removed meanwhile')
+			expect(await appSchema.getRole(APP, 'ops')).toBeNull()
+			expect(await w.events('test.policy')).toHaveLength(2)
+		})
+
 		test('answers and records only what it took: a policy edited since the read is left alone', async () => {
 			const w = await world(ORDINARY)
 			await w.stored(w.eva.id, { permissions: ['mail.read'] })

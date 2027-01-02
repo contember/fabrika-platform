@@ -8,7 +8,7 @@ import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contra
 import type { JsonValue } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
+import { consoleRpc, PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
 import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
 import { ControlApiError } from '../api/domain'
@@ -132,8 +132,12 @@ for (const backend of iamAndControl) {
 				const { description } = await shownTo(ada, id)
 				return description.facts.map(({ label, value }) => `${label}: ${Array.isArray(value) ? '' : value.text}`)
 			}
+			const publish = async (contract: ContractArtifact) => {
+				await opened.controlDb.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?')
+					.bind(crypto.randomUUID(), JSON.stringify({ version: 1, contract, migrations: [], checker: '0.9.0' }), 'notes', 'prod').run()
+			}
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
-			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, sweep }
+			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, fixture, sweep }
 		}
 
 		test('neither the agent nor one who only administers the people of the application may confirm a policy, and nobody else reads whom it reaches', async () => {
@@ -179,18 +183,98 @@ for (const backend of iamAndControl) {
 				'Gains: people.list, people.manage',
 				'Loses: notes.share',
 				'Holds it: cy@example.test: ops',
-				'Policy ops may give others: reader, application-wide (may people.list); any other application-wide role whose every action they hold',
+				'Given application-wide, it lets its holder give others: reader, application-wide (may people.list); any other application-wide role whose every action they hold',
+				'cy@example.test may newly give others, with what else they hold: reader application-wide (may people.list)',
 			]))
 			expect(facts.join('\n')).not.toContain('uma@example.test')
 			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
 			expect((await w.policies())[0]?.permissions).toEqual(['notes.read', 'people.manage', 'people.list'])
 		})
 
+		test('an action gained that completes what a holder may give with their other role is named and bound', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops' })
+			const wider = { ...OPS, permissions: ['notes.read', 'notes.publish'] }
+			const early = await w.ask(wider)
+			expect((await w.factsOf(early.id)).join('\n')).not.toContain('may newly give')
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'administrator' })
+			expect((await w.decide(early.id, w.ada)).state).toBe('stale')
+
+			const give = async () => (await consoleRpc(w.fixture, w.cy.id, 'appPeople.grant', { app: APP, email: 'uma@example.test', role: 'auditor' })).status
+			expect(await give()).toBe(403)
+			const request = await w.ask(wider)
+			expect(await w.factsOf(request.id)).toEqual(expect.arrayContaining([
+				'cy@example.test may newly give others, with what else they hold: auditor application-wide (may notes.publish, notes.read)',
+				'Open invitations: one that they sent to a role they may newly give can be accepted',
+			]))
+			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+			expect(await give()).toBe(200)
+		})
+
+		test('a holder in one place newly gives nothing application-wide', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops', scopeType: 'workspace', scopeValue: 'ws-1' })
+			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'people.manage', 'people.list'] })
+			expect((await w.factsOf(request.id)).join('\n')).not.toContain('may newly give')
+		})
+
+		test('a replacement renames the policy, removes a description it leaves out, and is recorded with the request', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, name: 'Old', description: 'On call' } })
+			const request = await w.ask(OPS)
+			expect(await w.factsOf(request.id)).toEqual(expect.arrayContaining([
+				'In IAM: a policy of the key ops is there, named Old, and is replaced',
+				'Description in IAM: On call (removed)',
+			]))
+			const decided = await w.decide(request.id, w.ada)
+			expect([decided.state, decided.result]).toEqual(['executed', { key: 'ops' }])
+			expect(await w.policies()).toEqual([OPS])
+			expect(JSON.stringify((await w.provisioning.audit.list({ action: 'iam.policy.update' })).items[0])).toContain(request.id)
+		})
+
+		test('a contract that stops declaring an action before the approval closes the request', async () => {
+			const w = await world()
+			const request = await w.ask(OPS)
+			const { 'notes.write': _, ...actions } = CONTRACT.actions
+			await w.publish({ ...CONTRACT, actions })
+			expect((await w.decide(request.id, w.ada)).state).toBe('stale')
+			expect(await w.policies()).toEqual([])
+		})
+
+		test('a policy another administrator writes in the last moment is not overwritten', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			const theirs = { name: 'Theirs', permissions: ['notes.share'] }
+			for (const key of ['ops', 'fresh']) {
+				const request = await w.ask({ ...OPS, key })
+				const ada = await w.person(w.ada)
+				const { iamApprover } = ada
+				if (iamApprover === undefined) throw new Error('no approver')
+				const late: typeof iamApprover = {
+					...iamApprover,
+					createPolicy: async (input) => {
+						await w.provisioning.policies.create({ app: APP, policy: { key, ...theirs } })
+						await iamApprover.createPolicy(input)
+					},
+					updatePolicy: async (input) => {
+						await w.provisioning.policies.update({ app: APP, key, policy: theirs })
+						await iamApprover.updatePolicy(input)
+					},
+				}
+				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: late })).state).toBe('failed')
+			}
+			expect(await w.policies()).toEqual(expect.arrayContaining([{ key: 'ops', ...theirs }, { key: 'fresh', ...theirs }]))
+		})
+
 		test('a grant left from a deleted policy of the same key is named, since it counts at once', async () => {
 			const w = await world()
 			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops' })
 			const request = await w.ask(OPS)
-			expect(await w.factsOf(request.id)).toContain('Holds it at once: cy@example.test: ops, by a grant left from a deleted policy of this key')
+			expect(await w.factsOf(request.id)).toContain(
+				'Holds it at once: cy@example.test: ops, by a grant left from a policy or role of this key that is gone',
+			)
 		})
 
 		test('a policy changed, or given to somebody, after the page was shown is not overwritten', async () => {
@@ -226,24 +310,40 @@ for (const backend of iamAndControl) {
 				expect((await status(w.ask({ ...OPS, permissions }))).status).toBe(400)
 			}
 			expect((await status(w.ask({ ...OPS, key: 'two words' }))).status).toBe(400)
+			// One an agent's consent must name is still a grant's to give.
+			await w.publish({ ...CONTRACT, consentActions: ['notes.publish'] })
+			expect((await w.ask({ ...OPS, permissions: ['notes.publish'] })).state).toBe('pending')
 		})
 
 		test('an execution cut off is settled by what IAM holds, and writes nothing again', async () => {
 			const w = await world()
-			for (const [key, written] of [['first', true], ['second', false]] as const) {
+			const old = { key: 'third', name: 'Third', permissions: ['notes.share'] }
+			for (const policy of [old, { ...old, key: 'fourth' }]) await w.provisioning.policies.create({ app: APP, policy })
+			for (const [key, written] of [['first', true], ['second', false], ['third', true], ['fourth', false]] as const) {
 				const request = await w.ask({ ...OPS, key })
 				const ada = await w.person(w.ada)
 				const { iamApprover } = ada
 				if (iamApprover === undefined) throw new Error('no approver')
-				const createPolicy = async (input: Parameters<typeof iamApprover.createPolicy>[0]) => {
-					if (written) await iamApprover.createPolicy(input)
+				let writes = 0
+				const cut = <T>(write: (input: T) => Promise<void>) => async (input: T) => {
+					writes++
+					if (written) await write(input)
 					throw new Error('the connection was lost')
 				}
-				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, createPolicy } })).state).toBe('unknown')
+				const lost = { ...iamApprover, createPolicy: cut(iamApprover.createPolicy), updatePolicy: cut(iamApprover.updatePolicy) }
+				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: lost })).state).toBe('unknown')
 				await w.sweep()
-				expect((await w.shownTo(w.ada, request.id)).state).toBe(written ? 'executed' : 'failed')
+				const settled = await w.shownTo(w.ada, request.id)
+				expect([settled.state, settled.result ?? null]).toEqual(written ? ['executed', { key }] : ['failed', null])
+				expect(writes).toBe(1)
 			}
-			expect((await w.policies()).map(({ key }) => key)).toEqual(['first'])
+			const held = new Map((await w.policies()).map(({ key, permissions }) => [key, permissions]))
+			expect([held.get('first'), held.get('second'), held.get('third'), held.get('fourth')]).toEqual([
+				OPS.permissions,
+				undefined,
+				OPS.permissions,
+				old.permissions,
+			])
 		})
 	})
 }

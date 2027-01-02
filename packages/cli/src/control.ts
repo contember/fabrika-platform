@@ -357,7 +357,8 @@ actions at one application, never more than that person may:
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
-  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\` and \`request-key\` ask a person, and nothing else
+  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\` and \`request-key\` ask a person,
+            as does \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant

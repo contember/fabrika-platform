@@ -98,7 +98,7 @@ export {
 	OAuthRegistryRepository,
 	type RegistryEvents,
 } from './repositories/oauth-registry'
-export { RefusedWriteError, RelationOnlyActionError, type StoredActions } from './repositories/ordinary-actions'
+export { CHANGED_POLICY, ChangedPolicyError, RefusedWriteError, RelationOnlyActionError, type StoredActions } from './repositories/ordinary-actions'
 export { PasskeyRepository, type PasskeyRow } from './repositories/passkeys'
 export { PasswordPolicyRepository, type PasswordPolicyRow } from './repositories/password-policy'
 export { PrincipalRepository, type PrincipalRow, type PrincipalStatus, principalStatus } from './repositories/principals'

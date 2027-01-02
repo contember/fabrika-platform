@@ -1,16 +1,17 @@
 // A named policy of an application environment as a request (ADR-0083 §8): IAM's own role of chosen actions, created, or
 // changed for everyone who holds it. Whoever asks is not told whether one of that key is there, or who holds it.
 
-import { appEnvironmentId } from '@fabrika/auth-core'
+import { appEnvironmentId, declaredActions } from '@fabrika/auth-core'
 import { type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { approvedAccess, approvedSnapshot } from '../../snapshot'
-import { appGrantSchema, type IamGrantsReader, iamPolicySchema } from '../iam'
+import { type AppGrant, appGrantSchema, type IamAppAccess, type IamGrantsReader, type IamPolicy, iamPolicySchema, type IamRole } from '../iam'
 import { type RequestApprover, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
-import { counts, givesByGrants, givesFacts, heldGives, refusedByIam } from './access'
+import { counts, givesByGrants, givesFacts, heldGives, nowSeconds, refusedByIam } from './access'
 import { heldText } from './grants'
 import { agentText, appIdField, approvalRequestOf, envField, newName, outcomeOf, ownText } from './shared'
+import { type CountedGrant, givenRole, newlyGivable } from './unlocked'
 
 const MAX_ACTIONS = 200
 
@@ -34,8 +35,14 @@ const policyBefore = z.object({
 	holders: z.array(appGrantSchema),
 	/** IAM answers only so many grants. */
 	more: z.boolean(),
-	/** What the policy as asked for lets a holder give others; absent when nothing does. */
+	/** What the policy as asked for, given application-wide, lets its holder give others by itself; absent when nothing. */
 	gives: z.array(heldGives).optional(),
+	/** What each holder may newly give others, judged with everything else they hold there. */
+	unlocks: z.array(z.object({ principalId: z.string(), label: z.string(), gives: z.array(givenRole) })),
+	/** Set when IAM does not know the application, so it takes no policy. */
+	unknownApp: z.literal(true).optional(),
+	/** What of the policy the approved contract does not declare now. */
+	undeclared: z.array(z.string()),
 })
 type PolicyBefore = z.infer<typeof policyBefore>
 
@@ -52,10 +59,50 @@ const isAsked = (input: PolicyInput, policy: PolicyBefore['policy'] | undefined)
 	policy !== null && policy !== undefined && policy.name === input.name && (policy.description ?? '') === (input.description ?? '')
 	&& without(input.permissions, policy.permissions).length === 0 && without(policy.permissions, input.permissions).length === 0
 
+/** Actions a grant or a policy may name, as the approved contract declares them; null without one. */
+async function grantableOf(c: RequestKindContext, { appId, env }: PolicyInput): Promise<string[] | null> {
+	const appEnv = await c.repositories.registry.getAppEnv(appId, env)
+	const access = appEnv === null ? undefined : approvedAccess(approvedSnapshot(appEnv).snapshot)
+	return access === undefined ? null : declaredActions(access.schema).filter(({ held }) => held !== 'relation').map(({ action }) => action)
+}
+
+/** What counts of `grants` now, the policy `key` giving `policy`; nothing for null. */
+function countedGrants(grants: readonly AppGrant[], roles: readonly IamRole[], key: string, policy: readonly string[] | null): CountedGrant[] {
+	const now = nowSeconds()
+	return grants.filter(counts).flatMap(({ roleKey, permissions, scopeType, scopeValues, valueExpiresAt }) => {
+		const given = roleKey === key ? policy : permissions ?? roles.find((role) => role.key === roleKey)?.permissions ?? null
+		if (given === null) return []
+		const values = (scopeValues ?? []).filter((_, index) => (valueExpiresAt?.[index] ?? null) === null || (valueExpiresAt?.[index] ?? 0) > now)
+		return [{ roleKey, permissions: given, scopeType, scopeValues: values }]
+	})
+}
+
+/** What the change lets each holder newly give: an action gained can be the one their other roles lacked. */
+function unlocksOf(
+	input: PolicyInput,
+	policy: IamPolicy | null,
+	access: IamAppAccess,
+	{ grants, roles }: { grants: readonly AppGrant[]; roles: readonly IamRole[] },
+): PolicyBefore['unlocks'] {
+	const holders = new Map(
+		grants.filter((grant) => grant.roleKey === input.key && counts(grant)).map(({ principal }) => [principal.id, principal.label]),
+	)
+	return [...holders].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([principalId, label]) => {
+		const theirs = grants.filter(({ principal }) => principal.id === principalId)
+		const gives = newlyGivable(
+			access,
+			countedGrants(theirs, roles, input.key, policy?.permissions ?? null),
+			countedGrants(theirs, roles, input.key, input.permissions),
+		)
+		return gives.length === 0 ? [] : [{ principalId, label, gives }]
+	})
+}
+
 async function beforeOf(c: RequestKindContext, input: PolicyInput): Promise<PolicyBefore> {
 	const reader = readerOf(c)
 	const app = appOf(input)
-	const [roles, policies, granted, access] = await Promise.all([
+	const [declared, roles, policies, granted, access] = await Promise.all([
+		grantableOf(c, input),
 		reader.rolesAt(app),
 		reader.policiesAt(app),
 		reader.grantsAt(app),
@@ -65,18 +112,27 @@ async function beforeOf(c: RequestKindContext, input: PolicyInput): Promise<Poli
 	// Nobody may hold it yet: what it would let a holder give counts as held application-wide.
 	const held = [{ roleKey: input.key, scopeType: null, expiresAt: null, permissions: input.permissions }]
 	const gives = access === null ? [] : givesByGrants(access, held)
+	const policy = policies?.find(({ key }) => key === input.key) ?? null
+	const taken = roles.some(({ key, origin }) => key === input.key && origin !== 'custom')
 	return {
-		policy: policies?.find(({ key }) => key === input.key) ?? null,
-		...(roles.some(({ key, origin }) => key === input.key && origin !== 'custom') ? { taken: true } : {}),
+		policy,
+		...(taken ? { taken: true } : {}),
 		holders,
 		more: granted.more,
 		...(gives.length === 0 ? {} : { gives }),
+		unlocks: access === null || taken ? [] : unlocksOf(input, policy, access, { grants: granted.items, roles }),
+		...(policies === null ? { unknownApp: true } : {}),
+		undeclared: without(input.permissions, declared ?? []),
 	}
 }
 
 /** What approving could not carry out: the page warns of it, and an execution refuses it. */
 function problemsOf(input: PolicyInput, before: PolicyBefore): string[] {
 	return [
+		...(before.unknownApp === true ? [`IAM does not know ${appOf(input)}; deploy it first`] : []),
+		...(before.undeclared.length > 0
+			? [`the approved contract of ${appOf(input)} no longer declares ${before.undeclared.join(', ')} for a grant`]
+			: []),
 		...(before.taken === true ? [`${input.key} is a role of the application or of IAM itself, and no policy takes its key`] : []),
 		...(before.more ? [`${appOf(input)} has more grants in IAM than one request can show, so it cannot name everyone the change reaches`] : []),
 	]
@@ -106,18 +162,39 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 			? [{ label: 'In IAM', value: ownText(`no policy of the key ${input.key} at ${appOf(input)}: it is new`) }]
 			: [
 				{ label: 'In IAM', value: ownText(`a policy of the key ${input.key} is there, named ${policy.name}, and is replaced`) },
+				...((policy.description ?? '') === (input.description ?? '') ? [] : [{
+					label: 'Description in IAM',
+					value: ownText(
+						policy.description === undefined || policy.description === ''
+							? 'none'
+							: `${policy.description}${input.description === undefined ? ' (removed)' : ''}`,
+					),
+				}]),
 				{ label: 'Gains', value: ownText(gains.length === 0 ? 'no action' : gains.join(', ')) },
 				{ label: 'Loses', value: ownText(loses.length === 0 ? 'no action' : loses.join(', ')) },
 			]),
-		...givesFacts(before.gives ?? []),
+		...givesFacts(before.gives ?? []).map(({ value }) => ({ label: 'Given application-wide, it lets its holder give others', value })),
+		...before.unlocks.map(({ label, gives }) => ({
+			label: `${label} may newly give others, with what else they hold`,
+			value: ownText(
+				gives.map(({ role, where, may, further }) =>
+					`${role} ${where} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')}${
+						further.length === 0 ? '' : `; who gets it may give ${further.join(', ')}`
+					})`
+				).join('; '),
+			),
+		})),
+		...(before.unlocks.length === 0
+			? []
+			: [{ label: 'Open invitations', value: ownText('one that they sent to a role they may newly give can be accepted') }]),
 		...(holders.length === 0
 			? [{ label: 'Who holds it', value: ownText('nobody') }]
 			: [
 				...holders.map(({ principal, ...grant }) => ({
-					label: policy === null ? 'Holds it at once' : 'Holds it',
+					label: before.taken === true ? 'Holds the role of this key' : policy === null ? 'Holds it at once' : 'Holds it',
 					value: ownText(
 						`${principal.label}${principal.type === 'service' ? ' (a key)' : ''}${principal.disabled ? ' (disabled)' : ''}: ${heldText(grant)}${
-							policy === null ? ', by a grant left from a deleted policy of this key' : ''
+							policy === null && before.taken !== true ? ', by a grant left from a policy or role of this key that is gone' : ''
 						}`,
 					),
 				})),
@@ -144,12 +221,10 @@ export const policyKind = requestKind<PolicyInput, PolicyBefore>({
 	admit: async (c, input) => {
 		readerOf(c)
 		if (new Set(input.permissions).size !== input.permissions.length) fail(400, 'permissions names an action twice')
-		const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
-		const access = appEnv === null ? undefined : approvedAccess(approvedSnapshot(appEnv).snapshot)
-		if (access === undefined) {
+		const declared = await grantableOf(c, input)
+		if (declared === null) {
 			fail(409, `${appOf(input)} has no approved contract, so there is nothing to take a policy's actions from; deploy it first`)
 		}
-		const declared = access.schema.actions.map(({ action }) => action)
 		const unknown = without(input.permissions, declared)
 		if (unknown.length > 0) {
 			fail(
@@ -172,7 +247,7 @@ export const policyKind = requestKind<PolicyInput, PolicyBefore>({
 			execution.lease.assertHeld()
 			try {
 				if (before.policy === null) await iam.createPolicy({ app: appOf(input), policy: { key, ...policy }, approvalRequest })
-				else await iam.updatePolicy({ app: appOf(input), key, policy, approvalRequest })
+				else await iam.updatePolicy({ app: appOf(input), key, policy, expected: before.policy, approvalRequest })
 			} catch (cause) {
 				refusedByIam(cause, 'the policy')
 			}

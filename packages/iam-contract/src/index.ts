@@ -901,6 +901,8 @@ export interface UpdatePolicyInput {
 	app: string
 	key: string
 	policy: UpdatePolicyRequest
+	/** The policy as the caller read it: one that is not stored so is not overwritten (409). */
+	expected?: UpdatePolicyRequest
 	approvalRequest?: GrantApprovalRequestRef
 }
 

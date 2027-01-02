@@ -2,7 +2,7 @@ import { isActionAllowed } from '@fabrika/auth-core'
 
 import { type AppInput, type CreatePolicyInput, type OkResponse, type PolicyDto, type UpdatePolicyInput } from '@fabrika/iam-contract'
 import { contractPatternsProblem } from '../contract-rules'
-import { RefusedWriteError, type RoleRow } from '../db'
+import { CHANGED_POLICY, RefusedWriteError, type RoleRow } from '../db'
 import { BUILTIN_ROLES } from '../roles'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { approvalRequestOf, knownApps, rolePermissions } from './grant-support'
@@ -100,6 +100,7 @@ export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyIn
 			resourceId: `${app}/${key}`,
 			metadata: { app, key, permissions: parsed.permissions, ...approvalRequestOf(input) },
 		}),
+		null,
 	))
 }
 
@@ -112,6 +113,12 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 	const existing = await c.services.repositories.appSchema.getRole(app, key)
 	if (existing?.origin !== 'custom') {
 		return fail(404, 'custom policy not found')
+	}
+	if (
+		input.expected !== undefined && !(existing.name === input.expected.name && (existing.description ?? '') === (input.expected.description ?? '')
+			&& JSON.stringify(rolePermissions(existing.permissions)) === JSON.stringify(input.expected.permissions))
+	) {
+		return fail(409, CHANGED_POLICY)
 	}
 	const parsed = await parsePolicyBody(c, app, body, false)
 	if (!parsed.ok) {
@@ -128,6 +135,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 			resourceId: `${app}/${key}`,
 			metadata: { app, key, permissions: parsed.permissions, ...approvalRequestOf(input) },
 		}),
+		existing,
 	))
 }
 

@@ -113,7 +113,7 @@ const iamAppSchema = z.object({
 	roles: z.record(iamAppRoleSchema.omit({ key: true })),
 	relationActions: z.array(z.object({ action: z.string() })).optional(),
 	members: z.object({ manage: z.string() }).optional(),
-	scopes: z.array(z.object({ type: z.string(), creator: z.string().optional() })),
+	scopes: z.array(z.object({ type: z.string(), creator: z.string().optional(), members: z.object({ manage: z.string() }).optional() })),
 	delegations: z.record(z.object({ action: z.string(), dimension: z.string(), purpose: z.enum(['members', 'creates']) })).optional(),
 })
 
@@ -128,12 +128,15 @@ export type IamPolicy = z.infer<typeof iamPolicySchema>
 
 export interface IamAppAccess extends Giving {
 	readonly roles: ReadonlyMap<string, IamAppRole>
+	/** The action that manages the members of a dimension's values, by dimension. */
+	readonly placeManage: ReadonlyMap<string, string>
 }
 
 function appAccessOf({ roles, relationActions = [], members, scopes, delegations = {} }: z.infer<typeof iamAppSchema>): IamAppAccess {
 	return {
 		roles: new Map(Object.entries(roles).map(([key, role]) => [key, { key, ...role }])),
 		manage: members?.manage ?? null,
+		placeManage: new Map(scopes.flatMap(({ type, members }) => (members === undefined ? [] : [[type, members.manage]]))),
 		relationOnly: relationActions.map(({ action }) => action),
 		creates: Object.values(delegations).flatMap(({ action, dimension, purpose }) => {
 			const role = purpose === 'creates' ? scopes.find(({ type }) => type === dimension)?.creator : undefined

@@ -373,7 +373,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   [`kinds/policies.ts`](../../packages/control/src/approval/requests/kinds/policies.ts)) creates one of IAM's own policies at an
   application environment or replaces it, in a request that always waits and only an installation administrator sees and
   decides. It names exact actions of the approved contract. The page lists what the policy gains and loses, everyone who holds
-  it and what they may then give others; the request binds all of it. It is written with the approver's console token, and IAM's
+  it and what each may newly give others with all else they hold there; the request binds all of it, and IAM refuses the write
+  over a policy changed since. It is written with the approver's console token, and IAM's
   record (`iam.policy.create`, `iam.policy.update`) names the request and its requester. An interrupted execution is settled by reading
   the policy, and nothing is written again. The requester never learns whether the policy was there or who holds it.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
