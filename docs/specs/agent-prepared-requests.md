@@ -36,14 +36,15 @@ deploy (an approval plan).
 
 ### Only a person today, proposed as a request
 
-| Action                                                                           | Today                                                                                                                                | Proposed                                                   |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once** | a request, always                                          |
-| Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                       | one request with steps                                     |
-| `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                               | a request of its own, never a step, always with a passkey  |
-| `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                        | a request of its own, approved by the same person as today |
-| `namespaces.create`, `adopt`, `update`                                           | global `namespace.manage`, in no preset; or the request of the same name, which one who holds it confirms                            | a request ("Deployment namespaces")                        |
-| `mail.rules.set` and `remove`, `mail.messages.release` and `requeue`             | global `mail.manage`, in no preset; or the request of the same name, which one who holds it confirms                                 | a request ("The mail gate")                                |
+| Action                                                                           | Today                                                                                                                                                                                           | Proposed                                                   |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once**                                                            | a request, always                                          |
+| Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                                                                                  | one request with steps                                     |
+| `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                                                                                          | a request of its own, never a step, always with a passkey  |
+| `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                                                                                   | a request of its own, approved by the same person as today |
+| `namespaces.create`, `adopt`, `update`                                           | global `namespace.manage`, in no preset; or the request of the same name, which one who holds it confirms                                                                                       | a request ("Deployment namespaces")                        |
+| `mail.rules.set` and `remove`, `mail.messages.release` and `requeue`             | global `mail.manage`, in no preset; or the request of the same name, which one who holds it confirms                                                                                            | a request ("The mail gate")                                |
+| Operations: alert rules and the spike threshold, webhooks, health checks         | `operations.manage`, in no preset; or the requests `operations.alerts.set`, `operations.channels.set` and `remove`, `operations.healthChecks.set` and `remove`, which one who holds it confirms | a request ("Alerts and health checks")                     |
 
 ### Administration without a request
 
@@ -55,7 +56,6 @@ applies at once. Nobody can prepare them for a confirmation.
 | A grant to another person, edit or removal of a grant, `appPeople.*`                             | console session, or `iam.admin`                    | a request; for a grant without an expiry the page says so |
 | Invite, enable or promote a person, links by mail                                                | `iam.admin`; partly a user administrator's session | a request, later                                          |
 | Named policies, return origins, external applications, terminal profiles, brand, password policy | `iam.admin`                                        | a request, later                                          |
-| Operations: health checks, alert rules and channels                                              | `operations.manage`, in no preset                  | a request, later                                          |
 
 ### Stays a person's direct act
 
@@ -288,6 +288,23 @@ Releasing a held message and sending again a failed one, or one whose outcome is
 a repeat, name one message the environment itself sent; another's answers as an absent one. Without a transport both are
 refused, since nothing would send it. The approver holds `mail.read` at the application too. The page shows its domain, time and state and never the recipient, the subject or the text, which
 `mail.content.read` guards. Dropping a message and the mail of an installation service stay a person's direct act.
+
+### Alerts and health checks
+
+Operations keeps these, so the person's own right there makes the change: the approver holds `operations.manage` beside
+`access.approve`, and Control, which only reads, gains no way to write. Five requests cover one environment: an alert switched or the spike
+threshold set, a webhook added or changed, one removed, a health check added or changed, one removed. What a change does not name
+stays as it is, and the page shows the whole setting it leaves.
+
+- A webhook's address is a secret of the request. The page shows its host, its length and its fingerprint, says what a message
+  holds, and that nobody checked whose host it is. One webhook serves one alert.
+- Where a change or a removal leaves nobody told of an alert, or a path uncalled, the page says so first.
+- A webhook anything was sent to cannot be removed, since the delivery history names it. The request is refused and says to
+  turn it off.
+- Operations makes the change only while the setting is as the page showed it. Otherwise nothing changes and the agent
+  asks again.
+- An Operations that does not answer, or is older than these requests, refuses them when they are asked.
+- The sign-in alerts of the installation stay a person's direct act.
 
 ### Execution and its outcome
 

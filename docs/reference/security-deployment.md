@@ -414,6 +414,16 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   `access.request` or `mail.manage` and is judged by every environment of the installation, a deleted one that left its protection on
   included. Without a mail transport a request about a message is 409. A message of another sender, an installation service included, is 404. Neither the page nor the requester is
   given a recipient, a subject or a text. A rule is written only while the ones around it are as the page said. Without a mail relay both are 503.
+- **Alerts and health checks** (`operations.alerts.set`, `operations.channels.set`, `operations.channels.remove`,
+  `operations.healthChecks.set`, `operations.healthChecks.remove`; `fabrika control access request-alert`, `request-webhook` and
+  `request-health-check`, [`kinds/operations.ts`](../../packages/control/src/approval/requests/kinds/operations.ts)) are asked
+  with `access.request` at the application and decided by a person who holds `access.approve` and `operations.manage` there.
+  Control reads Operations under the sync key and never receives a webhook's address, only its host and SHA-256. The
+  change is made with the approver's console token, which Operations verifies as for the console, and only over what the page
+  showed (409 otherwise). A webhook's address is a secret of the request: sealed, released only to make the change, shown as host, length
+  and fingerprint. Whoever holds `access.request` alone reads the host they sent and nothing of what is there now. Every
+  message goes to a host the approver saw, and Fabrika does not check whose it is. An interrupted change is settled by what
+  Operations holds. Operations unreachable is 503; one older than these requests is 409, before anything is stored.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days
