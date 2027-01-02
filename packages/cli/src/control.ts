@@ -201,10 +201,10 @@ of the environment that is pending, running or waiting for approval refuses it t
 A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused.
 \`--request\` asks a person to delete it instead, whatever its protection; that needs \`access.request\` at the app. They
 see what goes, what stays at the provider and what nothing can restore or erase afterwards, and confirm it with a
-passkey. The request is refused when it is asked while a name the environment reserves still exists at the provider or a
-deploy run of such an environment has not ended, while a Worker of an environment on Postgres on Cloudflare still exists,
-and while a workspace sandbox or, for an application, a namespace of its own needs it. A Worker without Postgres is not
-looked for, and keeps running.
+passkey. The request is refused when it is asked while a name the environment reserves still exists at the provider,
+while a deploy run has not ended and an environment that goes with it reserves one, while a Worker of an environment on
+Postgres on Cloudflare still exists, and while a workspace sandbox or, for an application, a namespace of its own needs
+it. A Worker without Postgres is not looked for, and keeps running.
 
 \`apps delete --request\` asks the same for an application with every environment it has. There is no direct form here:
 without \`--request\` it is refused.

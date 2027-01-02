@@ -627,18 +627,24 @@ for (const backend of iamAndControl) {
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})
 
-			test('an IAM that does not know the procedure, or does not answer, ends the same for a policy that is there and one that is not', async () => {
+			test('one that appears after a person confirmed there is none stays', async () => {
 				const w = await seeded()
+				const { id } = await w.askDelete('late')
 				const { iamApprover } = await w.person(w.ada)
 				if (iamApprover === undefined) throw new Error('no approver')
-				for (const answer of [new RpcError({ type: 'not_found', message: 'unknown procedure', httpStatus: 404 }), new Error('the connection was lost')]) {
-					for (const key of ['ops', 'absent']) {
-						const { id } = await w.askDelete(key)
-						await w.confirm(id, w.ada, { iamApprover: { ...iamApprover, deletePolicy: () => Promise.reject(answer) } })
-						await w.sweep()
-						expect((await getApprovalRequestUseCase(w.agent, id)).state).toBe('failed')
-					}
-				}
+				const asked: string[] = []
+				const watched = { ...iamApprover, deletePolicy: async (input: Parameters<typeof iamApprover.deletePolicy>[0]) => void asked.push(input.key) }
+				expect(await w.confirm(id, w.ada, { iamApprover: watched })).toMatchObject({ state: 'executed', result: { deleted: false } })
+				expect(asked).toEqual([])
+			})
+
+			test('an IAM that does not know the procedure deletes nothing', async () => {
+				const w = await seeded()
+				const { id } = await w.askDelete()
+				const { iamApprover } = await w.person(w.ada)
+				if (iamApprover === undefined) throw new Error('no approver')
+				const unknown = new RpcError({ type: 'not_found', message: 'unknown procedure', httpStatus: 404 })
+				expect((await w.confirm(id, w.ada, { iamApprover: { ...iamApprover, deletePolicy: () => Promise.reject(unknown) } })).state).toBe('failed')
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})
 
@@ -650,7 +656,7 @@ for (const backend of iamAndControl) {
 				const id = await asked('ops')
 				expect((await w.shownTo(w.ada, id)).description.warnings?.map(({ text }) => text).join()).toContain('cannot name everyone who loses')
 				expect((await w.confirm(id, w.ada, { iamGrants })).state).toBe('failed')
-				// Whoever asked cannot tell from the end whether the policy was there.
+				expect(JSON.stringify((await w.shownTo(w.ada, id)).description)).not.toContain('nobody holds it')
 				expect((await w.confirm(await asked('absent'), w.ada, { iamGrants })).state).toBe('failed')
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})

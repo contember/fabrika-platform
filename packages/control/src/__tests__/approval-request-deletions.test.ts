@@ -578,6 +578,10 @@ for (const backend of backends) {
 					expect((await status(ask(w, kind, input))).message).not.toContain('notes/prod')
 				}
 				expect((await status(ask(w, ENV, { appId: 'notes', env: 'stage' }))).status).toBe(200)
+				// Also where the environment of the run holds no name and only another one does.
+				await w.run(`DELETE FROM namespace_resource_claims WHERE owner_env = 'prod'`)
+				expect((await status(ask(w, APP, { appId: 'notes' }, OPERATOR))).message).toContain('app env notes/prod has a run that is pending')
+				expect((await status(ask(w, ENV, prod))).status).toBe(200)
 			})
 
 			test('one that started to run again while the request waited keeps the environment', async () => {

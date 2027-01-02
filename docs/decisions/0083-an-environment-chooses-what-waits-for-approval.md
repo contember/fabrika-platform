@@ -427,7 +427,7 @@ checks the approver as it does today.
   an installation administrator decides it, as in IAM, and it always waits. The page names what it gains and loses, who holds
   it and what each may newly give others with all else they hold there, and any of it changed before the approval closes the request `stale`. A grant names
   its role by key alone, so one left from a policy or role that is gone counts at once for a new one: the page names those holders. The
-  requester is not told whether a policy of the key was there.
+  requester is not told whether a policy of the key was there; how an approved request ended may show it.
 - **A deletion** (`apps.environments.delete`, `apps.delete`, `policy.delete`) is a request of its own, never a step of
   another, and deciding it always takes a passkey, whatever `stepUp` says and on an unprotected environment too
   (`alwaysPasskey`, which any kind may set). No direct write turns into one. An environment or an application goes as in the

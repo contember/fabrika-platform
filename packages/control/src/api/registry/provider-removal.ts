@@ -34,20 +34,23 @@ const REMOVAL_TIMEOUT_MS = 60_000
 
 /**
  * Whether the provider would let `rows` be deleted now, asked before a person is asked to confirm it: refuses while one
- * still runs and binds what its removal deletes, or while one that holds resource names has a run that has not ended or a
+ * still runs and binds what its removal deletes, or while one holds resource names and a run of any has not ended or a
  * resource of such a name still exists. Deletes nothing; the deletion asks again.
  */
 export async function assertRemovable(c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>, rows: readonly AppEnvRow[]): Promise<void> {
 	const signal = AbortSignal.timeout(REMOVAL_TIMEOUT_MS)
 	const unanswered = (): never => fail(502, 'the provider could not say whether what is to be deleted still runs; nothing was asked, retry')
 	const check = c.provider.namespaces?.claimedResources
+	const { registry } = c.repositories
+	const claimed = await Promise.all(rows.map(async (row) => (await registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).length > 0))
+	// The release of one environment's claims asks it of every environment deleted with it.
+	if (claimed.includes(true)) { for (const row of rows) await assertNoRunInFlight(c, { appId: row.app_id, env: row.env }) }
 	for (const row of rows) {
 		const label = `app env ${row.app_id}/${row.env}`
 		const answer = await c.provider.removeEnvironment?.({ environment: await providerEnvironment(c.repositories, row), signal, check: true })
 			.catch(unanswered)
 		if (answer?.state === 'running') fail(409, `${label}: ${answer.running}`)
 		const keys = (await c.repositories.registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).map((claim) => claim.resource_key)
-		if (keys.length > 0) await assertNoRunInFlight(c, { appId: row.app_id, env: row.env })
 		const namespace = row.namespace_id === null ? null : await c.repositories.registry.getDeploymentNamespace(row.namespace_id)
 		if (keys.length === 0 || namespace === null || check === undefined) continue
 		const live = (await check({ namespace: toProviderNamespace(namespace), resourceKeys: keys, signal }).catch(unanswered))

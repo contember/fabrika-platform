@@ -378,7 +378,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   it and what each may newly give others with all else they hold there; the request binds all of it, and IAM refuses the write
   over a policy changed since. It is written with the approver's console token, and IAM's
   record (`iam.policy.create`, `iam.policy.update`) names the request and its requester. An interrupted execution is settled by reading
-  the policy, and nothing is written again. The requester never learns whether the policy was there or who holds it.
+  the policy, and nothing is written again. Asking never
+  tells whether the policy was there or who holds it; how an approved request ended may.
 - **A deletion** (`apps.environments.delete`, `apps.delete`, `policy.delete`; `fabrika control apps environments delete
   --request`, `apps delete --request`, `access request-policy-deletion`;
   [`kinds/deletions.ts`](../../packages/control/src/approval/requests/kinds/deletions.ts),
@@ -389,7 +390,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   showed. The page names the resource names that go, that an environment's secrets and variables stay and an application's
   go, that the provider's resources and IAM's grants stay, that no backup can be restored afterwards, and the originals a
   move into a data jurisdiction left outside, which no command can erase once the environment is gone. A reserved resource
-  name that still exists at the provider, a run that has not ended of an environment holding one, and a Worker of a
+  name that still exists at the provider, a run that has not ended while any of the environments holds one, and a Worker of a
   Cloudflare environment on Postgres refuse the request when asked; another Worker is not looked for and keeps running.
   Whoever holds only `access.request` reads its state, never the result or the application's environments. A policy's is
   seen and decided by an installation administrator only; its write, like a replaced policy's, is an IAM procedure of its

@@ -1,7 +1,6 @@
-// The deletion of a named policy as a request (ADR-0083 §8): it always takes a passkey. Whoever asks is not told whether
-// the policy is there, or who holds it.
+// The deletion of a named policy as a request (ADR-0083 §8): it always takes a passkey. Asking tells nobody whether the
+// policy is there or who holds it; how an approved request ended may.
 
-import { RpcError } from '@fabrika/app'
 import { appEnvironmentId } from '@fabrika/auth-core'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
@@ -54,30 +53,31 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 	},
 	execute: async (c, input, execution, before) => {
 		const { policy } = before
-		// Before anything that depends on the policy: whoever asked reads the state, which must not tell whether it is there.
 		if (before.more) return { state: 'failed', error: `nothing was done: ${tooMany(input)}` }
 		const row = await c.repositories.approvalRequests.get(execution.requestId)
 		if (row === null) throw new Error('the request is gone')
 		const { key } = input
-		// Of none, IAM is asked all the same, with what it can never hold: whoever asked reads the same end either way,
-		// also where IAM does not answer or does not know the procedure.
-		const expected = policy === null
-			? { name: key, permissions: [] }
-			: { name: policy.name, ...(policy.description === undefined ? {} : { description: policy.description }), permissions: policy.permissions }
+		// The person confirmed that there is none: IAM is not asked, so one that appears meanwhile stays.
+		if (policy === null) return { state: 'executed', result: { key, deleted: false } }
+		const expected = {
+			name: policy.name,
+			...(policy.description === undefined ? {} : { description: policy.description }),
+			permissions: policy.permissions,
+		}
 		return outcomeOf(async () => {
 			const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
 			execution.lease.assertHeld()
 			try {
 				await iam.deletePolicy({ app: appOf(input), key, expected, approvalRequest: approvalRequestOf(row) })
 			} catch (cause) {
-				if (policy === null && cause instanceof RpcError && cause.httpStatus === 409) return { key, deleted: false }
 				refusedByIam(cause, 'the deletion')
 			}
 			return { key, deleted: true }
 		})
 	},
 	follow: async (c, input, _execution, { policy, more }) => {
-		if (more || policy === null) return { state: 'failed', error: 'it was cut off, and nothing was deleted' }
+		if (more) return { state: 'failed', error: 'it was cut off, and nothing was deleted' }
+		if (policy === null) return { state: 'executed', result: { key: input.key, deleted: false } }
 		if (c.iamGrants === undefined) return { state: 'unknown' }
 		const policies = await c.iamGrants.policiesAt(appOf(input))
 		return policies?.some(({ key }) => key === input.key) === true
@@ -106,7 +106,7 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 				...(policy.description === undefined || policy.description === '' ? [] : [{ label: 'Description', value: agentText(policy.description) }]),
 				{ label: 'Allowed', value: ownText([...policy.permissions].sort().join(', ')) },
 				...(holders.length === 0
-					? [{ label: 'Who loses it', value: ownText('nobody holds it') }]
+					? [{ label: 'Who loses it', value: ownText(more ? 'not known: IAM has more grants there than it answers' : 'nobody holds it') }]
 					: holders.map(({ principal, ...grant }) => ({
 						label: 'Loses it',
 						value: ownText(
