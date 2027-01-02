@@ -526,7 +526,8 @@ for (const backend of backends) {
 				for (const [kind, input] of [[ENV, prod], [APP, { appId: 'notes' }]] as const) {
 					expect(await status(ask(w, kind, input, OPERATOR))).toMatchObject({ status: 409, message: expect.stringContaining('registered a moment ago') })
 					const told = await status(ask(w, kind, input))
-					expect([told.status, told.message.includes('registered')]).toEqual([409, false])
+					// The same words as for whatever else holds a deletion back: which one it is, is not told.
+					expect([told.status, told.message.includes('a deploy run, a workspace or a namespace still needs it')]).toEqual([409, true])
 				}
 				expect((await status(ask(w, ENV, { appId: 'notes', env: 'stage' }))).status).toBe(200)
 				await w.run('UPDATE app_envs SET created_at = created_at - 60')

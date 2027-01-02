@@ -861,6 +861,15 @@ describe('a write that waits for a person', () => {
 })
 
 describe('--request', () => {
+	test('given a value, it is refused, rather than making the change directly', async () => {
+		for (const option of ['--request=true', '--request=', '--wait=true']) {
+			const fetched = captureFetch({ result: { ok: true } })
+			await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=prod', option], undefined, CONTROL_ENV))
+				.rejects.toThrow('takes no value')
+			expect(fetched.calls).toEqual([])
+		}
+	})
+
 	test('a verb that does not take it refuses it, rather than making the write directly', async () => {
 		for (
 			const argv of [

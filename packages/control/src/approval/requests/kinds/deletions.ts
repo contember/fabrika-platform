@@ -152,6 +152,9 @@ const SHARED = {
 	resultToApprover: true,
 } as const satisfies Partial<RequestKindDefinition<never, never>>
 
+/** Seconds: more than the clocks of Control and its database differ by. */
+const SETTLED_AFTER = 10
+
 /**
  * Refuse when asked what a deletion would refuse after a person confirmed it. What holds it is named only to a requester
  * who may manage the application: one who may only ask learns that something does.
@@ -163,14 +166,11 @@ async function admitDeletion(requester: AuthContext, appId: string, refuse: () =
 		if (!(cause instanceof ControlApiError) || cause.httpStatus !== 409 || requester.can(CONTROL_ACTIONS.APP_MANAGE, appScope(appId))) throw cause
 		fail(
 			409,
-			'it cannot be deleted now: something of it still runs or exists at the provider, or a deploy run, a workspace or a namespace still needs it; '
-				+ 'who manages the application can see what',
+			'it cannot be deleted now: something of it still runs or exists at the provider, a deploy run, a workspace or a namespace still needs it, '
+				+ `or it was registered less than ${SETTLED_AFTER} seconds ago; who manages the application can see which`,
 		)
 	}
 }
-
-/** Seconds: more than the clocks of Control and its database differ by. */
-const SETTLED_AFTER = 10
 
 /**
  * A creation time, in whole seconds, tells what the page shows from what takes its name later: only once that second is

@@ -455,6 +455,8 @@ interface Flags {
 	readonly positional: readonly string[]
 }
 
+const BARE_FLAGS: ReadonlySet<string> = new Set(['json', 'not-secret', 'wait', 'request', 'fresh'])
+
 /**
  * Split `--key=value` options from positional words; `--json` is the one flag every verb shares, `--not-secret`, `--wait`,
  * `--request` and `--fresh` the other bare ones.
@@ -490,6 +492,8 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			const name = arg.slice(2, eq)
 			const value = arg.slice(eq + 1)
 			if (name === 'secrets-stdin') throw new Error('Option --secrets-stdin takes no value: the secrets are read from stdin')
+			// Passed over, `--request=true` would make the change directly.
+			if (BARE_FLAGS.has(name)) throw new Error(`Option --${name} takes no value`)
 			values.set(name, value)
 			repeated.set(name, [...(repeated.get(name) ?? []), value])
 		} else {
