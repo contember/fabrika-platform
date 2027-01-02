@@ -4,7 +4,7 @@
 import { CONTROL_ACTIONS, ENVIRONMENT_MCP_MODES } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { ControlApiError, fail } from '../../../api/domain'
-import { requireToolsServed, setAppEnvMcpUseCase } from '../../../api/registry/mcp'
+import { requireToolsServed, storeAppEnvMcp } from '../../../api/registry/mcp'
 import { appEnvMcp, type AppEnvRow } from '../../../db'
 import { workspacePublication } from '../../../dev/sandbox-keys'
 import { appScope } from '../../../iam'
@@ -23,6 +23,7 @@ const toolsBefore = z.object({
 	/** The deployment namespace whose proxy serves them; null where a deploy carries the setting. */
 	namespaceId: z.string().nullable(),
 	protected: z.boolean(),
+	suspended: z.boolean(),
 	/** The tools the contract now in force declares, each in the words of the access page. Of a dev environment: each workspace's own. */
 	tools: z.array(z.string()),
 	/** What declares tools this Control cannot read now: serving them is not asked for, since the page could not name them. */
@@ -85,9 +86,12 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			fail(cause.httpStatus, 'the environment cannot serve tools where it runs now; who operates the installation can see why')
 		}
 	},
-	admitBefore: async ({ mcp }, { unreadable }) => {
+	admitBefore: async ({ appId, mcp }, { unreadable }, requester) => {
 		if (mcp === 'off' || unreadable.length === 0) return
-		fail(409, 'the tools it would serve cannot be read now, so no page could name them to a person; ask again later')
+		const where = requester.can(CONTROL_ACTIONS.DEPLOY_READ, appScope(appId))
+			? `those of ${unreadable.join(', ')}`
+			: 'who operates the installation can see which'
+		fail(409, `tools it would serve cannot be read now, so no page could name them to a person: ${where}`)
 	},
 	captureBefore: async (c, { appId, env }) => {
 		const row = await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')
@@ -97,14 +101,15 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			mcp: appEnvMcp(row),
 			namespaceId: row.namespace_id,
 			protected: row.protected === 1,
+			suspended: row.suspended_at !== null,
 			...await toolsOf(c, row),
 			dev: row.kind === 'dev',
 		}
 	},
 	execute: (c, input, execution, { createdAt, generation, mcp }) =>
 		outcomeOf(async () => {
-			const { warning } = await setAppEnvMcpUseCase(registryContext(c, execution), input, { createdAt, generation, mcp, lease: execution.lease })
-			return { ...input, ...(warning === undefined ? {} : { warning }) }
+			const { warning } = await storeAppEnvMcp(registryContext(c, execution), input, { createdAt, generation, mcp, lease: execution.lease })
+			return { ...input, ...warning }
 		}),
 	follow: async (c, input, _execution, before) => {
 		const row = await c.repositories.registry.getAppEnv(input.appId, input.env)
@@ -163,7 +168,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 							label: 'Who checked them',
 							value: ownText(
 								before.protected && !before.dev
-									? `a person, unless the version was deployed before ${env} was protected or its approval modes let it through`
+									? `not known here: one added before ${env} was protected, or let through by its approval modes, was approved by nobody`
 									: 'nobody had to: a version deployed here, and how its tools are described, waits for no approval',
 							),
 						}]),
@@ -188,13 +193,18 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 					),
 				},
 			],
-			...(same
+			...(same || before.suspended
 				? {
-					warnings: [ownText(
-						before.namespaceId === null
-							? `It was set so already when this was asked, and approving changes nothing: only a deploy of ${env} brings what is served in line`
-							: 'It was set so already when this was asked. Approved, the proxy is published again, which helps where it did not take the setting over',
-					)],
+					warnings: [
+						...(before.suspended ? [ownText(`${env} was suspended when this was asked: it serves nothing until it is resumed`)] : []),
+						...(same
+							? [ownText(
+								before.namespaceId === null
+									? `It was set so already when this was asked, and approving changes nothing: only a deploy of ${env} brings what is served in line`
+									: 'It was set so already when this was asked. Approved, the proxy is published again, which helps where it did not take the setting over',
+							)]
+							: []),
+					],
 				}
 				: {}),
 		}

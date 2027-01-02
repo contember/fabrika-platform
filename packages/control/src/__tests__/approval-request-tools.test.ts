@@ -231,6 +231,7 @@ describe('serving tools as an approval request', () => {
 		await w.d1.prepare(`UPDATE runs SET snapshot_json = '{}' WHERE id = 'run-ws-two'`).run()
 		const refused = await status(w.ask('cli'))
 		expect([refused.status, refused.message.includes('ws-two')]).toEqual([409, false])
+		expect((await status(w.ask('cli', { ...AGENT, actions: [...AGENT.actions, CONTROL_ACTIONS.DEPLOY_READ] }))).message).toContain('ws-two')
 		const off = await w.ask('off')
 		expect(await w.page(off.id)).toContain('not known: what workspace ws-two declares cannot be read')
 		expect((await w.decide(off.id)).state).toBe('executed')
@@ -248,6 +249,24 @@ describe('serving tools as an approval request', () => {
 		}
 		expect((await w.decide(id)).state).toBe('failed')
 		expect([await w.mode(), w.state.republished]).toEqual(['off', 0])
+	})
+
+	test('the published version of an ordinary environment cannot be read: only stopping is asked for, and it ends executed', async () => {
+		const w = await world()
+		await w.store('cli')
+		await w.d1.prepare(`UPDATE app_envs SET published_snapshot_json = '{}'`).run()
+		expect((await status(w.ask('cli'))).status).toBe(409)
+		const { id } = await w.ask('off')
+		expect((await w.decide(id)).state).toBe('executed')
+		expect([await w.mode(), w.state.republished]).toEqual(['off', 1])
+	})
+
+	test('the page claims no approval of a tool it cannot know of, and says that a suspended environment serves nothing', async () => {
+		const w = await world()
+		await fixtureProtect(w.db.registry, w.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY))
+		await w.d1.prepare('UPDATE app_envs SET suspended_at = 1').run()
+		const page = await w.page((await w.ask('cli')).id)
+		for (const said of ['was approved by nobody', 'serves nothing until it is resumed']) expect(page).toContain(said)
 	})
 
 	test('an execution that lost its lease writes nothing, since the sweep may have settled it', async () => {

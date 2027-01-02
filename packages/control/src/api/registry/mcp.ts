@@ -27,11 +27,20 @@ export interface ApprovedMcp {
  * Behind a namespace proxy the change is live once the republished proxy is; on Cloudflare the environment's next deploy
  * publishes it, as with its cross-origin list. A repeated call is a retry and republishes again.
  */
-export async function setAppEnvMcpUseCase(
+export async function setAppEnvMcpUseCase(c: RegistryUseCaseContext, input: SetEnvironmentMcpRequest): Promise<SetEnvironmentMcpResponse> {
+	const { updated, warning } = await storeAppEnvMcp(c, input)
+	return { ...toAppEnvDto(updated), ...warning }
+}
+
+/**
+ * The same change, answered without the environment's DTO: that one reads its published snapshot, and stopping works
+ * where the snapshot cannot be read. `approved` when an approved request makes it.
+ */
+export async function storeAppEnvMcp(
 	c: RegistryUseCaseContext,
 	{ appId, env, mcp }: SetEnvironmentMcpRequest,
 	approved?: ApprovedMcp,
-): Promise<SetEnvironmentMcpResponse> {
+): Promise<{ readonly updated: AppEnvRow; readonly warning: ReturnType<typeof committedAuditWarning> }> {
 	if (!isConsolePerson(c.auth, c.admission)) fail(403, 'only a person signed in to the console sets who an environment serves its MCP tools to')
 	if (!c.auth.can(CONTROL_ACTIONS.ACCESS_APPROVE)) {
 		fail(403, `who an environment serves its MCP tools to is set with \`${CONTROL_ACTIONS.ACCESS_APPROVE}\` for the whole installation`)
@@ -54,7 +63,7 @@ export async function setAppEnvMcpUseCase(
 			metadata: { mcp, previous: appEnvMcp(row) },
 		}))
 	if (updated.namespace_id !== null) await syncChangedNamespaceProxies(c.namespaceProxyChanged, [updated.namespace_id])
-	return { ...toAppEnvDto(updated), ...committedAuditWarning('The change', [auditFailure]) }
+	return { updated, warning: committedAuditWarning('The change', [auditFailure]) }
 }
 
 /** Refused before anything is written where the setting would say the tools are served and no proxy would serve them. */
