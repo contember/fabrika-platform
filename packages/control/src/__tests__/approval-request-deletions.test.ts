@@ -142,7 +142,7 @@ for (const backend of backends) {
 			readonly asked: string[]
 			/** What the provider answers a removal, `check` included. */
 			removal: (env: string, check: boolean) => Promise<ProviderEnvironmentRemoval>
-			/** The claimed resources that still exist at the provider. */
+			/** The claimed resources that still exist at the provider: in every namespace, or as `<key>@<namespace>` in one. */
 			readonly live: Set<string>
 			/** The proxy build after the deletion committed fails once. */
 			failRepublish: boolean
@@ -167,7 +167,10 @@ for (const backend of backends) {
 					reconcile: (input) => Promise.resolve(input.namespace),
 					republish: (input) => Promise.resolve({ namespace: input.namespace, settled: true }),
 					assertSuspendable: () => {},
-					claimedResources: ({ resourceKeys }) => Promise.resolve(resourceKeys.map((resourceKey) => ({ resourceKey, exists: live.has(resourceKey) }))),
+					claimedResources: ({ namespace, resourceKeys }) =>
+						Promise.resolve(
+							resourceKeys.map((resourceKey) => ({ resourceKey, exists: live.has(resourceKey) || live.has(`${resourceKey}@${namespace.id}`) })),
+						),
 				},
 				...(removes
 					? {
@@ -566,6 +569,29 @@ for (const backend of backends) {
 				w.removal = () => Promise.reject(new Error('down'))
 				expect((await status(ask(w, ENV, prod))).status).toBe(502)
 				expect(w.asked.filter((line) => !line.startsWith('check:'))).toEqual([])
+			})
+
+			test('a claim is looked for in the namespace it was made in, also after the environment moved to another', async () => {
+				const w = await world()
+				await w.db.registry.createDeploymentNamespace({
+					id: 'apps-next',
+					env: 'prod',
+					provider: TEST_PROVIDER_ID,
+					exclusiveAppId: null,
+					providerTargetJson: envelope({}),
+					state: 'ready',
+				})
+				await w.run(`UPDATE app_envs SET namespace_id = 'apps-next' WHERE env = 'prod'`)
+				w.live.add('service:notes-prod@apps-prod')
+				expect(await status(ask(w, ENV, prod, OPERATOR))).toEqual({
+					status: 409,
+					message: 'app env notes/prod still has service:notes-prod in apps-prod; delete it at the provider first, fabrika deletes none',
+				})
+				// One of the same name in the new namespace is not this environment's.
+				w.live.clear()
+				w.live.add('service:notes-prod@apps-next')
+				const { id } = await ask(w, ENV, prod)
+				expect((await decide(w, id)).state).toBe('executed')
 			})
 
 			test('a deploy run that has not ended refuses the request', async () => {

@@ -42,21 +42,35 @@ export async function assertRemovable(c: Pick<RegistryUseCaseContext, 'repositor
 	const unanswered = (): never => fail(502, 'the provider could not say whether what is to be deleted still runs; nothing was asked, retry')
 	const check = c.provider.namespaces?.claimedResources
 	const { registry } = c.repositories
-	const claimed = await Promise.all(rows.map(async (row) => (await registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).length > 0))
+	const claims = await Promise.all(rows.map((row) => registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)))
 	// The release of one environment's claims asks it of every environment deleted with it.
-	if (claimed.includes(true)) { for (const row of rows) await assertNoRunInFlight(c, { appId: row.app_id, env: row.env }) }
-	for (const row of rows) {
+	if (claims.flat().length > 0) { for (const row of rows) await assertNoRunInFlight(c, { appId: row.app_id, env: row.env }) }
+	for (const [index, row] of rows.entries()) {
 		const label = `app env ${row.app_id}/${row.env}`
 		const answer = await c.provider.removeEnvironment?.({ environment: await providerEnvironment(c.repositories, row), signal, check: true })
 			.catch(unanswered)
 		if (answer?.state === 'running') fail(409, `${label}: ${answer.running}`)
-		const keys = (await c.repositories.registry.listNamespaceResourceClaimsForApp(row.app_id, row.env)).map((claim) => claim.resource_key)
-		const namespace = row.namespace_id === null ? null : await c.repositories.registry.getDeploymentNamespace(row.namespace_id)
-		if (keys.length === 0 || namespace === null || check === undefined) continue
-		const live = (await check({ namespace: toProviderNamespace(namespace), resourceKeys: keys, signal }).catch(unanswered))
-			.filter((resource) => resource.exists).map((resource) => resource.resourceKey)
-		if (live.length > 0) {
-			fail(409, `${label} still has ${live.join(', ')}; delete ${live.length === 1 ? 'it' : 'them'} at the provider first, fabrika deletes none`)
+		if (check === undefined) continue
+		// By the namespace each claim records: one moved before its next deploy still holds those of the old one.
+		const own = claims[index] ?? []
+		for (const namespaceId of new Set(own.map((claim) => claim.namespace_id))) {
+			const held = own.filter((claim) => claim.namespace_id === namespaceId)
+			const namespace = await registry.getDeploymentNamespace(namespaceId)
+			if (namespace === null) continue
+			const live = (await check({
+				namespace: toProviderNamespace(namespace),
+				resourceKeys: held.map((claim) => claim.resource_key),
+				signal,
+			}).catch(unanswered))
+				.filter((resource) => resource.exists).map((resource) => resource.resourceKey)
+			if (live.length > 0) {
+				fail(
+					409,
+					`${label} still has ${live.join(', ')} in ${namespaceId}; delete ${
+						live.length === 1 ? 'it' : 'them'
+					} at the provider first, fabrika deletes none`,
+				)
+			}
 		}
 	}
 }

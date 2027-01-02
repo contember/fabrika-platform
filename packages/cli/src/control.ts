@@ -199,7 +199,7 @@ deletes in one step, and prints one \`released\` line per name, then \`deleted\`
 naming it: delete it at the provider first. Only for an environment holding such names, a read-back that fails or a run
 of the environment that is pending, running or waiting for approval refuses it too; nothing is released or deleted then.
 A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused.
-\`--request\` asks a person to delete it instead, whatever its protection; that needs \`access.request\` at the app. They
+\`--request\` asks a person to delete it instead, whatever its protection; that needs \`access.request\` or \`app.manage\` at the app. They
 see what goes, what stays at the provider and what nothing can restore or erase afterwards, and confirm it with a
 passkey. The request is refused when it is asked while a name the environment reserves still exists at the provider,
 while a deploy run has not ended and an environment that goes with it reserves one, while a Worker of an environment on
@@ -310,7 +310,8 @@ carries it out with their own rights, and cannot give what they do not hold. std
 actions that people and keys there can be given. \`--action\` repeats and names everything the policy allows, each an exact
 action the approved contract declares; what an existing policy of that \`--key\` allows beside them is gone once it is
 approved, and so is its description without \`--description\`. It needs \`access.request\` at the app, and only an
-installation administrator decides it. Nothing says whether a policy of that key is there.
+installation administrator decides it. Asking does not say whether a policy of that key is there; how an approved
+request ended may.
 \`access request-policy-deletion\` asks the same way for the policy of a \`--key\` to be deleted: who holds it loses what it
 allows, and the person confirms it with a passkey.
 
