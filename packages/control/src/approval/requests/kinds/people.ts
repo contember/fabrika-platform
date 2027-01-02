@@ -669,7 +669,8 @@ async function carryOut(
 				const was = personOf(before, email)
 				const way = link === 'password' ? 'password' : 'email'
 				const same = was === null
-					? recipientNow(input, before, { email }, input.give ?? [], person) !== null
+					// Nobody set a password for a person this request invited, unless somebody else did since.
+					? recipientNow(input, before, { email }, input.give ?? [], person) !== null && (link !== 'password' || person?.signsIn.password === 'disabled')
 					: person?.id === was.id && !person.disabled && person.signsIn[way] === knownOf(before, email)?.mailed?.signsIn[way]
 				if (person === null || !same) fail(409, 'the person, or how they may sign in, changed in IAM since it was approved')
 				execution.lease.assertHeld()

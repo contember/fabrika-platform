@@ -358,7 +358,12 @@ for (const backend of iamAndControl) {
 				const gives = facts.filter((fact) => fact.includes('give others'))
 				expect(gives).toHaveLength(2)
 				for (const fact of gives) expect([fact.includes('owner'), fact.includes('manager')]).toEqual([true, given])
-				expect(facts.some((fact) => fact.startsWith('Roles in a workspace: no endpoint gives them now'))).toBe(!given)
+				expect(facts.filter((fact) => fact.startsWith('Roles in a workspace'))).toEqual(
+					given ? [] : [
+						'Roles in a workspace: no endpoint gives them now, but an invitation sent while one did can still be accepted; '
+						+ 'whoever accepts one may make the invitations they sent themselves count again',
+					],
+				)
 			}
 		})
 

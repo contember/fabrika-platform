@@ -1636,6 +1636,26 @@ for (const backend of iamAndControl) {
 			const decided = await w.decide(running.id, w.ada, late)
 			expect([decided.state, decided.result]).toEqual(['failed', { steps: [{ step: 'mail', outcome: 'failed', set: ['cy@example.test password'] }] }])
 			expect(w.email.messages.map(({ to }) => to)).toEqual(['cy@example.test'])
+			// And for a person the request invites: another administrator turned their password on after the invitation.
+			const inviting = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				give: [{ email: 'new@example.test', role: 'staff' }],
+				mail: [{ email: 'new@example.test', link: 'password' }],
+			})
+			const meanwhile: ApprovalRequestContext = {
+				...ada,
+				iamApprover: {
+					...iamApprover,
+					createGrant: async (input) => {
+						const outcome = await iamApprover.createGrant(input)
+						await w.iam.passwords.enableEnrollment(input.principalId)
+						return outcome
+					},
+				},
+			}
+			const invited = await w.decide(inviting.id, w.ada, meanwhile)
+			expect([invited.state, invited.error?.includes('how they may sign in, changed')]).toEqual(['failed', true])
+			expect(w.email.messages).toHaveLength(1)
 		})
 
 		test('a mail IAM does not confirm is not called sent, and an interrupted one is settled without mailing again', async () => {
