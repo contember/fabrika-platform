@@ -9,6 +9,7 @@ import { ORIGIN as IAM_ORIGIN } from '../../../../iam/src/__tests__/helpers/memb
 import { createPostgres as createIamPostgres, hasPostgres as hasIamPostgres } from '../../../../iam/src/__tests__/helpers/postgres'
 import { createIamApp } from '../../../../iam/src/app'
 import { createPostgresIamRepositories, type IamRepositories } from '../../../../iam/src/db'
+import type { Env } from '../../../../iam/src/env'
 import { BUN_PASSWORD_HASHING } from '../../../../iam/src/node/password-hashing'
 import { type ControlRepositories, createControlRepositories } from '../../db'
 import { createHarness, harnessDatabase } from './harness'
@@ -73,7 +74,7 @@ export const iamAndControl: readonly Backend[] = [
 ]
 
 /** IAM's own app behind the transport Control's IAM gateway and its provisioning client use. */
-export function iamTransport(repositories: IamRepositories, bootstrapAdmins: readonly string[] = []): HttpService {
+export function iamTransport(repositories: IamRepositories, bootstrapAdmins: readonly string[] = [], env: Partial<Env> = {}): HttpService {
 	return {
 		fetch: (request) =>
 			createIamApp().fetch(request, {
@@ -92,6 +93,7 @@ export function iamTransport(repositories: IamRepositories, bootstrapAdmins: rea
 				OIDC_CLIENT_SECRET: 'secret',
 				OIDC_SCOPES: '',
 				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
+				...env,
 			}, { waitUntil() {} }),
 	}
 }

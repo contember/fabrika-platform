@@ -13,7 +13,15 @@ import { z } from 'zod'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
-import { APP, membershipFixture, ONBOARDING_SCHEMA, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import {
+	APP,
+	CapturingEmail,
+	membershipFixture,
+	ONBOARDING_SCHEMA,
+	ORIGIN as IAM_ORIGIN,
+	type Person,
+} from '../../../iam/src/__tests__/helpers/membership'
+import type { Env } from '../../../iam/src/env'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy } from '../approval/categories'
 import {
@@ -70,8 +78,8 @@ const stepsSchema = z.object({ steps: z.array(z.object({ step: z.string(), outco
 const withAccounts = (reader: IamGrantsReader, change: (account: IamAccount, email: string) => IamAccount): IamGrantsReader => ({
 	...reader,
 	accounts: async (emails, app, approverId) => {
-		const { people, approver } = await reader.accounts(emails, app, approverId)
-		return { people: people.map((account, index) => change(account, emails[index] ?? '')), approver }
+		const { people, ...rest } = await reader.accounts(emails, app, approverId)
+		return { people: people.map((account, index) => change(account, emails[index] ?? '')), ...rest }
 	},
 })
 /** What IAM holds of the application, with each of its roles as `change` leaves it. */
@@ -89,12 +97,17 @@ for (const backend of iamAndControl) {
 			closing = null
 		})
 
-		async function world(policy: ApprovalPolicy = STRICT_POLICY, protectedEnv = true, bootstrapAdmins: readonly string[] = []) {
+		async function world(
+			policy: ApprovalPolicy = STRICT_POLICY,
+			protectedEnv = true,
+			bootstrapAdmins: readonly string[] = [],
+			iamEnv: Partial<Env> = {},
+		) {
 			const now = () => Math.floor(Date.now() / 1000)
 			const opened = await backend.open(now, 'request_people')
 			closing = opened.close
 			const { control: db, locks, iam } = opened
-			const iamApp = iamTransport(iam, bootstrapAdmins)
+			const iamApp = iamTransport(iam, bootstrapAdmins, iamEnv)
 			const calls = { iam: 0 }
 			const transport = {
 				fetch: (request: Request) => {
@@ -1369,6 +1382,253 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(request.id, w.ada, cut)).state).toBe('unknown')
 			await w.sweep()
 			expect((await w.db.approvalRequests.get(request.id))?.state).toBe('executed')
+		})
+
+		/** A world whose IAM mails links of both kinds, and knows the application's address. */
+		async function mailing(email = new CapturingEmail(), env: Partial<Env> = {}) {
+			const w = await world(STRICT_POLICY, true, [], {
+				PASSWORD_ENABLED: 'true',
+				EMAIL_SIGN_IN_ENABLED: 'true',
+				EMAIL_SIGN_IN_FOR: 'everyone',
+				EMAIL_CONFIG: { FABRIKA_EMAIL_PROVIDER: 'captured', FABRIKA_EMAIL_FROM: 'auth@example.test' },
+				EMAIL_PROVIDERS: { captured: { variables: [], create: () => email } },
+				...env,
+			})
+			await w.iam.handoff.setReturnOrigins(APP, ['https://notes.example.test'])
+			const warned = async (id: string) =>
+				((await w.shownTo(w.ada, id)).description.steps ?? []).flatMap(({ warnings }) => (warnings ?? []).map(({ text }) => text)).join('\n')
+			return { ...w, email, warned }
+		}
+		const failureOf = (error: string | undefined) => error ?? ''
+
+		test('one confirmation invites a person, gives them a role and mails them the link, which nobody else is told', async () => {
+			const w = await mailing()
+			await w.give(w.cy, 'staff')
+			await w.iam.principals.enableEmailSignIn(w.cy.id, 'cy@example.test')
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				give: [{ email: 'new@example.test', role: 'staff' }],
+				mail: [{ email: 'New@example.test', link: 'password' }, { email: 'cy@example.test', link: 'sign-in' }],
+			})
+			expect(w.email.messages).toEqual([])
+			expect(await w.warned(request.id)).toBe('')
+			const shown = JSON.stringify((await w.shownTo(w.ada, request.id)).description)
+			for (
+				const part of [
+					'New@example.test: a link to set a password',
+					'cy@example.test: a link to sign in',
+					'with all they hold, at other applications too',
+				]
+			) {
+				expect(shown).toContain(part)
+			}
+			const decided = await w.decide(request.id, w.ada)
+			expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
+			expect(w.email.messages.map(({ to }) => to)).toEqual(['new@example.test', 'cy@example.test'])
+			expect(w.email.messages[0]?.text).toContain('/auth/password/enroll?app=notes%40prod')
+			expect(w.email.messages[1]?.text).toContain('/auth/email/open?app=notes%40prod')
+			const token = w.email.lastToken()
+			const row = await w.db.approvalRequests.get(request.id)
+			const audit = await w.iam.audit.listAuditEvents({ limit: 200 })
+			for (const kept of [row, decided, await getApprovalRequestUseCase(w.agent, request.id), audit]) {
+				expect(JSON.stringify(kept)).not.toContain('token=')
+				expect(JSON.stringify(kept)).not.toContain(token)
+			}
+			const mailed = audit.filter(({ action }) => ['iam.password.enrollment.issue', 'iam.email_sign_in.send'].includes(action))
+			expect(mailed).toHaveLength(2)
+			for (const { principal_id, metadata } of mailed) {
+				expect(principal_id).toBe(w.ada.id)
+				expect(metadata).toContain(request.id)
+			}
+			// A second approval of the same request mails nothing again.
+			await status(w.decide(request.id, w.ada))
+			expect(w.email.messages).toHaveLength(2)
+		})
+
+		test('a link that cannot be mailed stops the request before anything is done', async () => {
+			const w = await mailing()
+			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
+			await w.iam.principals.disablePrincipal(w.eve.id)
+			const dan = await w.fixture.person('dan')
+			const cases: readonly (readonly [Record<string, JsonValue>, string])[] = [
+				[{ mail: [{ email: 'nobody@example.test', link: 'password' }] }, 'IAM knows no person'],
+				[{ mail: [{ email: 'eve@example.test', link: 'password' }] }, 'is disabled'],
+				[{ mail: [{ email: 'dan@example.test', link: 'password' }] }, 'would hold no role'],
+				[{ remove: [{ email: 'cy@example.test' }], mail: [{ email: 'cy@example.test', link: 'password' }] }, 'would hold no role'],
+				[{ mail: [{ email: 'cy@example.test', link: 'sign-in' }] }, 'may not sign in by a link'],
+				[
+					{
+						invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+						give: [{ email: 'new@example.test', role: 'staff' }],
+						mail: [{ email: 'new@example.test', link: 'sign-in' }],
+					},
+					'may not sign in by a link',
+				],
+			]
+			for (const [changes, why] of cases) {
+				const request = await w.ask(changes)
+				expect(await w.warned(request.id)).toContain(why)
+				const decided = await w.decide(request.id, w.ada)
+				expect([decided.state, failureOf(decided.error).includes('nothing was done'), failureOf(decided.error).includes(why)]).toEqual([
+					'failed',
+					true,
+					true,
+				])
+				// The agent reads that it failed, never what IAM says of the person.
+				expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain(why)
+			}
+			expect(w.email.messages).toEqual([])
+			expect(await w.rolesOf(w.cy)).toEqual(['staff'])
+			expect(await w.byEmail('new@example.test')).toBeNull()
+			// Given the role, or enabled, in the same request, they are mailed.
+			const both = await w.ask({
+				accounts: [{ email: 'eve@example.test', to: 'enabled' }],
+				give: [{ email: 'dan@example.test', role: 'staff' }],
+				mail: [{ email: 'dan@example.test', link: 'password' }, { email: 'eve@example.test', link: 'password' }],
+			})
+			expect((await w.decide(both.id, w.ada)).state).toBe('executed')
+			expect(w.email.messages).toHaveLength(2)
+			expect(await w.rolesOf(dan)).toEqual(['staff'])
+		})
+
+		test('without a mailer no link to set a password is made, and without an address of the application none leads there', async () => {
+			const none = await world(STRICT_POLICY, true, [], { PASSWORD_ENABLED: 'true' })
+			await none.iam.handoff.setReturnOrigins(APP, ['https://notes.example.test'])
+			await none.give(none.cy, 'staff')
+			const mail = [{ email: 'cy@example.test', link: 'password' }]
+			expect((await none.decide((await none.ask({ mail })).id, none.ada)).error).toContain('mails no links to set a password')
+			// IAM holds it too: an administrator it would hand the link to gets none under a request.
+			const { iamApprover } = await none.person(none.ada)
+			const asked = iamApprover?.sendPasswordLink({
+				principalId: none.cy.id,
+				app: APP,
+				approvalRequest: { id: 'r', requester: { id: 'agent', label: 'agent' } },
+			})
+			const refused = await asked?.then(() => null, (cause: unknown) => cause)
+			expect(refused instanceof RpcError ? [refused.httpStatus, refused.message] : refused).toEqual([
+				409,
+				'no email sender is configured, so the link cannot be mailed',
+			])
+			expect((await none.iam.audit.listAuditEvents({ limit: 200 })).some(({ action }) => action.startsWith('iam.password.'))).toBe(false)
+			await closing?.()
+			const w = await mailing()
+			await w.iam.handoff.setReturnOrigins(APP, [])
+			await w.give(w.cy, 'staff')
+			expect((await w.decide((await w.ask({ mail })).id, w.ada)).error).toContain('IAM knows no address of notes@prod')
+			expect(w.email.messages).toEqual([])
+		})
+
+		test('an administrator of the application mails only one who holds nothing beyond it', async () => {
+			const w = await mailing()
+			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
+			for (const app of ['other@prod', CONSOLE_APP, null]) {
+				const grant = await w.iam.grants.createGrant({ principalId: w.eve.id, app, roleKey: 'admin' })
+				const beyond = await w.ask({ mail: [{ email: 'eve@example.test', link: 'password' }] })
+				expect((await w.shownTo(w.uma, beyond.id)).approveRefusal).toContain('holds access outside the applications you administer')
+				expect((await status(w.decide(beyond.id, w.uma))).status).toBe(403)
+				expect((await status(w.decide(beyond.id, w.ada, w.agent))).status).toBe(403)
+				await w.iam.grants.deleteGrant(grant.id)
+			}
+			expect(w.email.messages).toEqual([])
+			expect((await w.decide((await w.ask({ mail: [{ email: 'cy@example.test', link: 'password' }] })).id, w.uma)).state).toBe('executed')
+			expect(w.email.messages.map(({ to }) => to)).toEqual(['cy@example.test'])
+		})
+
+		test('the most links one request mails stay within the calls to IAM a decision on Workers may make', async () => {
+			const w = await mailing()
+			const names = Array.from({ length: 8 }, (_, index) => `p${index}`)
+			for (const name of names) await w.give(await w.fixture.person(name), 'staff')
+			const { id } = await w.ask({ mail: names.map((name) => ({ email: `${name}@example.test`, link: 'password' })) })
+			const inputDigest = await w.digestOf(id)
+			const uma = await w.person(w.uma)
+			w.calls.iam = 0
+			expect((await decideApprovalRequestUseCase(uma, { id, decision: 'approve', inputDigest })).state).toBe('executed')
+			expect(w.calls.iam).toBeLessThanOrEqual(21)
+			expect(w.email.messages).toHaveLength(8)
+		})
+
+		test('a person whose sign-in changed since the page was shown is mailed nothing', async () => {
+			const w = await mailing()
+			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
+			const mail = ['cy', 'eve'].map((name) => ({ email: `${name}@example.test`, link: 'password' }))
+			const waited = await w.ask({ mail })
+			await w.iam.passwords.enableEnrollment(w.cy.id)
+			expect((await w.decide(waited.id, w.ada)).state).toBe('stale')
+			expect(w.email.messages).toEqual([])
+			// And between two of its own mails.
+			const running = await w.ask({ mail })
+			const ada = await w.person(w.ada)
+			const { iamApprover } = ada
+			if (iamApprover === undefined) throw new Error('no approver')
+			const late: ApprovalRequestContext = {
+				...ada,
+				iamApprover: {
+					...iamApprover,
+					sendPasswordLink: async (input) => {
+						await iamApprover.sendPasswordLink(input)
+						await w.iam.passwords.enableEnrollment(w.eve.id)
+					},
+				},
+			}
+			const decided = await w.decide(running.id, w.ada, late)
+			expect([decided.state, decided.result]).toEqual(['failed', { steps: [{ step: 'mail', outcome: 'failed', set: ['cy@example.test password'] }] }])
+			expect(w.email.messages.map(({ to }) => to)).toEqual(['cy@example.test'])
+		})
+
+		test('a mail IAM does not confirm is not called sent, and an interrupted one is settled without mailing again', async () => {
+			const failing = await mailing(new CapturingEmail('foreign'))
+			await failing.give(failing.cy, 'staff')
+			const mail = [{ email: 'cy@example.test', link: 'password' }]
+			const unconfirmed = await failing.decide((await failing.ask({ mail })).id, failing.ada)
+			expect([unconfirmed.state, unconfirmed.result]).toEqual(['failed', { steps: [{ step: 'mail', outcome: 'failed', set: [] }] }])
+			expect(unconfirmed.error).toContain('did not confirm that the link was mailed')
+			await closing?.()
+
+			const w = await mailing()
+			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
+			const request = await w.ask({ mail: [...mail, { email: 'eve@example.test', link: 'password' }] })
+			const ada = await w.person(w.ada)
+			// The first mail went out and was recorded; Control stops before it records the second.
+			let recorded = 0
+			const stopping: ApprovalRequestContext = {
+				...ada,
+				repositories: {
+					...ada.repositories,
+					approvalRequests: new Proxy(ada.repositories.approvalRequests, {
+						get: (target, key) => {
+							if (key === 'recordProgress') {
+								return (...input: Parameters<typeof target.recordProgress>) =>
+									recorded++ === 0 ? target.recordProgress(...input) : Promise.reject(new Error('Control stopped'))
+							}
+							const value: unknown = Reflect.get(target, key)
+							return typeof value === 'function' ? value.bind(target) : value
+						},
+					}),
+				},
+			}
+			expect((await w.decide(request.id, w.ada, stopping)).state).toBe('unknown')
+			await w.sweep()
+			expect((await getApprovalRequestUseCase(w.agent, request.id)).result).toEqual({
+				steps: [{ step: 'mail', outcome: 'failed', set: ['cy@example.test password'] }],
+			})
+			expect((await w.shownTo(w.ada, request.id)).error).toContain('it may have arrived or not')
+			expect(w.email.messages).toHaveLength(2)
+		})
+
+		test('a request that mails a person twice, or ends the way the link needs, is refused when it is asked', async () => {
+			const w = await mailing()
+			const cy = { email: 'cy@example.test' }
+			const contradicting: readonly (readonly [Record<string, JsonValue>, string])[] = [
+				[{ mail: [{ ...cy, link: 'password' }, { email: 'CY@example.test', link: 'sign-in' }] }, 'mailed twice'],
+				[{ accounts: [{ ...cy, to: 'disabled' }], mail: [{ ...cy, link: 'password' }] }, 'is disabled by this request'],
+				[{ accounts: [{ ...cy, to: 'internal' }], mail: [{ ...cy, link: 'sign-in' }] }, 'ends their sign-in by e-mail'],
+			]
+			for (const [changes, why] of contradicting) {
+				const refused = await status(w.ask(changes))
+				expect([refused.status, refused.message.includes(why)]).toEqual([400, true])
+			}
+			expect((await status(w.ask({ mail: Array.from({ length: 9 }, (_, index) => ({ email: `p${index}@example.test`, link: 'password' })) }))).status)
+				.toBe(400)
 		})
 
 		test('IAM not saying what the approver administers or holds is no permission', async () => {

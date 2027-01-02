@@ -7,9 +7,9 @@ import type {
 	EmailSignInState,
 	EnabledExternalsResponse,
 	EnableExternalsRequest,
-	IssuePasswordActionInput,
 	OkResponse,
 	PrincipalIdInput,
+	SendLinkInput,
 	SignInLinkDelivery,
 } from '@fabrika/iam-contract'
 import { maySignInByEmail } from '../auth'
@@ -17,6 +17,7 @@ import type { PrincipalRow } from '../db'
 import { sendSignInLink } from '../email-sign-in-link'
 import type { Services } from '../services'
 import { type AdminContext, adminEvent, fail } from './context'
+import { approvalRequestOf } from './grant-support'
 import { actionPresentation } from './passwords'
 import { requireActableTarget } from './user-admin'
 
@@ -72,7 +73,7 @@ export async function enableExternalsEmailSignInUseCase(c: AdminContext, input: 
 }
 
 /** Mail the person a link to sign in with. It goes to their address and to nobody else, whoever sends it. */
-export async function sendSignInLinkUseCase(c: AdminContext, input: IssuePasswordActionInput): Promise<SignInLinkDelivery> {
+export async function sendSignInLinkUseCase(c: AdminContext, input: SendLinkInput): Promise<SignInLinkDelivery> {
 	const person = await servedPerson(c, input.principalId)
 	if (!maySignInByEmail(person, c.services.config)) return fail(409, 'the person may not sign in by e-mail yet')
 	const presentation = await actionPresentation(c, person, input.app)
@@ -83,7 +84,9 @@ export async function sendSignInLinkUseCase(c: AdminContext, input: IssuePasswor
 		action: link.sent ? 'iam.email_sign_in.send' : 'iam.email_sign_in.delivery_failed',
 		resourceType: 'principal',
 		resourceId: person.id,
-		...(presentation.app === null ? {} : { metadata: { app: presentation.app } }),
+		...(presentation.app === null && input.approvalRequest === undefined
+			? {}
+			: { metadata: { ...(presentation.app === null ? {} : { app: presentation.app }), ...approvalRequestOf(input) } }),
 	}))
 	return link.sent ? { email: person.email, expiresAt: link.expiresAt } : fail(502, 'the sign-in link could not be sent')
 }

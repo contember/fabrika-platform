@@ -4,6 +4,7 @@ import {
 	PASSWORD_ACTION_APP_REFUSALS,
 	type PasswordActionDelivery,
 	type PrincipalIdInput,
+	type SendLinkInput,
 } from '@fabrika/iam-contract'
 
 import { type AppPresentation, INSTALLATION_PRESENTATION, presentationFor } from '../app-presentation'
@@ -11,6 +12,7 @@ import { type PrincipalRow } from '../db'
 import { deliverPasswordAction, issuePasswordAction } from '../password-service'
 import { reachesCrossAppAuthority } from '../resolve'
 import { type AdminContext, adminEvent, fail } from './context'
+import { approvalRequestOf } from './grant-support'
 import { requireActableTarget, requireManagedApp } from './user-admin'
 
 async function passwordUser(c: AdminContext, id: string, requireActive: boolean = true): Promise<PrincipalRow> {
@@ -55,15 +57,19 @@ async function passwordDelivery(
 	c: AdminContext,
 	principal: PrincipalRow,
 	purpose: 'enrollment' | 'reset',
-	app: string | undefined,
+	input: SendLinkInput,
 ): Promise<PasswordActionDelivery> {
 	const delivery = c.services.email === null ? 'manual' : 'email'
+	// The answer goes to Control, and the link is nobody's but the person's.
+	if (delivery === 'manual' && input.approvalRequest !== undefined) {
+		return fail(409, 'no email sender is configured, so the link cannot be mailed')
+	}
 	// A manual URL lets its holder set the person's password, which outlives a later OIDC claim of that row (ADR-0058).
 	if (delivery === 'manual' && c.administration.kind === 'users') {
 		return fail(403, `without an email sender, only an installation administrator receives a password ${purpose} link`)
 	}
-	const presentation = await actionPresentation(c, principal, app)
-	const metadata = presentation.app === null ? { delivery } : { delivery, app: presentation.app }
+	const presentation = await actionPresentation(c, principal, input.app)
+	const metadata = { delivery, ...(presentation.app === null ? {} : { app: presentation.app }), ...approvalRequestOf(input) }
 	// The token, the enrollment opt-in and the record commit together; the email is an effect after that.
 	const action = await issuePasswordAction(c.services, { principal, purpose, issuedBy: c.admin.id, presentation }, {
 		audit: adminEvent(c, { action: `iam.password.${purpose}.issue`, resourceType: 'principal', resourceId: principal.id, metadata }),
@@ -88,18 +94,18 @@ async function passwordDelivery(
 	return { delivery: 'email', email: principal.email, expiresAt: action.expiresAt }
 }
 
-export async function issuePasswordEnrollmentUseCase(c: AdminContext, input: IssuePasswordActionInput): Promise<PasswordActionDelivery> {
+export async function issuePasswordEnrollmentUseCase(c: AdminContext, input: SendLinkInput): Promise<PasswordActionDelivery> {
 	const principal = await passwordUser(c, input.principalId)
 	const account = await c.services.repositories.passwords.getAccount(principal.id)
 	if (account?.state === 'enabled') return fail(409, 'password authentication is already enabled')
-	return passwordDelivery(c, principal, 'enrollment', input.app)
+	return passwordDelivery(c, principal, 'enrollment', input)
 }
 
 export async function issuePasswordResetUseCase(c: AdminContext, input: IssuePasswordActionInput): Promise<PasswordActionDelivery> {
 	const principal = await passwordUser(c, input.principalId)
 	const account = await c.services.repositories.passwords.getAccount(principal.id)
 	if (account?.state !== 'enabled') return fail(409, 'password authentication is not enabled')
-	return passwordDelivery(c, principal, 'reset', input.app)
+	return passwordDelivery(c, principal, 'reset', input)
 }
 
 export async function disablePasswordUseCase(c: AdminContext, input: PrincipalIdInput): Promise<OkResponse> {

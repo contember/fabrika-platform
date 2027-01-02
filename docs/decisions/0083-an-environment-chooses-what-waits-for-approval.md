@@ -408,8 +408,8 @@ checks the approver as it does today.
   A grant that an earlier application of the same name left takes effect again once the commit brings its role back: the
   page names those people, and another one before the approval closes the request `stale`. Whoever approves such a
   request administers the application in IAM, whether it gives a role itself or not.
-- **The people of an environment** (`people`) are one request: who is invited, whose account changes, and who gains,
-  changes or loses a role there, done in that order, each as the approver's own change in IAM. It always waits, on an
+- **The people of an environment** (`people`) are one request: who is invited, whose account changes, who gains,
+  changes or loses a role there, and who is mailed a link to sign in, done in that order, each as the approver's own change in IAM. It always waits, on an
   unprotected environment too; `agent-grants` judges who decides it, and under `refuse` it is refused when asked. People are
   named by their address, and whether IAM knows one is never told to the requester. Its deciders are the application's IAM administrators. An
   approver who does not administer the installation gives only what they hold: every action of the role, in the place it is
@@ -418,7 +418,9 @@ checks the approver as it does today.
   only an installation administrator approves its change: enabled, disabled, or a person from outside made one of the
   organization. The page names what an enabled person gets back everywhere. A role is changed only whole: a grant of several
   places is changed in the console. An application whose grants wait for a second administrator (`grants: person`) refuses
-  the request, since IAM would hold each change for someone else. An application's own people administrators
+  the request, since IAM would hold each change for someone else. A link, to set a first password or to sign in with, goes to
+  the person alone: without a mailer IAM makes none for a request, and no answer, result or record holds it. What became
+  of a mail cannot be read back, so one IAM did not confirm is a failure that says so, and nothing sends it again. An application's own people administrators
   (`members.manage`, ADR-0012) do not decide it: they act inside the application.
 - **A named policy** (`policy`) is one request: one of IAM's own policies at an application environment as it will be, its
   name, description and every exact action of the approved contract. Changing one changes what every holder may do, so only
