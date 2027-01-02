@@ -5,26 +5,23 @@
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, type PlanDeploymentNamespaceResponse } from '@fabrika/control-contract'
-import {
-	type JsonValue,
-	type ProviderDeploymentNamespace,
-	type ProviderEnvelope,
-	ProviderNamespaceError,
-	type ProviderNamespaceFact,
-	type ProviderNamespacePlanInput,
+import type {
+	JsonValue,
+	ProviderDeploymentNamespace,
+	ProviderEnvelope,
+	ProviderNamespaceFact,
+	ProviderNamespacePlanInput,
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import {
 	adoptNamespaceUseCase,
-	claimingResource,
 	createNamespaceUseCase,
 	holdsResource,
 	namespaceAppIds,
 	type NamespaceUseCaseContext,
 	planNamespaceUseCase,
 	plannedNamespaceUpdate,
-	RESOURCE_CLAIM_BUSY,
 	toProviderNamespace,
 	updateNamespaceUseCase,
 } from '../../../api/namespaces'
@@ -265,17 +262,7 @@ export const adoptNamespaceKind = requestKind<z.infer<typeof adoptInput>, Planne
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
 			const { namespace } = await planOf(c, input, input.resource)
-			// Two takeovers approved together hold different environments' leases, so this one decides between them.
-			return claimingResource(c.repositories.registry.namespaceLocks(), execution.signal, async (lease) => {
-				if (await isTaken(c, input.resource)) fail(409, 'the resource is in use here already, so it was not taken over')
-				lease.assertHeld()
-				return started(await adoptNamespaceUseCase(useCaseContext(c, execution), namespace.id, namespace))
-			}).catch((cause: unknown) => {
-				if (cause instanceof ProviderNamespaceError && cause.code === RESOURCE_CLAIM_BUSY) {
-					fail(409, `${cause.message}, so nothing was taken over; ask again`)
-				}
-				throw cause
-			})
+			return started(await adoptNamespaceUseCase(useCaseContext(c, execution), namespace.id, namespace))
 		}),
 	follow: (c, input, _execution, before) => followNew(c, input, before, input.resource),
 	describe: (input, before) => describeNew(input, before, input.resource),

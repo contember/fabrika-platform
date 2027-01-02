@@ -509,9 +509,12 @@ export class ControlRegistryRepository {
 	async createDeploymentNamespaceWithResourceClaims(
 		input: DeploymentNamespaceInput,
 		resourceKeys: readonly string[],
+		/** The lease over who holds a provider resource; with it a namespace is recorded only while it is held, and this throws otherwise. */
+		held?: { readonly key: string; readonly fence: LeaseFence },
 	): Promise<DeploymentNamespaceRow> {
 		const results = await this.d1.batch<DeploymentNamespaceRow | NamespaceResourceClaimRow>([
-			this.deploymentNamespaceInsertStatement(input),
+			...(held === undefined ? [] : [this.leaseLockStatement(held.key, held.fence)]),
+			this.deploymentNamespaceInsertStatement(input, held),
 			...this.namespaceResourceClaimStatements({
 				namespaceId: input.id,
 				ownerAppId: null,
@@ -519,19 +522,25 @@ export class ControlRegistryRepository {
 				resourceKeys,
 			}),
 		])
-		const namespace = results[0]?.results[0]
-		if (namespace === undefined || !('state' in namespace) || results[0]?.results.length !== 1) {
+		const inserted = results[held === undefined ? 0 : 1]?.results ?? []
+		const namespace = inserted[0]
+		if (namespace === undefined || !('state' in namespace) || inserted.length !== 1) {
 			throw new Error('expected one row from a deployment namespace insert')
 		}
 		return namespace
 	}
 
-	private deploymentNamespaceInsertStatement(input: DeploymentNamespaceInput): SqlStatement {
+	private deploymentNamespaceInsertStatement(
+		input: DeploymentNamespaceInput,
+		held?: { readonly key: string; readonly fence: LeaseFence },
+	): SqlStatement {
 		return this.d1
 			.prepare(`INSERT INTO deployment_namespaces (
 					id, env, provider, exclusive_app_id, provider_target_json, state, last_error
 				)
-				VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+				SELECT ?, ?, ?, ?, ?, ?, ?
+				${held === undefined ? '' : 'WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'}
+				RETURNING *`)
 			.bind(
 				input.id,
 				input.env,
@@ -540,6 +549,7 @@ export class ControlRegistryRepository {
 				input.providerTargetJson,
 				input.state ?? 'pending',
 				input.lastError ?? null,
+				...(held === undefined ? [] : [held.key, held.fence.holder, held.fence.nowMs]),
 			)
 	}
 

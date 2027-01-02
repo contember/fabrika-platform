@@ -667,7 +667,7 @@ async function assertResourceNotHeld(
  * Runs `claim`, from the check of who holds a provider resource to the write that records it, as the only one of every
  * namespace. A holder that died frees it after `LEASE_TTL_MS`, so the refusal is retryable.
  */
-export const claimingResource = <T>(locks: DeployLocks, signal: AbortSignal, claim: (lease: Lease) => Promise<T>): Promise<T> =>
+const claimingResource = <T>(locks: DeployLocks, signal: AbortSignal, claim: (lease: Lease) => Promise<T>): Promise<T> =>
 	exclusively(
 		locks,
 		'namespace-resource',
@@ -675,7 +675,7 @@ export const claimingResource = <T>(locks: DeployLocks, signal: AbortSignal, cla
 		() => new ProviderNamespaceError('another deployment namespace is recording its resource', RESOURCE_CLAIM_BUSY, true),
 		claim,
 	)
-export const RESOURCE_CLAIM_BUSY = 'resourceClaimBusy'
+const RESOURCE_CLAIM_BUSY = 'resourceClaimBusy'
 
 /** Checks that no other namespace holds the resource `next` names, and runs `write` before another one can record it. */
 async function recordResource(
@@ -1073,13 +1073,31 @@ export async function adoptNamespaceUseCase(
 	if (await c.repositories.registry.getDeploymentNamespace(id) !== null) fail(409, 'deployment namespace already exists')
 	const capabilities = c.provider.namespaces
 	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
-	const created = await c.repositories.registry.createDeploymentNamespaceWithResourceClaims({
-		id,
-		env: candidate.env,
-		exclusiveAppId: candidate.exclusiveAppId ?? null,
-		provider: c.provider.id,
-		providerTargetJson: JSON.stringify(candidate.target),
-	}, namespaceResourceClaims(capabilities, candidate))
+	const record = (held?: Lease) =>
+		c.repositories.registry.createDeploymentNamespaceWithResourceClaims(
+			{
+				id,
+				env: candidate.env,
+				exclusiveAppId: candidate.exclusiveAppId ?? null,
+				provider: c.provider.id,
+				providerTargetJson: JSON.stringify(candidate.target),
+			},
+			namespaceResourceClaims(capabilities, candidate),
+			held === undefined ? undefined : { key: held.key, fence: held.fence() },
+		)
+	const resource = capabilities.operator?.adoption?.resourceOf(candidate.target)
+	const created = resource === undefined
+		? await record()
+		: await claimingResource(c.repositories.registry.namespaceLocks(), c.signal, async (lease) => {
+			const holder = (await c.repositories.registry.listDeploymentNamespaces()).find((other) => holdsResource(c.provider, other, resource))
+			if (holder !== undefined) fail(409, 'the resource is in use here already, so it was not taken over')
+			return record(lease)
+		}).catch((cause: unknown) => {
+			if (cause instanceof ProviderNamespaceError && cause.code === RESOURCE_CLAIM_BUSY) {
+				fail(409, `${cause.message}, so nothing was taken over; try again`)
+			}
+			throw cause
+		})
 	await enqueueNamespaceJob(c, created, 'reconcile')
 	await auditMutation(c, 'namespace.adopt', created)
 	return toNamespaceDetail(c, created)
