@@ -291,6 +291,8 @@ export interface AppWorkloadDef {
 	 * nobody out, because a request IAM missed would never end.
 	 */
 	finishesSignOuts?: true
+	/** One job at most: it hears of people whose access to the application ended or came back (`memberChanges`). */
+	memberChanges?: true
 }
 
 /**

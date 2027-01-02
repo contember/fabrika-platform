@@ -132,6 +132,7 @@ export const sandboxRecipe = (input: SandboxRecipeInput) =>
 		jobs: input.contract.jobs,
 		files: input.contract.files === true,
 		scan: false,
+		memberChanges: input.contract.memberChanges === true,
 	})
 
 /** What the dev launcher reads (`DEV_LAUNCHER_CONFIG_FILE`), written after the build's checks passed. */

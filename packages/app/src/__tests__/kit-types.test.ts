@@ -80,6 +80,8 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'80-tool-of-a-group-without-agent.ts': "no agent calls this group: a tool needs callers: ['human', 'agent']",
 	'81-destructive-on-a-query-tool.ts': "'destructive' does not exist in type 'McpQueryTool'",
 	'82-untrusted-number.ts': "Argument of type 'ZodNumber' is not assignable to parameter of type",
+	'83-member-changes-without-declaration.ts': 'declare memberChanges: true on this job to learn who loses access to the application',
+	'84-member-change-marked-outside-its-transaction.ts': "Property 'done' does not exist on type 'PendingMemberChanges'",
 }
 
 /**

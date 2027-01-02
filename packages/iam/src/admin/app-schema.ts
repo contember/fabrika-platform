@@ -8,6 +8,7 @@ import {
 	type DimensionValueSource,
 	LOCALES,
 	type RoleDef,
+	SCHEMA_BEFORE_PUBLISH_PARAMETER,
 } from '@fabrika/auth-core'
 
 import {
@@ -146,8 +147,11 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 		return error(400, appSchemaError(parsed.error.issues))
 	}
 	const schema = parsed.data
-	const directHolds = new URL(c.request.url).searchParams.get('directHolds')
+	const query = new URL(c.request.url).searchParams
+	const directHolds = query.get('directHolds')
 	if (directHolds !== null && directHolds !== 'keep') return error(400, "directHolds must be 'keep' when given")
+	// Beside the schema and not in it: an IAM that does not know the flag ignores it.
+	const beforePublish = query.get(SCHEMA_BEFORE_PUBLISH_PARAMETER) === '1'
 	// A role's holders, keys among them, gain what the role gains at once. Whether this vocabulary widens a key is not
 	// judged: a machine caller other than the provisioning key, which every deploy reconciles with, is refused wherever
 	// the application's `credentials` mode is not `off` (ADR-0083 §8).
@@ -262,6 +266,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			},
 			terminal: schema.terminal ?? null,
 			agentCallers: schema.agentCallers === true,
+			beforePublish,
 		},
 		adminEvent(c, {
 			action: 'iam.app.schema.reconcile',
@@ -284,6 +289,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				...(signOutJobs.length === 0 ? {} : { signOutJobs }),
 				terminal: schema.terminal ?? null,
 				agentCallers: schema.agentCallers === true,
+				...(beforePublish ? { beforePublish } : {}),
 			},
 		}),
 		removals,

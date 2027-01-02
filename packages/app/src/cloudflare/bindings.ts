@@ -4,6 +4,7 @@
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
 import {
 	FABRIKA_PROXY_SECRET,
+	type IamMemberChangesRpc,
 	type IamMembershipRpc,
 	type IamSignOutRpc,
 	type IamTerminalRpc,
@@ -111,7 +112,7 @@ export function instanceKeySource(source: IamKeySource): InstanceKeySource {
  * is not asked for: a Workers binding answers any name with a stub, so what keeps such a contract from an IAM of an earlier
  * release is Control, which publishes it only once IAM lists `sign-outs` among its features (ADR-0104 §6).
  */
-export function bindingMembership(binding: unknown): (IamMembershipRpc & IamSignOutRpc) | undefined {
+export function bindingMembership(binding: unknown): (IamMembershipRpc & IamSignOutRpc & IamMemberChangesRpc) | undefined {
 	const methods = ['requestDelegation', 'createScope', 'assignMember', 'revokeMember', 'listMembers', 'issueLink', 'revokeLink'] as const
 	if (!methods.every((name) => method(binding, name) !== null)) {
 		return undefined

@@ -255,6 +255,10 @@ if (postgres !== null) {
   401, and a new `kit.testCaller` of the same id is a new sign-in. Test the outage as well: `kit.signOuts.unreachable()`,
   call the mutation (it answers `pending`), `kit.signOuts.heal()`, `kit.runJob('<the finishing job>')`, and the person is
   out. `kit.signOuts.loseAnswers(1)` has IAM do it and lose the answer.
+- `kit.disable(person)`, `kit.enable(person)`, `kit.revokeRoles(person)` and `kit.erase(person)` change a person's
+  access as an administrator does in IAM, from its next request on. `kit.runJob(MEMBER_CHANGES_JOB)`
+  (`@fabrika/app/implement`) then reads the change and starts the job that declares `memberChanges`; run it once before
+  the change, since the first reading only records who is there (`references/jobs.md`).
 - A mutation that kicks (`kicks`, `ctx.kick`) starts its job in the background of the call. `kit.drain()` waits for
   those runs, and `kit.runJob` first waits for them. The kicked
   run may start at once, so arm a fault before the call, never between the call and the run.

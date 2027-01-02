@@ -17,6 +17,7 @@ import type {
 	FindMemberResult,
 	IamGrantRpc,
 	IamHandoffRpc,
+	IamMemberChangesRpc,
 	IamMembershipRpc,
 	IamRevocationRpc,
 	IamRpc,
@@ -40,6 +41,8 @@ import type {
 	ListOwnDeviceAuthorizationsResult,
 	ListPrincipalsInput,
 	ListPrincipalsResult,
+	MemberChangesInput,
+	MemberChangesResult,
 	MembershipFailure,
 	MintFromGrantInput,
 	MintFromGrantResult,
@@ -177,6 +180,7 @@ export function iamEnv(bindings: WorkerBindings): Env {
 
 const NOT_ALLOWED: TerminalFailure = { ok: false, reason: 'not_allowed' }
 const DELEGATION_NOT_ALLOWED: MembershipFailure = { ok: false, reason: 'not_allowed' }
+const MEMBER_CHANGES_NOT_ALLOWED: MembershipFailure = { ok: false, reason: 'not_allowed' }
 const GRANT_NOT_ALLOWED: MintFromGrantResult = { ok: false, reason: 'invalid_grant' }
 const REVOCATIONS_NOT_ALLOWED: RevocationsResult = { ok: false, reason: 'not_allowed' }
 
@@ -184,7 +188,17 @@ const REVOCATIONS_NOT_ALLOWED: RevocationsResult = { ok: false, reason: 'not_all
 function iamRpc(
 	bindings: WorkerBindings,
 	ctx: ExecutionContext,
-): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamSignOutRpc & IamTerminalRpc & IamSignInSignalsRpc {
+):
+	& IamRpc
+	& IamHandoffRpc
+	& IamGrantRpc
+	& IamRevocationRpc
+	& IamMembershipRpc
+	& IamMemberChangesRpc
+	& IamSignOutRpc
+	& IamTerminalRpc
+	& IamSignInSignalsRpc
+{
 	return createIamRpc(iamEnv(bindings), ctx)
 }
 
@@ -199,6 +213,7 @@ export type IamApplicationRpc =
 	& IamGrantRpc
 	& IamRevocationRpc
 	& IamMembershipRpc
+	& IamMemberChangesRpc
 	& IamSignOutRpc
 	& IamTerminalRpc
 
@@ -278,6 +293,11 @@ export class PropustkaApplication extends WorkerEntrypoint<WorkerBindings> imple
 
 	revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult> {
 		return iamRpc(this.env, this.ctx).revokeLink(input)
+	}
+
+	/** Pinned like the identification operations below: a job's credential alone never says which deployment presents it. */
+	memberChanges(input: MemberChangesInput): Promise<MemberChangesResult> {
+		return bindingApp(this.ctx) === input.app ? iamRpc(this.env, this.ctx).memberChanges(input) : Promise.resolve(MEMBER_CHANGES_NOT_ALLOWED)
 	}
 
 	signOut(input: SignOutInput): Promise<SignOutResult> {

@@ -9,6 +9,7 @@ import type { WebhookTables } from './framework-tables'
 import type { JobLeases } from './job-leases'
 import type { JobWakes } from './job-wakes'
 import type { LiveChanges } from './live-changes'
+import type { MemberStates } from './member-changes'
 import type { Notifications } from './notifications'
 import type { DataAccess } from './orm'
 import type { PushSubscriptions } from './push-subscriptions'
@@ -78,6 +79,8 @@ export interface FrameworkTables {
 	readonly signOuts: SignOutRequests
 	/** What transactions wrote down of their changes for the open pages, until it is told (ADR-0106). */
 	readonly live: LiveChanges
+	/** Whose access changed, for the job that declares `memberChanges` (ADR-0111), and how far the reading of it got. */
+	readonly members: MemberStates
 }
 
 /** A connection of the layer and its locator. Only its holder can `release` it, which lets the layer be bound again. */

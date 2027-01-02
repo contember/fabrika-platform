@@ -305,10 +305,12 @@ other environment, before the provider prepares anything, and the write maps a r
   takes away from the roles and actions of the schema of the environment's last succeeded run, and nothing it adds
   (`narrowingOf`, `src/iam-narrowing.ts`). Any failure there, an unavailable IAM included, fails the run
   with nothing published, so no version serves while IAM still grants what a role lost. Every workload, link mount,
-  delegation, member declaration and terminal page of the running schema stays in that write: IAM revokes a dropped
-  workload's or mount's keys and deletes the membership transport key with the last of them, which no later write
-  restores, so a deploy that fails afterwards would leave the running version without them. A field the new schema
-  changes rather than removes keeps the running value. A dry run and a dev bootstrap narrow nothing ahead.
+  delegation, member declaration and terminal page of the running schema stays in that write, and so does a job's
+  `memberChanges`: IAM revokes a dropped mount's links, which no later write restores, so a deploy that fails afterwards
+  would leave the running version without them. A field the new schema changes rather than removes keeps the running
+  value. The write carries `beforePublish`, so IAM keeps the workload and transport keys it does not need: the new
+  version's are issued already, and the whole schema takes away the unused. A dry run and a dev bootstrap narrow nothing
+  ahead.
 - **A version that rests on what an older IAM does not do is not published under one (ADR-0104).** `assertIamServes`
   (`src/iam-features.ts`) reads the `features` of IAM's `me` with the provisioning key, before the run's snapshot is
   published, when its contract needs one (`IAM_FEATURES`, `@fabrika/iam-contract`): a proxy table built later would serve
@@ -417,8 +419,8 @@ other environment, before the provider prepares anything, and the write maps a r
   deploy's `verify-exposure` refuses the exposure.
 - **The membership transport key comes from the APPROVED contract too (`src/membership-transport.ts`, ADR-0022
   rule 6).** Behind a namespace proxy an application has no IAM binding, so while `needsMembershipTransport` holds for
-  the approved contract (an endpoint with a delegation, one on, in or below a dimension with members, or a share-link
-  mount) `executeDeploy` reconciles one key per
+  the approved contract (an endpoint with a delegation, one on, in or below a dimension with members, a share-link
+  mount, a terminal or a job that declares `memberChanges`) `executeDeploy` reconciles one key per
   environment the same way: read back while more than half its 30 days are left, otherwise IAM's
   `membershipKeys.issue` with `keep`, sealed under `membershipKeyPurpose(app, env)` and recorded in
   `app_env_membership_keys` in place of the key it replaces, fenced on the `<app>:<env>` lease (a write that finds

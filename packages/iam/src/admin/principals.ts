@@ -205,7 +205,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 		const { principals, audit } = c.services.repositories
 		if (row.disabled_at === null) {
 			const disabling = audit.writer.changed(
-				[await openMailSignIns(c.services, row), principals.disablePrincipalChange(id)],
+				[await openMailSignIns(c.services, row), ...principals.disablePrincipalChanges(id)],
 				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
 			)
 			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.

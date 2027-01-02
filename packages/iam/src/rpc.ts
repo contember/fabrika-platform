@@ -24,6 +24,7 @@ import type {
 	ExchangeAuthCodeResult,
 	IamGrantRpc,
 	IamHandoffRpc,
+	IamMemberChangesRpc,
 	IamMembershipRpc,
 	IamRevocationRpc,
 	IamRpc,
@@ -59,6 +60,7 @@ import { exchangeAuthCode } from './handoff'
 import { assertIdentity, cancelIdentification, inspectIdentification } from './identification'
 import { issueKey, revokeKey } from './issue'
 import { logError } from './log'
+import { memberChanges } from './member-changes'
 import {
 	assignMember,
 	createScope,
@@ -82,7 +84,17 @@ import { mintFromKey, mintToken } from './tokens'
 export function createIamRpc(
 	env: Env,
 	ctx: RequestContext,
-): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamSignOutRpc & IamTerminalRpc & IamSignInSignalsRpc {
+):
+	& IamRpc
+	& IamHandoffRpc
+	& IamGrantRpc
+	& IamRevocationRpc
+	& IamMembershipRpc
+	& IamMemberChangesRpc
+	& IamSignOutRpc
+	& IamTerminalRpc
+	& IamSignInSignalsRpc
+{
 	// Built ONCE per RPC surface, not once per call (ARCH-1). It was constructed inside every method
 	// and, in `audit`, OUTSIDE the fail-closed try — so a configuration error there threw to the
 	// caller instead of failing closed. It also allocated an `OidcClient` and an email sender on the
@@ -112,6 +124,7 @@ export function createIamRpc(
 		findMember: membership('findMember', findMember),
 		issueLink: membership('issueLink', issueLink),
 		revokeLink: membership('revokeLink', revokeLink),
+		memberChanges: membership('memberChanges', memberChanges),
 		/** An unexpected failure decides nothing about the request, so its application asks again; a refusal would end it. */
 		async signOut(raw) {
 			const input = withAcceptedRequestId(raw)

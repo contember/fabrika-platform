@@ -190,6 +190,7 @@ export interface MembershipFixture {
 	/** A workload key, issued as Control issues it (`workloads.issueKey`). */
 	workload(kind: WorkloadKind, name: string, app?: string): Promise<Workload>
 	/** Reconcile `schema` as a deploy does, for `APP` unless another app id is named. */
+	/** `query` as Control sends it: `directHolds=keep`, or `beforePublish=1` for a write ahead of its version's publish. */
 	putSchema(schema: AppSchema, app?: string, query?: string): Promise<Response>
 }
 

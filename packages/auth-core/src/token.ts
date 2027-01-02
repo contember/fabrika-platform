@@ -65,6 +65,12 @@ export const API_KEY_PREFIX = 'px_'
  */
 export const WORKLOAD_TOKEN_PATH = '/auth/workload/token'
 
+/**
+ * `?beforePublish=1` of `PUT /admin/apps/:app/schema`: a deploy writes ahead of its version's publish, so IAM keeps the
+ * workload and membership transport keys the written schema does not need.
+ */
+export const SCHEMA_BEFORE_PUBLISH_PARAMETER = 'beforePublish'
+
 /** The signing algorithm of a key a fresh installation generates (ECDSA P-256 — compact, ubiquitous). */
 export const TOKEN_ALG = 'ES256'
 /** Every algorithm a token may be signed with. Which one applies follows from the key (`tokenKeyAlg`). */

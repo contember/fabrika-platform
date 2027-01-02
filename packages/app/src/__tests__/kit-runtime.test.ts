@@ -331,6 +331,27 @@ describe('buildArtifact refuses a declaration the site may not carry', () => {
 		])
 	})
 
+	test('memberChanges on an endpoint or a webhook, and one that is not true', () => {
+		const contract = plainApp.contract((c) => ({
+			api: c.rpc('/api', {
+				deals: plainApp.group({ callers: ['human'] }, (r) => ({
+					touch: r.mutation(withField({ input: ById, output: ById, access: { action: 'deals.write', on: 'deal', from: 'id' } }, 'memberChanges', true))
+						.handle(({ ctx }) => ({ id: ctx.target.value })),
+				})),
+			}),
+			hook: plainApp.webhook(
+				'/hook',
+				withField({ scheme: 'github-sha256', boundTo: 'app', actions: ['crm.read'], input: ById }, 'memberChanges', true),
+			).handle(() => {}),
+			jobs: { nightly: plainApp.cron('0 3 * * *', withField({ actions: ['crm.read'] }, 'memberChanges', false)).handle(async () => {}) },
+		}))
+		expect(refusals(() => compileContract(contract, tables))).toEqual([
+			"procedure 'api.deals.touch': declares memberChanges, which only a cron job declares",
+			"mount 'hook': declares memberChanges, which only a cron job declares",
+			"job 'nightly': memberChanges false is not a declaration (allowed: memberChanges: true, or leave it out)",
+		])
+	})
+
 	test('mailer on an endpoint, and a mailer that is no transport', () => {
 		const contract = plainApp.contract((c) => ({
 			api: c.rpc('/api', {

@@ -8,6 +8,7 @@ import {
 } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
+import { accessChange } from './access-changes'
 import { type AuditedChange, type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
 import { byPrincipal, grantRemovalStatement } from './grants'
 import { ordinaryActionsGuard, relationOnlyRefusal } from './ordinary-actions'
@@ -168,7 +169,7 @@ export interface AppSchemaReconcile {
 	contract?: boolean
 	links?: { mount: string; dimension: string; grants: string[]; issuedBy: string; maxDays: number }[]
 	delegations?: { endpoint: string; action: string; dimension: string; purpose: 'members' | 'creates' }[]
-	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string; finishesSignOuts?: boolean }[]
+	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string; finishesSignOuts?: boolean; memberChanges?: true }[]
 	/** How IAM names the app; a field left out is "not declared", and both left out remove the row. */
 	presentation?: { locale: string | null; displayName: string | null }
 	/** The app's e-mail templates; every row of the app is replaced, and none left out removes them all. */
@@ -179,6 +180,8 @@ export interface AppSchemaReconcile {
 	terminal?: { identify: string } | null
 	/** The schema admits the caller `agent` (ADR-0090); absent or false removes the row. */
 	agentCallers?: boolean
+	/** The write goes ahead of a version's publish: a key this schema does not need stays, as that version may. */
+	beforePublish?: boolean
 }
 
 /**
@@ -194,22 +197,6 @@ export type DirectHolds = 'keep' | {
 
 /** How often a schema is written while direct holds of the actions it takes keep being written beside it. */
 const TAKING_ATTEMPTS = 5
-
-/** The write that takes a hold's actions away, while the row still names what `listDirectHolds` read. */
-function removalChange(app: string, { kind, id, left, stored }: RelationOnlyRemoval): SqlChange {
-	const list = JSON.stringify(left)
-	if (kind === 'policy') {
-		// A policy left naming nothing stays: the grants that name it keep their role, which gives nothing.
-		return {
-			sql: `UPDATE roles SET permissions = ? WHERE app = ? AND role_key = ? AND origin = 'custom' AND permissions = ? RETURNING role_key`,
-			binds: [list, app, id, stored],
-		}
-	}
-	const target = { sql: 'WHERE (id = ? OR scope_set = ?) AND app = ? AND permissions = ? RETURNING id', binds: [id, id, app, stored] }
-	return left.length === 0
-		? { sql: `DELETE FROM grants ${target.sql}`, binds: target.binds }
-		: { sql: `UPDATE grants SET permissions = ? ${target.sql}`, binds: [list, ...target.binds] }
-}
 
 /**
  * A row of `contractAdminActionsQuery`: a declared action (`relation` for one held through a relation only), or the JSON
@@ -398,8 +385,13 @@ export class AppSchemaRepository {
 				...ordinary.binds,
 			],
 		}], audit)
-		const results = await this.db.batch<RoleRow>([this.bumpRevisionStatement(input.app), ...upsert.statements])
-		const [row] = upsert.rows(results, 1)
+		// Under the condition of the write: a refused policy gives nobody anything back.
+		const returned = {
+			sql: `g.app = ? AND g.role_key = ? AND r.role_key IS NULL AND ${ordinary.sql}`,
+			binds: [input.app, input.roleKey, ...ordinary.binds],
+		}
+		const leading = [this.bumpRevisionStatement(input.app), queryStatement(this.db, accessChange({ grants: returned, return: true }))]
+		const [row] = upsert.rows(await this.db.batch<RoleRow>([...leading, ...upsert.statements]), leading.length)
 		if (row === undefined) throw await relationOnlyRefusal(this.db, input) ?? new Error('a policy upsert returned no row')
 		return row
 	}
@@ -407,8 +399,11 @@ export class AppSchemaRepository {
 	/** Delete a role. `audit` is written exactly when this call deleted it. */
 	async deleteRole(app: string, roleKey: string, audit?: AuditEventInput): Promise<boolean> {
 		const remove = this.writer.changed([{ sql: 'DELETE FROM roles WHERE app = ? AND role_key = ? RETURNING role_key', binds: [app, roleKey] }], audit)
-		const results = await this.db.batch([this.bumpRevisionStatement(app), ...remove.statements])
-		return remove.rows(results, 1).length > 0
+		const leading = [
+			this.bumpRevisionStatement(app),
+			queryStatement(this.db, accessChange({ grants: { sql: 'g.app = ? AND g.role_key = ?', binds: [app, roleKey] } })),
+		]
+		return remove.rows(await this.db.batch([...leading, ...remove.statements]), leading.length).length > 0
 	}
 
 	/**
@@ -589,18 +584,29 @@ export class AppSchemaRepository {
 		const removals = directHolds === 'keep' ? undefined : directHolds
 		const statements: SqlStatement[] = []
 		const placed: { readonly hold: RelationOnlyRemoval; readonly change: AuditedChange; readonly at: number }[] = []
-		const take = (kind: RelationOnlyRemoval['kind']): void => {
-			for (const hold of removals?.holds.filter((held) => held.kind === kind) ?? []) {
-				if (hold.principalId !== null) statements.push(grantRemovalStatement(this.db, { principalId: hold.principalId }))
-				const change = this.writer.changed([removalChange(input.app, hold)], removals?.event(hold))
+		const take = (holds: readonly RelationOnlyRemoval[]): void => {
+			for (const hold of holds) {
+				const change = this.writer.changed([this.removalChange(input.app, hold)], removals?.event(hold))
 				placed.push({ hold, change, at: statements.length })
 				statements.push(...change.statements)
 			}
 		}
-		// As every other writer locks them on Postgres: a principal's row before the app's revision, a policy's row after it.
-		take('grant')
-		statements.push(this.bumpRevisionStatement(input.app))
-		take('policy')
+		const grants = removals?.holds.filter(({ kind }) => kind === 'grant') ?? []
+		// As every other writer locks them on Postgres (`accessChange`): the principals' rows, the app's revision, the access
+		// records, then the grants and policies.
+		statements.push(
+			...grants.flatMap(({ principalId }) => principalId === null ? [] : [grantRemovalStatement(this.db, { principalId })]),
+			this.bumpRevisionStatement(input.app),
+			// A grant left naming nothing is deleted; one that keeps an action still gives access.
+			...grants.filter(({ left }) => left.length === 0).map(({ id, stored }) =>
+				queryStatement(
+					this.db,
+					accessChange({ grants: { sql: '(g.id = ? OR g.scope_set = ?) AND g.app = ? AND g.permissions = ?', binds: [id, id, input.app, stored] } }),
+				)
+			),
+		)
+		take(grants)
+		take(removals?.holds.filter(({ kind }) => kind === 'policy') ?? [])
 		statements.push(...this.vocabularyStatements(input, directHolds === 'keep'))
 		if (audit !== undefined) {
 			statements.push(auditEventStatement(this.db, audit))
@@ -610,6 +616,22 @@ export class AppSchemaRepository {
 		return placed.filter(({ change, at }) => change.rows(results, at).length > 0).map(({ hold }) => hold)
 	}
 
+	/** The write that takes a hold's actions away, while the row still names what `listDirectHolds` read. */
+	private removalChange(app: string, { kind, id, left, stored }: RelationOnlyRemoval): SqlChange {
+		const list = JSON.stringify(left)
+		if (kind === 'policy') {
+			// A policy left naming nothing stays: the grants that name it keep their role, which gives nothing.
+			return {
+				sql: `UPDATE roles SET permissions = ? WHERE app = ? AND role_key = ? AND origin = 'custom' AND permissions = ? RETURNING role_key`,
+				binds: [list, app, id, stored],
+			}
+		}
+		const target = { sql: 'WHERE (id = ? OR scope_set = ?) AND app = ? AND permissions = ? RETURNING id', binds: [id, id, app, stored] }
+		return left.length === 0
+			? { sql: `DELETE FROM grants ${target.sql}`, binds: target.binds }
+			: { sql: `UPDATE grants SET permissions = ? ${target.sql}`, binds: [list, ...target.binds] }
+	}
+
 	/** The statements of `reconcileAppSchema` without its record, for a change that writes the vocabulary in its own batch. */
 	reconcileStatements(input: AppSchemaReconcile): SqlStatement[] {
 		return [this.bumpRevisionStatement(input.app), ...this.vocabularyStatements(input)]
@@ -617,7 +639,22 @@ export class AppSchemaRepository {
 
 	private vocabularyStatements(input: AppSchemaReconcile, keepsDirectHolds = false): SqlStatement[] {
 		const { app } = input
+		// The names in one parameter, whatever their number (D1 admits 100): a role is dropped when taking its quoted name out
+		// of the list leaves the list as it was.
+		const kept = JSON.stringify(input.roles.map((role) => role.roleKey))
 		const statements: SqlStatement[] = [
+			queryStatement(
+				this.db,
+				accessChange({ grants: { sql: `g.app = ? AND r.origin = 'app' AND REPLACE(?, '"' || g.role_key || '"', '') = ?`, binds: [app, kept, kept] } }),
+			),
+			// A role the schema declares again counts again in the grants that still name it.
+			queryStatement(
+				this.db,
+				accessChange({
+					grants: { sql: `g.app = ? AND r.role_key IS NULL AND REPLACE(?, '"' || g.role_key || '"', '') <> ?`, binds: [app, kept, kept] },
+					return: true,
+				}),
+			),
 			this.db.prepare('DELETE FROM app_scopes WHERE app = ?').bind(app),
 			this.db.prepare('DELETE FROM app_actions WHERE app = ?').bind(app),
 			this.db.prepare(`DELETE FROM roles WHERE app = ? AND origin = 'app'`).bind(app),
@@ -796,20 +833,18 @@ export class AppSchemaRepository {
 		for (const workload of input.workloads ?? []) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues, finishes_sign_outs) VALUES (?, ?, ?, ?, ?, ?)')
-					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null, workload.finishesSignOuts === true ? 1 : 0),
+					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues, finishes_sign_outs, member_changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+					.bind(
+						app,
+						workload.kind,
+						workload.name,
+						JSON.stringify(workload.actions),
+						workload.issues ?? null,
+						workload.finishesSignOuts === true ? 1 : 0,
+						workload.memberChanges === true ? 1 : 0,
+					),
 			)
 		}
-		// A workload no longer declared keeps no key: its keys are revoked in the same transaction.
-		statements.push(
-			this.db
-				.prepare(`UPDATE credentials SET revoked_at = ?
-					WHERE revoked_at IS NULL AND principal_id IN (
-						SELECT w.principal_id FROM workload_principals w
-						WHERE w.app = ? AND NOT EXISTS (
-							SELECT 1 FROM app_workloads a WHERE a.app = w.app AND a.kind = w.kind AND a.name = w.name))`)
-				.bind(unixNow(), app),
-		)
 		// Removing a link mount, or moving it to another dimension, revokes its keys in the same transaction.
 		statements.push(
 			this.db
@@ -819,9 +854,25 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
-		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own, no
-		// terminal and no job that finishes sign-outs calls no operation of the transport, so it keeps no key for it.
-		statements.push(
+		// Control issues the keys of the version to come before it writes ahead of its publish: the whole schema, which
+		// follows once the version is live, or a later deploy's, takes away the keys it does not need.
+		if (input.beforePublish !== true) statements.push(...this.dropUnusedKeysStatements(app))
+		return statements
+	}
+
+	/** Run after the schema's rows are written: what they do not declare keeps no key. */
+	private dropUnusedKeysStatements(app: string): SqlStatement[] {
+		return [
+			// A workload no longer declared.
+			this.db
+				.prepare(`UPDATE credentials SET revoked_at = ?
+					WHERE revoked_at IS NULL AND principal_id IN (
+						SELECT w.principal_id FROM workload_principals w
+						WHERE w.app = ? AND NOT EXISTS (
+							SELECT 1 FROM app_workloads a WHERE a.app = w.app AND a.kind = w.kind AND a.name = w.name))`)
+				.bind(unixNow(), app),
+			// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own,
+			// no terminal and no job that finishes sign-outs or hears of its people calls no operation of the membership transport.
 			this.db
 				.prepare(`DELETE FROM membership_transport_keys
 					WHERE app = ? AND NOT EXISTS (SELECT 1 FROM app_delegated_endpoints d WHERE d.app = ?)
@@ -829,9 +880,8 @@ export class AppSchemaRepository {
 						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
 						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
 						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.finishes_sign_outs = 1)`)
+						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND (w.finishes_sign_outs = 1 OR w.member_changes = 1))`)
 				.bind(app, app, app, app, app, app, app),
-		)
-		return statements
+		]
 	}
 }

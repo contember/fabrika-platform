@@ -63,6 +63,7 @@ import type { SignedTokens } from '../implement/tokens'
 import { type AppUrl, appUrl } from '../implement/urls'
 import { type WorkloadAuthority, type WorkloadCredential, workloadSite } from '../implement/workload'
 import { jobMail, type MailTransports } from './mail'
+import { handledMemberChanges, pendingMemberChanges } from './member-changes'
 import type { OperationsReporter } from './report'
 import { type CronSchedule, isDueAt, parseCron, periodAt } from './schedule'
 import type { AppMail, JobContext, JobPrincipal } from './types'
@@ -163,8 +164,11 @@ export interface FrameworkJob {
 	readonly name: string
 	readonly schedule: string
 	readonly timeoutMs: number
-	/** One run; `signal` aborts when the attempt's deadline passes. A throw fails the run. */
-	run(reporter: OperationsReporter, signal: AbortSignal): Promise<void>
+	/**
+	 * One run; `signal` aborts when the attempt's deadline passes. A throw fails the run. It may answer contract jobs to
+	 * kick once its lease is released.
+	 */
+	run(reporter: OperationsReporter, signal: AbortSignal): Promise<readonly string[] | void>
 }
 
 /** The contract's jobs, bound to their handlers by `boot`, and the framework's own. */
@@ -279,6 +283,8 @@ interface BoundJob {
 	readonly mailer: JobMailer | null
 	/** Whether the approved artifact says the job finishes sign-outs: its `ctx.signOuts`. */
 	readonly finishesSignOuts: boolean
+	/** Whether the approved artifact says the job reads the changes of people's access: its `ctx.memberChanges`. */
+	readonly memberChanges: boolean
 }
 
 interface RunnerContext {
@@ -317,6 +323,8 @@ interface RunnerContext {
 	/** What `tx.notify` may be about and open, and the table it writes (ADR-0088 §6). */
 	readonly notify: NotifyRules
 	readonly notifications: Notifications
+	/** What `ctx.memberChanges` reads and marks handled (ADR-0111). */
+	readonly members: FrameworkTables['members']
 	/** The hub `tx.live` reaches (ADR-0105). */
 	readonly live: LiveReach
 	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
@@ -425,7 +433,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		const site = isSiteHandler(node) ? approvedDeclaration(where, `${JOB_SITE_PREFIX}${name}`, node.declared, 'job', input.artifact, problems) : null
 		const credential = input.credentials.get(workloadSite('job', name))
 		const links = jobLinks(where, `${JOB_SITE_PREFIX}${name}`, site, input, problems)
-		const mailer = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`]?.mailer ?? null
+		const { mailer = null, memberChanges = false } = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`] ?? {}
 		const finishesSignOuts = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`]?.signsOut === 'finish'
 		if (finishesSignOuts && input.membership === null) {
 			problems.push(
@@ -447,6 +455,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				site,
 				links,
 				mailer,
+				memberChanges,
 				finishesSignOuts,
 			})
 		}
@@ -498,6 +507,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		notify: input.notify,
 		live: input.live,
 		notifications: tables.notifications,
+		members: tables.members,
 		signOuts: tables.signOuts,
 	})
 	const jobs: ContractJobs = Object.freeze({
@@ -1332,8 +1342,12 @@ async function runFrameworkJob(
 	const cancel = new AbortController()
 	const timer = new AbortController()
 	let outcome: JobFailure | null
+	let kicks: readonly string[] = []
 	try {
-		const ran = runInRequest(frame, () => bound.job.run(context.reporter, cancel.signal)).then(() => null, (error: unknown) => failureOf(error, null))
+		const ran = runInRequest(frame, () => bound.job.run(context.reporter, cancel.signal)).then((jobs) => {
+			kicks = jobs ?? []
+			return null
+		}, (error: unknown) => failureOf(error, null))
 		control.track(ran)
 		const budget = segmentEnd === null ? bound.job.timeoutMs : bound.job.timeoutMs - finishReserveMs(bound.job.timeoutMs)
 		const timeout = clock.wait(budget, timer.signal).then((): typeof TIMED_OUT => TIMED_OUT)
@@ -1359,7 +1373,10 @@ async function runFrameworkJob(
 		// Awaited once started: a finish may be committing.
 		const finished = await leases.finish(fence, outcome === null ? 'succeeded' : 'failed', wakes)
 		if (outcome === null) {
-			return finished ? { status: 'succeeded', attempts: 1 } : failed(bound, 1, failure('lease_lost'), context.reporter)
+			if (!finished) return failed(bound, 1, failure('lease_lost'), context.reporter)
+			// After the lease is released, as a contract job's kicks; a kick never rejects.
+			await Promise.all(kicks.map((name) => context.kick(name)))
+			return { status: 'succeeded', attempts: 1 }
 		}
 	} catch {
 		// A stopped run's lease write is refused by the object's write fence; the lease expires and the schedule runs it.
@@ -1578,6 +1595,7 @@ function jobContext(
 				app,
 				periodAt(job.schedule, new Date()) ?? undefined,
 				holds,
+				job.memberChanges,
 				context,
 			)),
 		...(job.links === null || context.membership === null ? {} : { links: jobLinksOf(job, job.links, context.membership, frame, context) }),
@@ -1686,6 +1704,7 @@ function kitJobContext(
 	app: (action: string) => AppCapability<string>,
 	tickMs: number | undefined,
 	holds: readonly string[],
+	memberChanges: boolean,
 	context: RunnerContext,
 ): Readonly<Record<string, unknown>> {
 	// One attempt's files: what it reads, puts and writes, inside its transactions and outside them, belongs to it.
@@ -1714,6 +1733,9 @@ function kitJobContext(
 		sql: site.sql === null ? undeclaredSql(job, 'job') : jobSqlOutsideTransaction(job),
 		// Outside the transaction, like `ctx.db`: what it reads, each on a connection of its own.
 		files: storedFilesHandle(kinds, work, { where: job, check: boundTo(frame, () => false, 'ctx.files'), writes: true, read: (run) => run(undefined) }),
+		...(memberChanges
+			? { memberChanges: pendingMemberChanges(context.members, () => data.direct(), boundTo(frame, () => false, 'ctx.memberChanges')) }
+			: {}),
 		transaction: async <R>(body: (tx: object) => Promise<R>): Promise<R> => {
 			// Outside its attempt there is no lease to fence the transaction with, so it never opens.
 			boundTo(frame, () => false)()
@@ -1745,8 +1767,11 @@ function kitJobContext(
 							session: async () => session,
 							check: boundTo(frame, () => !open, 'tx.notify'),
 						})
+						const handled = memberChanges
+							? { memberChanges: handledMemberChanges(context.members, session, boundTo(frame, () => !open, 'tx.memberChanges')) }
+							: {}
 						return await body(
-							Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify, ...live.context }),
+							Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify, ...live.context, ...handled }),
 						)
 					} catch (error) {
 						rolledBack = true

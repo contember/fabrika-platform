@@ -15,7 +15,8 @@ export interface WorkloadPrincipalRow {
 
 /**
  * One workload a schema reconcile declared (the `app_workloads` table). `actions` is a JSON array of exact actions;
- * `issues` the link mount a job may issue links of, or null; `finishes_sign_outs` 1 for a job that finishes sign-outs.
+ * `issues` the link mount a job may issue links of, or null; `finishes_sign_outs` 1 for a job that finishes sign-outs,
+ * `member_changes` 1 for the job that hears of the app's people.
  */
 export interface AppWorkloadRow {
 	app: string
@@ -24,6 +25,7 @@ export interface AppWorkloadRow {
 	actions: string
 	issues: string | null
 	finishes_sign_outs: number
+	member_changes: number
 }
 
 /** What the app's schema declares for one workload now. */
@@ -32,6 +34,7 @@ export interface WorkloadDeclaration {
 	issues: string | null
 	/** The job asks again for the sign-outs IAM did not answer (ADR-0104 §6). */
 	finishesSignOuts: boolean
+	memberChanges: boolean
 }
 
 /** A workload's principal is a `service` row under this external id, which the (type, external_id) index keeps unique. */
@@ -172,6 +175,7 @@ export function declarationOf(row: AppWorkloadRow | null): WorkloadDeclaration |
 		actions: parseJsonStringArray(row.actions),
 		issues: row.issues,
 		finishesSignOuts: row.finishes_sign_outs === 1,
+		memberChanges: row.member_changes === 1,
 	}
 }
 

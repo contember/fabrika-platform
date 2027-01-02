@@ -20,7 +20,7 @@
 // absent from the body; origin='custom' policies are never touched. Re-running is safe, and so is
 // re-sending the same return-origin set.
 
-import { type AppSchema, relationOnlyActions } from '@fabrika/auth-core'
+import { type AppSchema, relationOnlyActions, SCHEMA_BEFORE_PUBLISH_PARAMETER } from '@fabrika/auth-core'
 import { z } from 'zod'
 
 /** Actions IAM took from one stored grant or custom policy, because the schema now holds them through a relation only. */
@@ -91,6 +91,12 @@ export interface ReconcileSchemaOptions {
 	 */
 	adminKey?: string
 	/**
+	 * The write goes ahead of a version's publish, with what the version takes away: IAM keeps the app's workload and
+	 * membership transport keys that `schema` does not need, since the version to come may. The whole schema follows
+	 * without it and takes away what is needed no more.
+	 */
+	beforePublish?: boolean
+	/**
 	 * Told what IAM took from stored grants once it holds the schema, before the origins are registered: a registration
 	 * that fails is repeated with the schema, and IAM then has nothing left to take.
 	 */
@@ -122,7 +128,7 @@ function errorMessage(value: unknown): string | null {
  * `ReconcileSchemaError` on a non-2xx response, or `Error` on a half-set service token.
  */
 export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<void> {
-	const { url, app, schema, needsConsent, returnOrigins, keepDirectHolds, adminKey, onReconciled, signal } = options
+	const { url, app, schema, needsConsent, returnOrigins, keepDirectHolds, beforePublish, adminKey, onReconciled, signal } = options
 
 	if (returnOrigins !== undefined && returnOrigins.length === 0) {
 		throw new Error('reconcileSchema: returnOrigins must not be empty — omit it to leave the registry untouched')
@@ -137,7 +143,11 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	const base = url.replace(/\/+$/, '')
 	const schemaPath = `/admin/apps/${encodeURIComponent(app)}/schema`
 	const byName = needsConsent === true || (schema.consentActions ?? []).length > 0
-	const response = await fetch(`${base}${schemaPath}${keepDirectHolds === true ? '?directHolds=keep' : ''}`, {
+	const query = new URLSearchParams({
+		...(keepDirectHolds === true ? { directHolds: 'keep' } : {}),
+		...(beforePublish === true ? { [SCHEMA_BEFORE_PUBLISH_PARAMETER]: '1' } : {}),
+	})
+	const response = await fetch(`${base}${schemaPath}${query.size === 0 ? '' : `?${query}`}`, {
 		method: 'PUT',
 		headers,
 		body: JSON.stringify(byName ? { needs: ['consent'], schema } : schema),

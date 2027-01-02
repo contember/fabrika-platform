@@ -56,6 +56,7 @@ import type {
 	DenyDeviceAuthorizationResult,
 	FindMemberInput,
 	FindMemberResult,
+	IamMemberChangesRpc,
 	IamMembershipRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
@@ -78,6 +79,8 @@ import type {
 	ListOwnDeviceAuthorizationsResult,
 	ListPrincipalsInput,
 	ListPrincipalsResult,
+	MemberChangesInput,
+	MemberChangesResult,
 	MembershipFailure,
 	MintFromKeyInput,
 	MintFromKeyResult,
@@ -98,6 +101,8 @@ import type {
 	TerminalFailure,
 } from '@fabrika/auth-core'
 import {
+	MAX_MEMBER_CHANGES_PAGE,
+	MEMBER_ACCESS_STATES,
 	parseApproveDeviceAuthorizationResult,
 	parseDenyDeviceAuthorizationResult,
 	parseInspectDeviceAuthorizationResult,
@@ -161,6 +166,16 @@ const listAppMembersSuccessSchema = z.object({
 		affiliation: affiliationSchema,
 	})),
 	next: z.string().nullable(),
+})
+const memberChangesSuccessSchema = z.object({
+	...okEnvelope,
+	now: z.number().int().positive(),
+	changes: z.array(z.object({
+		principalId: z.string().min(1),
+		state: z.enum(MEMBER_ACCESS_STATES),
+		changedAt: z.number().int().nonnegative().nullable(),
+	})).max(MAX_MEMBER_CHANGES_PAGE),
+	next: z.string().min(1).nullable(),
 })
 const findMemberSuccessSchema = z.object({
 	...okEnvelope,
@@ -440,14 +455,14 @@ async function post(endpoint: TransportEndpoint, method: string, input: unknown)
 }
 
 /** The membership operations, by name, as a transport carries them. */
-export type IamMembershipMethod = keyof IamMembershipRpc | keyof IamSignOutRpc
+export type IamMembershipMethod = keyof IamMembershipRpc | keyof IamSignOutRpc | keyof IamMemberChangesRpc
 
 /**
  * `IamMembershipRpc` over any transport that answers each call with a JSON-shaped body: `HttpIamRpc`, or a Workers
  * binding to IAM's application entrypoint. Every answer is decoded here, so a body that breaks the contract is
  * `IamTransportError`, never a value of the declared type.
  */
-export class DecodedIamMembership implements IamMembershipRpc, IamSignOutRpc {
+export class DecodedIamMembership implements IamMembershipRpc, IamMemberChangesRpc, IamSignOutRpc {
 	readonly #call: (method: IamMembershipMethod, input: unknown) => Promise<unknown>
 
 	constructor(call: (method: IamMembershipMethod, input: unknown) => Promise<unknown>) {
@@ -497,6 +512,11 @@ export class DecodedIamMembership implements IamMembershipRpc, IamSignOutRpc {
 	async revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult> {
 		const body = await this.#call('revokeLink', input)
 		return readMembershipFailure(body) ?? decode(revokedSuccessSchema, body, 'revokeLink')
+	}
+
+	async memberChanges(input: MemberChangesInput): Promise<MemberChangesResult> {
+		const body = await this.#call('memberChanges', input)
+		return readMembershipFailure(body) ?? decode(memberChangesSuccessSchema, body, 'memberChanges')
 	}
 
 	async signOut(input: SignOutInput): Promise<SignOutResult> {

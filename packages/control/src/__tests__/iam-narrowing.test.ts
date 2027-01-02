@@ -47,7 +47,7 @@ interface World {
 	/** What IAM holds for `notes@stage`, and every write it was asked for, with how many deploys had started then. */
 	readonly iam: {
 		held: AppSchema | null
-		writes: Array<{ schema: AppSchema; needsConsent: boolean; deploysBefore: number; republishedBefore: number }>
+		writes: Array<{ schema: AppSchema; needsConsent: boolean; beforePublish: boolean; deploysBefore: number; republishedBefore: number }>
 	}
 	/** What IAM answers the next write; it takes it otherwise. */
 	refuse: Array<Error | null>
@@ -81,6 +81,7 @@ function iam(w: World): IamSchemaPort {
 			w.iam.writes.push({
 				schema: input.schema,
 				needsConsent: input.needsConsent === true,
+				beforePublish: input.beforePublish === true,
 				deploysBefore: w.deploys.length,
 				republishedBefore: w.republished.length,
 			})
@@ -138,6 +139,14 @@ function deps(w: World): RunDeps {
 			reconcile: (_app, _env, needed) => Promise.resolve(needed ? void (w.keysIssued += 1) : undefined).then(() => null),
 			retire: () => Promise.resolve(),
 			sweepOrphanedCopies: () => Promise.resolve(0),
+		},
+		workloadCredentials: {
+			reconcile: () => Promise.resolve({ variables: {}, expiresAt: null, slots: [] }),
+			retire: () => Promise.resolve(),
+			renew: () => Promise.resolve([]),
+			sweepOrphanedCopies: () => Promise.resolve(0),
+			retryRevocations: () => Promise.resolve({ revoked: 0, failed: 0 }),
+			confirm: () => Promise.resolve(),
 		},
 		commits: { ...memoryCommits(), open: (input) => memoryCommits({ ...w.files, 'fabrika.contract.ts': w.contract }).open(input) },
 	}
@@ -289,11 +298,12 @@ describe('a deploy that narrows access', () => {
 
 		expect(w.iam.writes).toHaveLength(2)
 		const [narrowing, whole] = w.iam.writes
-		expect(narrowing).toMatchObject({ deploysBefore: 0, republishedBefore: 0 })
+		// IAM keeps the keys this deploy already issued for the version to come, and drops what the whole schema does not need.
+		expect(narrowing).toMatchObject({ beforePublish: true, deploysBefore: 0, republishedBefore: 0 })
 		expect(grantsOf(narrowing?.schema, 'owner')).toEqual(['notes.read', 'notes.write'])
 		// The widening waits for the version that needs it.
 		expect(grantsOf(narrowing?.schema, 'editor')).toEqual(['notes.read', 'notes.write'])
-		expect(whole).toMatchObject({ deploysBefore: 1, republishedBefore: 1 })
+		expect(whole).toMatchObject({ beforePublish: false, deploysBefore: 1, republishedBefore: 1 })
 		expect(grantsOf(whole?.schema, 'editor')).toContain('notes.delete')
 		expect(w.iam.held).toEqual(w.deploys[0]?.environment.access?.schema ?? null)
 	})
@@ -322,7 +332,7 @@ describe('a deploy that narrows access', () => {
 		w.refuse = [new ReconcileSchemaError('scopes: required', 400)]
 		expect((await deploy(w)).status).toBe('failed')
 		// What it was asked to take is what it holds, so nothing of the running version changed there.
-		expect(w.iam.writes).toEqual([{ schema: before, needsConsent: true, deploysBefore: 0, republishedBefore: 0 }])
+		expect(w.iam.writes).toEqual([{ schema: before, needsConsent: true, beforePublish: true, deploysBefore: 0, republishedBefore: 0 }])
 		expect(w.deploys).toEqual([])
 
 		w.iam.writes.length = 0
@@ -333,6 +343,44 @@ describe('a deploy that narrows access', () => {
 		w.iam.writes.length = 0
 		expect((await deploy(w)).status).toBe('succeeded')
 		expect(w.iam.writes).toHaveLength(1)
+	})
+
+	test('a version that adds a job keeps its key when only the running schema is written ahead', async () => {
+		const jobs = (text: string): string =>
+			edited(`\tapp: c.spa(`, `\tjobs: { nightly: c.cron('0 3 * * *', { actions: ['notes.read'] }) },\n\tapp: c.spa(`, text)
+		// The question whether IAM knows the mark: nothing is narrowed, so no second write goes ahead.
+		const w = world()
+		const before = await running(w)
+		w.contract = jobs(ASKED_BY_NAME)
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.iam.writes.map(({ beforePublish, deploysBefore }) => [beforePublish, deploysBefore])).toEqual([[true, 0], [false, 1]])
+		// The write does not declare the job whose key is issued already: without the flag IAM would revoke it.
+		expect(w.iam.writes[0]?.schema).toEqual(before)
+		expect(before.workloads ?? []).toEqual([])
+		expect(w.iam.held?.workloads).toEqual([{ kind: 'job', name: 'nightly', actions: ['notes.read'] }])
+	})
+
+	test('and when a grant that names an action the version gives back to grants is taken first', async () => {
+		const fixture = new URL('../../../app/src/__tests__/fixtures/relation-only/', import.meta.url)
+		const w = world()
+		for await (const path of new Bun.Glob('**/*.ts').scan(fileURLToPath(fixture))) w.files[path] = await Bun.file(new URL(path, fixture)).text()
+		w.contract = w.files['fabrika.contract.ts'] ?? ''
+		const [contract, vocabulary] = [w.contract, w.files['src/vocabulary.ts'] ?? '']
+		w.contract = edited('\tjobs: { sync },\n', '', contract)
+		await seed(w)
+		expect((await deploy(w)).status).toBe('succeeded')
+		const before = w.iam.held
+		if (before === null) throw new Error('the first deploy wrote no schema')
+		expect(before.relationActions?.map(({ action }) => action)).toEqual(['mail.read', 'mail.write'])
+		w.iam.writes.length = 0
+		w.deploys.length = 0
+
+		w.contract = contract
+		w.files['src/vocabulary.ts'] = edited(`{ label: 'Read the own mailbox', held: 'relation' }`, `'Read the own mailbox'`, vocabulary)
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.iam.writes.map(({ beforePublish, deploysBefore }) => [beforePublish, deploysBefore])).toEqual([[true, 0], [false, 1]])
+		expect(w.iam.writes[0]?.schema).toEqual(before)
+		expect(w.iam.held?.workloads?.map(({ name }) => name)).toEqual(['sync'])
 	})
 
 	test('a deploy that narrows nothing writes the schema once, after the publish', async () => {
@@ -559,6 +607,27 @@ describe('narrowingOf', () => {
 		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
 		expect(narrowing.schema.workloads).toEqual(issuing.workloads)
 		expect(narrowing.schema.roles.reader?.permissions).toEqual([])
+	})
+
+	test("who reads who lost access stays as it runs until the whole schema: IAM would refuse the running version's question", () => {
+		const jobs = (...declaring: readonly string[]): AppSchema => ({
+			...base,
+			workloads: ['offboard', 'cleanup'].map((name) => ({
+				kind: 'job',
+				name,
+				actions: ['notes.read'],
+				...(declaring.includes(name) ? { memberChanges: true as const } : {}),
+			})),
+		})
+		const reading = jobs('offboard')
+		expect(narrowingOf(reading, jobs())).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, jobs('cleanup'))).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, { ...base, workloads: [] })).toEqual({ kind: 'none' })
+		expect(narrowingOf(jobs(), reading)).toEqual({ kind: 'none' })
+		// A role that narrows beside it still goes ahead, and the declaration with it as it was.
+		const narrowing = narrowingOf(reading, { ...jobs('cleanup'), roles: {} })
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		expect(narrowing.schema.workloads).toEqual(reading.workloads)
 	})
 
 	test('an unchanged schema narrows nothing, an empty assigner list included', () => {

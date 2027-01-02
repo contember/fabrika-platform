@@ -153,12 +153,12 @@ It is a **provisioning** surface, not a second administration API. It serves
 exactly four operations; an unmatched `/admin/*` path answers 404, and a wrong method
 on one of the two matched resources answers 405:
 
-| Operation                             | Caller                                                  |
-| ------------------------------------- | ------------------------------------------------------- |
-| `PUT /admin/apps/:app/schema`         | `reconcileSchema` (`@fabrika/auth`) after a deploy      |
-| `GET /admin/apps/:app/schema`         | reading back what a deploy reconciled                   |
-| `POST /admin/api-keys`                | first-machine-caller bootstrap, before a console exists |
-| `DELETE /admin/api-keys/:principalId` | the same bootstrap tearing its key down                 |
+| Operation                             | Caller                                                                                               |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `PUT /admin/apps/:app/schema`         | `reconcileSchema` (`@fabrika/auth`) after a deploy, and with `?beforePublish=1` ahead of its publish |
+| `GET /admin/apps/:app/schema`         | reading back what a deploy reconciled                                                                |
+| `POST /admin/api-keys`                | first-machine-caller bootstrap, before a console exists                                              |
+| `DELETE /admin/api-keys/:principalId` | the same bootstrap tearing its key down                                                              |
 
 Both callers hold nothing but a URL and a key: Control reaches IAM's public issuer
 after a run, an installation's own deploy runs outside it, and bootstrap has no browser. Everything an

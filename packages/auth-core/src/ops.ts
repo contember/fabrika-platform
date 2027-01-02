@@ -1175,7 +1175,8 @@ export interface OpsSeededTable {
 
 /**
  * The framework's tables whose rows a booted object writes without any request a person or a client made: the job
- * scheduler's, the list cursor key and the public procedures' admission counters. An import compares every other table
+ * scheduler's, the list cursor key, the public procedures' admission counters, and what the minute's question to IAM records
+ * of an application whose job declares `memberChanges` (ADR-0111). An import compares every other table
  * of the serving object with what its migrations wrote (ADR-0099). The names are `@fabrika/db`'s.
  */
 export const OPS_IMPORT_BOOKKEEPING_TABLES: readonly string[] = Object.freeze([
@@ -1187,6 +1188,8 @@ export const OPS_IMPORT_BOOKKEEPING_TABLES: readonly string[] = Object.freeze([
 	'fabrika_form_admissions',
 	'fabrika_form_challenges',
 	'fabrika_form_bytes',
+	'fabrika_member_cursor',
+	'fabrika_member_states',
 ])
 
 /** `deferred` counts the loaded rows whose deferred foreign keys wait for the link pass. */

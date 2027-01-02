@@ -5,9 +5,10 @@
 
 import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
-import { testKit } from '@fabrika/app/testing'
+import { type TestCaller, testKit } from '@fabrika/app/testing'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
+import { RecordingMembership } from './fixtures/multi-tenant/iam'
 
 const vocabulary = defineVocabulary({
 	app: 'teams',
@@ -19,6 +20,7 @@ const vocabulary = defineVocabulary({
 	roles: {
 		member: { grants: ['org.read'], member: { scope: 'org', assignableBy: ['owner'] } },
 		owner: { grants: ['org.read', 'members.manage'], member: { scope: 'org', assignableBy: ['owner'] } },
+		auditor: { grants: ['org.read'] },
 		teammate: { grants: ['org.read'], member: { scope: 'team', assignableBy: ['teammate'] } },
 	},
 })
@@ -53,8 +55,10 @@ const members = app.group({ callers: ['human'] }, (r) => ({
 }))
 const contract = app.contract((c) => ({ api: c.rpc('/api', { members }), health: c.health('/healthz') }))
 
+const JSON_BODY = { 'Content-Type': 'application/json' }
+
 async function call(fetch: (input: string, init: RequestInit) => Promise<Response>, path: string, input: object) {
-	const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+	const response = await fetch(path, { method: 'POST', headers: JSON_BODY, body: JSON.stringify(input) })
 	const body: unknown = await response.json()
 	return { status: response.status, body }
 }
@@ -107,5 +111,51 @@ describe("the test kit's member directory", () => {
 		})
 		expect((await call(kit.browser(gone), '/api/members.roster', { orgId: 'acme' })).status).toBe(401)
 		expect(() => kit.testCaller([], { kind: 'link', disabled: true })).toThrow('a link holder is no principal')
+	})
+
+	test('a person disabled, enabled, stripped of its roles or erased during the test is held to it from the next request on', async () => {
+		const kit = testKit(serve(contract, { database: null }))
+		const acme = kit.scope('org', 'acme')
+		const reader = kit.testCaller([{ role: 'owner', scope: acme }], { id: 'di' })
+		const kim = kit.testCaller([{ role: 'member', scope: acme }], { id: 'kim' })
+		const roster = async () =>
+			z.strictObject({ result: Roster }).parse((await call(kit.browser(reader), '/api/members.roster', { orgId: 'acme' })).body).result.items
+		const status = async (person: TestCaller) =>
+			(await kit.browser(person)('/api/members.roster', { method: 'POST', headers: JSON_BODY, body: JSON.stringify({ orgId: 'acme' }) })).status
+		expect(await status(kim)).toBe(200)
+
+		kit.disable(kim)
+		expect(await status(kim)).toBe(401)
+		expect(await roster()).toEqual([{ principalId: 'di', disabled: false }, { principalId: 'kim', disabled: true }])
+
+		kit.enable(kim)
+		expect(await status(kim)).toBe(200)
+		expect(await roster()).toEqual([{ principalId: 'di', disabled: false }, { principalId: 'kim', disabled: false }])
+
+		kit.revokeRoles(kim)
+		expect(await status(kim)).toBe(403)
+		expect(await roster()).toEqual([{ principalId: 'di', disabled: false }])
+
+		// A role or an action held for the whole application goes as well.
+		const everywhere = kit.testCaller([{ role: 'auditor' }, { action: 'org.read' }], { id: 'lou' })
+		expect(await status(everywhere)).toBe(200)
+		kit.revokeRoles(everywhere)
+		expect(await status(everywhere)).toBe(403)
+
+		kit.erase(kim)
+		expect(await status(kim)).toBe(401)
+	})
+
+	test('a change of access takes a person of the kit, whose own IAM the kit must be', () => {
+		const kit = testKit(serve(contract, { database: null }))
+		const machine = kit.testCaller([{ action: 'org.read' }], { kind: 'machine' })
+		const stranger = testKit(serve(contract, { database: null })).testCaller([{ role: 'auditor' }])
+		for (const change of ['disable', 'enable', 'revokeRoles', 'erase'] as const) {
+			expect(() => kit[change](machine)).toThrow(`kit.${change} takes a person of this kit: kit.testCaller(grants)`)
+			expect(() => kit[change](stranger)).toThrow(`kit.${change} takes a person of this kit: kit.testCaller(grants)`)
+		}
+		const elsewhere = testKit(serve(contract, { database: null }), { membership: new RecordingMembership() })
+		const person = elsewhere.testCaller([{ role: 'auditor' }])
+		expect(() => elsewhere.disable(person)).toThrow('this kit was given its own membership transport, so its IAM holds no person for kit.disable')
 	})
 })

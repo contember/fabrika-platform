@@ -12,6 +12,7 @@ import type {
 	ExchangeAuthCodeResult,
 	IamGrantRpc,
 	IamHandoffRpc,
+	IamMemberChangesRpc,
 	IamMembershipRpc,
 	IamRevocationRpc,
 	IamRpc,
@@ -104,7 +105,9 @@ describe('RPC input normalization', () => {
 })
 
 /** Records the last input each method received, and answers with a canned result. */
-interface Recorder extends IamRpc, IamHandoffRpc, IamGrantRpc, IamRevocationRpc, IamMembershipRpc, IamSignOutRpc, IamSignInSignalsRpc {
+interface Recorder
+	extends IamRpc, IamHandoffRpc, IamGrantRpc, IamRevocationRpc, IamMembershipRpc, IamMemberChangesRpc, IamSignOutRpc, IamSignInSignalsRpc
+{
 	calls: { method: string; input: unknown }[]
 }
 
@@ -206,6 +209,10 @@ function recorder(canned: Canned = {}): Recorder {
 			note('revokeLink', input)
 			return Promise.resolve({ ok: false, reason: 'not_found' })
 		},
+		memberChanges(input) {
+			note('memberChanges', input)
+			return Promise.resolve({ ok: true, now: 1000, changes: [], next: null })
+		},
 		signOut(input) {
 			note('signOut', input)
 			return Promise.resolve({ ok: true, state: 'confirmed', confirmedAt: 9 })
@@ -250,6 +257,13 @@ describe('the membership methods over /rpc/*', () => {
 		const decoded: unknown = await answered.json()
 		expect(decoded).toEqual(result)
 		expect(rpc.calls).toHaveLength(1)
+	})
+
+	// ADR-0111: the management key names no application, so whoever holds it could ask for any application's people.
+	test('memberChanges is not served here, only on the transports that name the application', async () => {
+		const { rpc, response } = call('memberChanges', { ...caller, since: null })
+		expect((await response).status).toBe(404)
+		expect(rpc.calls).toEqual([])
 	})
 
 	test('a revoke target without a role reads as every membership role', async () => {

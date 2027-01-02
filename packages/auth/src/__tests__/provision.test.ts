@@ -70,6 +70,14 @@ describe('reconcileSchema', () => {
 		expect(req.body).toEqual(SCHEMA)
 	})
 
+	test('says in the address, not in the schema, that the write goes ahead of a publish', async () => {
+		const spy = stubFetch(200)
+		await reconcileSchema({ url: 'https://iam.example.com', app: 'opice', schema: SCHEMA, beforePublish: true })
+		const req = captured(spy)
+		expect(req.url).toBe('https://iam.example.com/admin/apps/opice/schema?beforePublish=1')
+		expect(req.body).toEqual(SCHEMA)
+	})
+
 	test('tells what IAM took from stored grants, and says so when its answer cannot be read', async () => {
 		const removal: RelationOnlyRemoval = { kind: 'grant', id: 'g1', actions: ['report.read'], left: [] }
 		const told: ReconciledSchema[] = []
@@ -136,6 +144,12 @@ describe('reconcileSchema', () => {
 		})
 		expect(captured(spy).url).toBe('https://iam.example.com/admin/apps/opice/schema?directHolds=keep')
 		expect(told).toEqual([{ relationOnlyRemovals: [] }])
+	})
+
+	test('both parameters travel in one query', async () => {
+		const both = stubFetch(200, null)
+		await reconcileSchema({ url: 'https://iam.example.com', app: 'opice', schema: SCHEMA, keepDirectHolds: true, beforePublish: true })
+		expect([...new URL(captured(both).url).searchParams]).toEqual([['directHolds', 'keep'], ['beforePublish', '1']])
 	})
 
 	test('tells it also when the origins then fail to register: a repeat of the schema finds nothing left to take', async () => {

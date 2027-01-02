@@ -19,6 +19,8 @@ export interface IamSchemaPort {
 		readonly keepDirectHolds?: boolean
 		/** Told what IAM took from stored grants, also when registering the origins fails after it. */
 		readonly onReconciled?: (reconciled: ReconciledSchema) => void | Promise<void>
+		/** The write goes ahead of the version's publish: IAM keeps the keys issued for that version (`reconcileSchema`). */
+		readonly beforePublish?: boolean
 		readonly signal: AbortSignal
 	}): Promise<void>
 }
@@ -66,6 +68,7 @@ export const iamAdminSchema = (options: { readonly origin: string; readonly prov
 			...(input.needsConsent === true ? { needsConsent: true } : {}),
 			...(input.returnOrigins === undefined ? {} : { returnOrigins: input.returnOrigins }),
 			...(input.keepDirectHolds === true ? { keepDirectHolds: true } : {}),
+			...(input.beforePublish === true ? { beforePublish: true } : {}),
 			...(options.provisioningKey === undefined ? {} : { adminKey: options.provisioningKey }),
 			...(input.onReconciled === undefined ? {} : { onReconciled: input.onReconciled }),
 			signal: input.signal,

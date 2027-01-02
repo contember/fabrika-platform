@@ -77,6 +77,7 @@ const workloadSchema = z.discriminatedUnion('kind', [
 		actions: z.array(z.string().min(1)),
 		issues: z.string().min(1).optional(),
 		finishesSignOuts: z.literal(true).optional(),
+		memberChanges: z.literal(true).optional(),
 	}),
 	z.object({ kind: z.literal('webhook'), name: z.string().regex(WORKLOAD_NAME), actions: z.array(z.string().min(1)) }),
 	z.object({
@@ -201,6 +202,7 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 		exactAction(['links', mount, 'issuedBy'], link.issuedBy)
 	}
 	const workloads = new Set<string>()
+	let hearing: string | null = null
 	for (const [index, workload] of (schema.workloads ?? []).entries()) {
 		if (schema.contract !== true) {
 			issues.push({ path: ['workloads', index, 'kind'], message: 'only a contract application declares workloads' })
@@ -212,6 +214,15 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 			// A job runs without a person, so it alone holds such an action by itself.
 			if (workload.kind === 'job' && relationOnly.includes(action)) continue
 			exactAction(['workloads', index, 'actions', position], action)
+		}
+		if (workload.kind === 'job' && workload.memberChanges === true) {
+			if (hearing !== null) {
+				issues.push({
+					path: ['workloads', index, 'memberChanges'],
+					message: `one job hears of access changes: ${quote(hearing)} and ${quote(workload.name)} both declare memberChanges`,
+				})
+			}
+			hearing ??= workload.name
 		}
 		if (workload.kind === 'job' && workload.issues !== undefined) {
 			const link = Object.hasOwn(schema.links ?? {}, workload.issues) ? schema.links?.[workload.issues] : undefined

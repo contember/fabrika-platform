@@ -101,6 +101,12 @@ export const issueLinkSchema = z.object({ ...caller, mount: z.string(), chain: z
 	rejectRpcInput,
 )
 export const revokeLinkSchema = z.object({ ...caller, id: z.string() }).catch(rejectRpcInput)
+export const memberChangesSchema = z.object({
+	...caller,
+	since: z.number().int().nonnegative().nullable(),
+	after: z.string().optional(),
+	limit: z.number().finite().optional(),
+}).catch(rejectRpcInput)
 export const signOutSchema = z.object({
 	...caller,
 	id: z.string(),

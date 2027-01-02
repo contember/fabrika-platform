@@ -24,10 +24,21 @@ export {
 	type ScanObject,
 	type ScanVerdict,
 } from '../files/scan'
+export { MEMBER_CHANGES_JOB } from '../jobs/member-changes'
 export { crashEnvelope, type OperationsReport, type OperationsReporter, reportEnvelope } from '../jobs/report'
 export { type ContractJobs, type JobClock, JobError, type JobFailureCode, type JobRunOptions, type JobRunResult } from '../jobs/runner'
 export { secretScrubber } from '../jobs/scrub'
-export type { AppMail, AppMailMessage, JobContext, JobHandler, JobHandlersOf, JobPrincipal } from '../jobs/types'
+export type {
+	AppMail,
+	AppMailMessage,
+	HandledMemberChanges,
+	JobContext,
+	JobHandler,
+	JobHandlersOf,
+	JobPrincipal,
+	MemberChange,
+	PendingMemberChanges,
+} from '../jobs/types'
 export { LINK_BOOTSTRAP_SCRIPT } from './anonymous'
 export { boot, BootError, type BootOptions, type ContractApp } from './boot'
 export { readBoundedBytes, REQUEST_BUDGET_MS } from './bounded'

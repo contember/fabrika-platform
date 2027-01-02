@@ -2009,7 +2009,8 @@ async function applyNarrowing(
 	const needsConsent = (access.schema.consentActions ?? []).length > 0
 	const write = async (schema: AppSchema, what: string): Promise<void> => {
 		try {
-			const input = { app: appEnvironmentId(run.app_id, run.env), schema, signal }
+			// The keys of the version to come are issued already, and what is written here may not need them.
+			const input = { app: appEnvironmentId(run.app_id, run.env), schema, beforePublish: true, signal }
 			await writeIamSchema(iamSchema, needsConsent ? { ...input, needsConsent } : input, log)
 		} catch (error) {
 			signal.throwIfAborted()

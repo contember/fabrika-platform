@@ -233,6 +233,7 @@ describe('the wakes migration', () => {
 			'fabrika/0011_notification_reads.sql',
 			'fabrika/0012_sign_outs.sql',
 			'fabrika/0013_live_changes.sql',
+			'fabrika/0014_member_changes.sql',
 		])
 		const migrated = frameworkTablesOf(connected(tables, { database: openSqlite(storage), capabilities: new TestAuthority() }).database).wakes
 		const due = at(MINUTE)

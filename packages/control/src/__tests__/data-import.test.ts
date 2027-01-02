@@ -30,6 +30,13 @@ describe('the rows beyond the migrations', () => {
 		expect(rowsBeyondMigrations([ledger, notes], seeded)).toEqual(['roles'])
 	})
 
+	test("what a serving application records without anybody's request does not count: jobs' schedules, and who has access to it", () => {
+		const recorded = ['fabrika_wakes', 'fabrika_member_cursor', 'fabrika_member_states'].map((name) => ({ name, rows: 3, hash: hash(name) }))
+		expect(rowsBeyondMigrations([...seeded, ...recorded], seeded)).toEqual([])
+		expect(rowsBeyondMigrations([...seeded, ...recorded], [...seeded, ...recorded.map((table) => ({ ...table, rows: 0, hash: OPS_EMPTY_TABLE_HASH }))]))
+			.toEqual([])
+	})
+
 	test('a seed whose time-defaulted column differs counts by its stable hash when both sides state one, by its full hash otherwise', () => {
 		const statuses = { name: 'statuses', rows: 2, hash: hash('seeded at boot'), stableHash: hash('seed without its time') }
 		const later = { ...statuses, hash: hash('seeded a second later') }

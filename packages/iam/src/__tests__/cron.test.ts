@@ -44,6 +44,7 @@ const SWEPT_TABLES = [
 	'terminal_identifications',
 	'passkey_challenges',
 	'email_sign_in_attempts',
+	'app_access_changes',
 ] as const
 
 function counts(sqlite: Database): Record<string, number> {
@@ -284,6 +285,11 @@ async function seedBothSides(h: Harness): Promise<string> {
 		})
 	}
 
+	// app_access_changes: an erased person's row goes 30 days after the erasure; a living person's stays, however old.
+	for (const [id, changedAt] of [['erased-old', NOW - 31 * DAY], ['erased-recent', NOW - 29 * DAY], [principal, NOW - 400 * DAY]] as const) {
+		h.sqlite.run(`INSERT INTO app_access_changes (app, principal_id, changed_at) VALUES ('notes@prod', ?, ?)`, [id, changedAt])
+	}
+
 	return principal
 }
 
@@ -318,6 +324,7 @@ describe('runIamMaintenance', () => {
 			terminal_identifications: 2,
 			passkey_challenges: 2,
 			email_sign_in_attempts: 2,
+			app_access_changes: 3,
 		})
 
 		const settled: Promise<unknown>[] = []
@@ -344,6 +351,7 @@ describe('runIamMaintenance', () => {
 			terminal_identifications: 1,
 			passkey_challenges: 1,
 			email_sign_in_attempts: 1,
+			app_access_changes: 2,
 		})
 	})
 
@@ -374,6 +382,7 @@ describe('runIamMaintenance', () => {
 			terminal_identifications: 1,
 			passkey_challenges: 1,
 			email_sign_in_attempts: 1,
+			app_access_changes: 2,
 		})
 	})
 })

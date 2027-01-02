@@ -1,5 +1,6 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { PasswordRepository } from './password-db'
+import { AccessChangeRepository } from './repositories/access-changes'
 import { AppSchemaRepository } from './repositories/app-schema'
 import { AuditRepository, AuditWriter, type SqlDialect } from './repositories/audit'
 import { InstallationBrandRepository } from './repositories/brand'
@@ -26,6 +27,7 @@ import { SignOutRepository } from './repositories/sign-outs'
 import { TerminalRepository } from './repositories/terminals'
 import { WorkloadRepository } from './repositories/workloads'
 
+export { AccessChangeRepository } from './repositories/access-changes'
 export {
 	type AppActionRow,
 	type AppMembersRow,
@@ -153,6 +155,7 @@ export interface IamRepositories {
 	scim: ScimRepository
 	revocations: RevocationRepository
 	signOuts: SignOutRepository
+	accessChanges: AccessChangeRepository
 }
 
 /**
@@ -197,6 +200,7 @@ export function createIamRepositories(
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),
 		signOuts: replacements.signOuts ?? new SignOutRepository(db, writer),
+		accessChanges: replacements.accessChanges ?? new AccessChangeRepository(db),
 	}
 }
 

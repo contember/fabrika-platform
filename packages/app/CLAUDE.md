@@ -335,6 +335,7 @@ src/
                       durable wakes (JobScheduler)
     types.ts          JobContext, JobHandler, JobHandlersOf: handlers.jobs.<name>
     runner.ts         bindJobs, the run: lease, attempts, timeout, retries, reports, a site's kick; the framework's own jobs
+    member-changes.ts who lost access (ADR-0111): the framework's job that asks IAM, and ctx/tx.memberChanges
     schedule.ts       five-field cron in UTC: the due minutes and the period
     report.ts         the Operations reporter: job runs, request failures and crashes as error events to its ingest
     exception.ts      a thrown value as Sentry exception values: type, message, parsed frames, cause chain, bounded
@@ -1327,6 +1328,23 @@ vocabulary (`packages/db/CLAUDE.md`).
   failed temporary file, after which clamscan may still answer OK; `--tempdir` is the batch directory. Every write of
   the batch is awaited: Bun reports a full disk to no other caller, and a cut file would come back clean. `boot` without a
   scanner still serves: the scan job reports `scanner_missing` and leaves every file quarantined.
+
+## Who lost access
+
+- **`MEMBER_CHANGES_JOB` is a framework job that exists only for a contract whose job declares `memberChanges`** (ADR-0111,
+  `jobs/member-changes.ts`). It asks IAM with that job's credential over the membership transport. A page is recorded, and
+  the job's kick written as a durable wake, in one transaction fenced by the reading's own lease; the cursor moves only
+  after the last page, to IAM's clock from before the first. Keep that order: each step may be the last one a process
+  makes (`member-changes.test.ts` crashes between every two, and runs random orders of changes, outages and crashes).
+- **A change is marked in the transaction that handled it** (`tx.memberChanges.done`), and only while it is the person's
+  newest. Nothing else marks one, and the reading never deletes one that waits.
+- An IAM that does not answer fails no run: the cursor stays, and Operations hears after 15 minutes without a whole
+  reading, so the daily listing failing alone is heard of too. IAM's error is logged as a fixed code, since its text may
+  quote an address.
+- **Only IAM's word makes a person `erased`; absence from a listing never does**, not of one person and not after any time:
+  the job that hears `erased` deletes, and another IAM or an old backup of ours looks the same (ADR-0111 point 8). The person
+  keeps its state and Operations hears daily (`MemberListingDoubted`), one issue per set of missing people. People already
+  known to be erased are missing as expected; once handled, their ids go.
 
 ## The typed client and the test kit
 

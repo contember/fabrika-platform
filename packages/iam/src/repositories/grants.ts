@@ -1,5 +1,6 @@
 import { ID_SET, idSet, type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
+import { accessChange } from './access-changes'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import type { GrantRequestRow } from './grant-requests'
 import { ordinaryActionsGuard, ordinaryActionsStatements, RefusedWriteError, relationOnlyRefusal, schemaLock } from './ordinary-actions'
@@ -322,6 +323,11 @@ export class GrantRepository {
 			sql: '(SELECT grant_revision FROM principals WHERE id = ?) = ?',
 			binds: [first.principal_id, read.grantRevision + 1],
 		}
+		const recorded = [
+			queryStatement(this.db, accessChange({ grants: { sql: '(g.id = ? OR g.scope_set = ?)', binds: [id, id] } })),
+			// The new rows keep the creation time, so an expired grant extended, or one moved to another application, is recorded.
+			...(input.app == null ? [] : [queryStatement(this.db, accessChange({ person: input.principalId, givenAt: input.app }))]),
+		]
 		const removal = this.db
 			.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND ${guard.sql}`)
 			.bind(id, id, ...guard.binds)
@@ -333,8 +339,9 @@ export class GrantRepository {
 			.bind(`grant-set:${id}`, ...guard.binds, id, id)
 		const leading = [
 			grantRemovalStatement(this.db, { principalId: first.principal_id }),
-			removal,
 			...schemaLock(this.db, this.writer.dialect, input),
+			...recorded,
+			removal,
 		]
 		let results: SqlQueryResult<GrantRow>[]
 		try {
@@ -352,8 +359,14 @@ export class GrantRepository {
 			[{ sql: 'DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND principal_id = ? RETURNING id', binds: [grantId, grantId, principalId] }],
 			audit,
 		)
-		const results = await this.db.batch([grantRemovalStatement(this.db, { principalId }), ...removal.statements])
-		return removal.rows(results, 1).length > 0
+		const leading = [
+			grantRemovalStatement(this.db, { principalId }),
+			queryStatement(
+				this.db,
+				accessChange({ grants: { sql: '(g.id = ? OR g.scope_set = ?) AND g.principal_id = ?', binds: [grantId, grantId, principalId] } }),
+			),
+		]
+		return removal.rows(await this.db.batch([...leading, ...removal.statements]), leading.length).length > 0
 	}
 
 	/** Whether `principalId` may hold this grant: it is internal, or the role is one its app declares external. */
@@ -452,7 +465,11 @@ export class GrantRepository {
 			: byPrincipal(grant.principal_id, authority.administratorId) < 0
 			? [removed, ...this.administratorLock(authority)]
 			: [...this.administratorLock(authority), removed]
-		const locks = [...principals, ...this.revisionLock(authority)]
+		const locks = [
+			...principals,
+			...this.revisionLock(authority),
+			queryStatement(this.db, accessChange({ grants: { sql: 'g.id = ?', binds: [grant.id] } })),
+		]
 		return removal.rows(await this.db.batch([...locks, ...removal.statements]), locks.length).length > 0
 	}
 
@@ -555,6 +572,16 @@ export class GrantRepository {
 		let changes: SqlChange[]
 		const leading: SqlStatement[] = []
 		const trailing: SqlStatement[] = []
+		const recorded = (id: string): SqlStatement =>
+			queryStatement(
+				this.db,
+				accessChange({
+					grants: { sql: '(g.id = ? OR g.scope_set = ?) AND g.app = ? AND g.principal_id = ?', binds: [id, id, request.app, request.principal_id] },
+				}),
+			)
+		// Rolls the approval back, so the request stays open and its approver is told why. A revocation stores nothing. Its lock
+		// of the schema comes before the records, as in every other writer (`accessChange`).
+		const ordinary = request.kind === 'revoke' ? [] : ordinaryActionsStatements(this.db, this.writer.dialect, input)
 		if (request.kind === 'create') {
 			if (scopeValues !== null && scopeValues.length > 1) {
 				changes = this.grantSetChanges(grantId, input, guard)
@@ -581,7 +608,7 @@ export class GrantRepository {
 				const insert = this.grantChange(grantId, single, conflict, guard)
 				changes = [{ sql: insert.sql, binds: [...insert.binds, ...conflictBinds] }]
 			}
-			leading.push(claim)
+			leading.push(claim, ...ordinary)
 		} else if (request.kind === 'update') {
 			if (current === null) return { claimed: false, changed: null }
 			const [first] = current.rows
@@ -594,6 +621,10 @@ export class GrantRepository {
 			leading.push(
 				grantRemovalStatement(this.db, { principalId: request.principal_id }),
 				claim,
+				...ordinary,
+				recorded(grantId),
+				// As in `replaceGrantSet`: an expired grant extended keeps its creation time.
+				queryStatement(this.db, accessChange({ person: request.principal_id, givenAt: request.app })),
 				this.db
 					.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${unchanged.sql}`)
 					.bind(grantId, grantId, request.app, request.principal_id, ...unchanged.binds),
@@ -611,14 +642,12 @@ export class GrantRepository {
 					.bind(`grant-set:${grantId}`, ...unchanged.binds, grantId, grantId),
 			)
 		} else {
-			leading.push(grantRemovalStatement(this.db, { principalId: request.principal_id }), claim)
+			leading.push(grantRemovalStatement(this.db, { principalId: request.principal_id }), claim, recorded(grantId))
 			changes = [{
 				sql: `DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${guard.sql} RETURNING *`,
 				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds],
 			}]
 		}
-		// Rolls the approval back, so the request stays open and its approver is told why. A revocation stores nothing.
-		if (request.kind !== 'revoke') leading.push(...ordinaryActionsStatements(this.db, this.writer.dialect, input))
 		const claimAt = leading.indexOf(claim)
 		const audited = this.writer.changed(changes, audit(grantId))
 		// A claim whose change wrote nothing (no record) closes the request `failed` in the same transaction.
@@ -639,22 +668,32 @@ export class GrantRepository {
 	/** Delete a grant, after its principal's revision. */
 	async deleteGrant(id: string, audit?: AuditEventInput): Promise<boolean> {
 		const removal = this.writer.changed([{ sql: 'DELETE FROM grants WHERE id = ? RETURNING id', binds: [id] }], audit)
-		const results = await this.db.batch([grantRemovalStatement(this.db, { grantId: id }), ...removal.statements])
-		return removal.rows(results, 1).length > 0
+		const leading = [
+			grantRemovalStatement(this.db, { grantId: id }),
+			queryStatement(this.db, accessChange({ grants: { sql: 'g.id = ?', binds: [id] } })),
+		]
+		return removal.rows(await this.db.batch([...leading, ...removal.statements]), leading.length).length > 0
 	}
 
 	/** Delete all grants for a principal (revocation), after its revision (`grantRemovalStatement`). */
 	async deleteGrantsForPrincipal(principalId: string): Promise<void> {
-		const removal = this.db.prepare('DELETE FROM grants WHERE principal_id = ?').bind(principalId)
-		await this.db.batch([grantRemovalStatement(this.db, { principalId }), removal])
+		await this.db.batch([
+			grantRemovalStatement(this.db, { principalId }),
+			queryStatement(this.db, accessChange({ grants: { sql: 'g.principal_id = ?', binds: [principalId] } })),
+			this.db.prepare('DELETE FROM grants WHERE principal_id = ?').bind(principalId),
+		])
 	}
 
 	/**
-	 * Every grant of a principal, as a change an audited revocation groups with others. It moves no grant revision, so
-	 * the group must disable the principal in the same transaction, which an acceptance sees as surely (`InviterCheck`).
+	 * Every grant of a machine's principal, as the last changes an audited revocation groups with others. It moves no
+	 * grant revision, so the group must disable the principal in the same transaction, which an acceptance sees as surely
+	 * (`InviterCheck`).
 	 */
-	deleteGrantsForPrincipalChange(principalId: string): SqlChange {
-		return { sql: 'DELETE FROM grants WHERE principal_id = ? RETURNING id', binds: [principalId] }
+	deleteGrantsForPrincipalChanges(principalId: string): SqlChange[] {
+		return [
+			accessChange({ grants: { sql: 'g.principal_id = ?', binds: [principalId] } }),
+			{ sql: 'DELETE FROM grants WHERE principal_id = ? RETURNING id', binds: [principalId] },
+		]
 	}
 }
 

@@ -16,7 +16,7 @@
 // absent, unknown or expired key, 404 an unknown method, 400 an undecodable body, 405 not a POST, 503 a key lookup that
 // failed. The key is never logged.
 
-import type { IamMembershipRpc, IamSignOutRpc, IamTerminalRpc } from '@fabrika/auth-core'
+import type { IamMemberChangesRpc, IamMembershipRpc, IamSignOutRpc, IamTerminalRpc } from '@fabrika/auth-core'
 import { logError } from './log'
 import {
 	assertIdentitySchema,
@@ -28,6 +28,7 @@ import {
 	issueLinkSchema,
 	listAppMembersSchema,
 	listMembersSchema,
+	memberChangesSchema,
 	revokeLinkSchema,
 	revokeMemberSchema,
 	RpcInputError,
@@ -40,7 +41,7 @@ import type { Services } from './services'
 export const MEMBERSHIP_TRANSPORT_PREFIX = '/membership/'
 
 /** The operations an application requests on its caller's behalf, and the identifications at its terminals (ADR-0067). */
-export type MembershipTransportRpc = Omit<IamMembershipRpc, 'requestDelegation'> & IamSignOutRpc & IamTerminalRpc
+export type MembershipTransportRpc = Omit<IamMembershipRpc, 'requestDelegation'> & IamMemberChangesRpc & IamSignOutRpc & IamTerminalRpc
 
 type Operation = (rpc: MembershipTransportRpc, body: unknown, app: string) => Promise<unknown>
 
@@ -63,6 +64,7 @@ const OPERATIONS: ReadonlyMap<string, Operation> = new Map<string, Operation>([
 	['findMember', pinned((body) => findMemberSchema.parse(body), (rpc, input) => rpc.findMember(input))],
 	['issueLink', pinned((body) => issueLinkSchema.parse(body), (rpc, input) => rpc.issueLink(input))],
 	['revokeLink', pinned((body) => revokeLinkSchema.parse(body), (rpc, input) => rpc.revokeLink(input))],
+	['memberChanges', pinned((body) => memberChangesSchema.parse(body), (rpc, input) => rpc.memberChanges(input))],
 	['signOut', pinned((body) => signOutSchema.parse(body), (rpc, input) => rpc.signOut(input))],
 	['inspectIdentification', pinned((body) => inspectIdentificationSchema.parse(body), (rpc, input) => rpc.inspectIdentification(input))],
 	['assertIdentity', pinned((body) => assertIdentitySchema.parse(body), (rpc, input) => rpc.assertIdentity(input))],
