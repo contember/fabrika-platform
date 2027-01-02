@@ -757,10 +757,7 @@ export function createControlRpcRouter(
 				remove: rpc.procedure.input(mailId).require(CONTROL_ACTIONS.MAIL_MANAGE).mutation(({ ctx, input }) =>
 					controlCall(async () => {
 						const { mailRules, registry } = mailContext(ctx).repositories
-						const removed = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (lease) => {
-							lease.assertHeld()
-							return mailRules.remove(input.id)
-						})
+						const removed = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (held) => mailRules.remove(input.id, held()))
 						if (!removed) fail(404, 'mail rule not found')
 						return { ok: true }
 					})
@@ -1188,10 +1185,9 @@ async function setMailRule(c: MailUseCaseContext, input: z.infer<typeof setMailR
 		fail(400, `no application environment ${input.scope}`)
 	}
 	const { mailRules, registry } = c.repositories
-	return changingMailRules(registry.namespaceLocks(), new AbortController().signal, async (lease) => {
-		lease.assertHeld()
-		return toMailRuleDto(await mailRules.upsert({ id: uuidv7(), ...input }, nowSeconds()))
-	})
+	const rule = { id: uuidv7(), ...input }
+	const row = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (held) => mailRules.upsert(rule, nowSeconds(), held()))
+	return toMailRuleDto(row ?? fail(409, 'another mail rule is being changed; try again'))
 }
 
 async function listDataOperationsUseCase(c: DataUseCaseContext, input: DataOperationListInput): Promise<CursorList<DataOperationDto>> {

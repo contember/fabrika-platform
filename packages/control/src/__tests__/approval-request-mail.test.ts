@@ -21,6 +21,7 @@ import type { MailMessageState, MailRuleAction } from '../db'
 import { appScope } from '../iam'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureProtect } from './helpers/lock'
+import { writeMailRule } from './helpers/mail-rules'
 import { consoleTokenHeaders } from './helpers/passkeys'
 import { fakeControlProvider, providerEnvironment } from './helpers/provider'
 
@@ -111,7 +112,7 @@ async function world(options: { readonly relay?: boolean; readonly transport?: b
 		connectTransport: () => {
 			options = { ...options, transport: true }
 		},
-		rule: (scope: string, domain: string, action: MailRuleAction) => db.mailRules.upsert({ id: uuidv7(), scope, domain, action }, 1),
+		rule: (scope: string, domain: string, action: MailRuleAction) => writeMailRule(db, { id: uuidv7(), scope, domain, action }, 1),
 		decides: async (scope: string, domain: string) => (await db.mailRules.resolve(scope, domain))?.action ?? null,
 		message: async (sender: string, state: MailMessageState) => {
 			const id = uuidv7()

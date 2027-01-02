@@ -10,7 +10,7 @@ import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { runActor } from '../../../api/runs'
-import type { ControlRegistryRepository, MailMessageRow, MailRuleAction, MailRuleRow } from '../../../db'
+import type { ControlRegistryRepository, HeldLease, MailMessageRow, MailRuleAction, MailRuleRow } from '../../../db'
 import { hasMailContent } from '../../../db'
 import { type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from '../../../mail-relay/queue'
 import { changingMailRules } from '../../../mail-relay/rules'
@@ -40,7 +40,7 @@ function relayOf(c: RequestActionContext): Pick<MailRelay, 'queue' | 'sender'> {
 const ruleTarget = z.object({
 	appId: appIdField,
 	env: envField,
-	/** The rule of every application instead of this environment's own; asking for it takes a global `access.request`. */
+	/** The rule of every application instead of this environment's own; asking for it takes a global `access.request` or `mail.manage`. */
 	everyApplication: z.literal(true).optional(),
 	domain: z.string().max(253).refine((domain) => domain === EVERY || isProxyHost(domain), 'domain must be * or a lowercase domain'),
 })
@@ -97,20 +97,19 @@ async function writeAsSeen(
 	input: RuleTarget,
 	before: RuleBefore,
 	signal: AbortSignal,
-	write: () => Promise<boolean>,
+	write: (held: HeldLease) => Promise<boolean>,
 ): Promise<void> {
 	const { transport: _, ...seen } = before
-	await changingMailRules(c.repositories.registry.namespaceLocks(), signal, async (lease) => {
+	await changingMailRules(c.repositories.registry.namespaceLocks(), signal, async (held) => {
 		const same = canonicalJson(await rulesAround(c, input)) === canonicalJson(seen)
-		lease.assertHeld()
-		if (!same || !(await write())) fail(409, 'a mail rule changed while the request was executed, so nothing was done; ask again')
+		if (!same || !(await write(held()))) fail(409, 'a mail rule changed while the request was executed, so nothing was done; ask again')
 	})
 }
 
 function admitRule(c: RequestActionContext, input: RuleTarget, requester: AuthContext): void {
 	relayOf(c)
 	if (input.everyApplication === true && !requester.can(CONTROL_ACTIONS.ACCESS_REQUEST) && !requester.can(CONTROL_ACTIONS.MAIL_MANAGE)) {
-		fail(403, `a rule of every application is asked for with a global \`${CONTROL_ACTIONS.ACCESS_REQUEST}\``)
+		fail(403, `a rule of every application is asked for with a global \`${CONTROL_ACTIONS.ACCESS_REQUEST}\` or \`${CONTROL_ACTIONS.MAIL_MANAGE}\``)
 	}
 }
 
@@ -174,7 +173,8 @@ export const setMailRuleKind = requestKind<z.infer<typeof setInput>, RuleBefore>
 	execute: (c, input, execution, before) =>
 		outcomeOf(async () => {
 			const rule = { id: uuidv7(), scope: scopeOf(input), domain: input.domain, action: input.action }
-			await writeAsSeen(c, input, before, execution.signal, () => c.repositories.mailRules.replace(rule, before.current?.action ?? null, nowSeconds()))
+			await writeAsSeen(c, input, before, execution.signal, (held) =>
+				c.repositories.mailRules.replace(rule, before.current?.action ?? null, nowSeconds(), held))
 			return { scope: rule.scope, domain: rule.domain, action: rule.action }
 		}),
 	follow: async (c, input) => {
@@ -198,8 +198,8 @@ export const removeMailRuleKind = requestKind<RuleTarget, RuleBefore>({
 	execute: (c, input, execution, before) =>
 		outcomeOf(async () => {
 			const { current } = before
-			await writeAsSeen(c, input, before, execution.signal, async () =>
-				current !== null && await c.repositories.mailRules.removeAs(current.id, current.action))
+			await writeAsSeen(c, input, before, execution.signal, async (held) =>
+				current !== null && await c.repositories.mailRules.remove(current.id, held, current.action))
 			return { scope: scopeOf(input), domain: input.domain, removed: true }
 		}),
 	follow: async (c, input, _execution, before) => {
@@ -257,7 +257,7 @@ async function messageBeforeOf(c: RequestActionContext, input: MessageInput): Pr
 		attempts: row.attempts,
 		errorCode: row.error_code,
 		decidedBy: row.decided_by,
-		kept: hasMailContent(row),
+		kept: hasMailContent(row) && (await c.repositories.mailMessages.content(row)) !== null,
 		transport: relayOf(c).sender !== null,
 		requeueable: mayRequeueMail(row, relayOf(c).sender),
 	}
@@ -308,6 +308,7 @@ export const releaseMailKind = requestKind<MessageInput, MessageBefore>({
 	captureBefore: messageBeforeOf,
 	admitBefore: async (_input, before) => {
 		if ('gone' in before || before.state !== 'held') fail(409, 'the message is not held; nothing to approve')
+		if (!before.kept) fail(409, 'the text of the message is gone, so nothing could send it')
 		admitSending(before)
 	},
 	execute: (c, input) =>
@@ -338,7 +339,7 @@ export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
 	captureBefore: messageBeforeOf,
 	admitBefore: async (_input, before) => {
 		admitSending(before)
-		if ('gone' in before || !before.requeueable) {
+		if ('gone' in before || !before.requeueable || !before.kept) {
 			fail(
 				409,
 				'the message cannot be sent again: it did not fail, its outcome is unknown over a transport that could deliver it twice, or its text is gone',
@@ -357,7 +358,10 @@ export const requeueMailKind = requestKind<MessageInput, MessageBefore>({
 	follow: async (c, input, _execution, before): Promise<RequestOutcome> => {
 		const row = await messageOf(c, input)
 		// Sending again spends the attempts anew and stamps the row, so an untouched one was not sent again.
-		if (row === null || 'gone' in before || (row.state === before.state && row.attempts === before.attempts && row.updated_at === before.updatedAt)) {
+		if (
+			row === null || 'gone' in before || (row.state === before.state && row.attempts === before.attempts && row.updated_at === before.updatedAt
+				&& row.error_code === before.errorCode && row.decided_by === before.decidedBy)
+		) {
 			return { state: 'failed', error: 'the message was not sent again; ask again if it is still needed' }
 		}
 		return { state: 'executed', result: { messageId: row.id } }

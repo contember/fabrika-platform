@@ -22,6 +22,7 @@ import { handleMailRelay, MAIL_RELAY_MAX_BODY_BYTES } from '../mail-relay/handle
 import { iamMailKeyHash, type MailDispatchMessage } from '../mail-relay/queue'
 import type { InstallationMail } from '../mail-transport'
 import { createHarness, type Harness } from './helpers/harness'
+import { writeMailRule } from './helpers/mail-rules'
 import { fakeControlProvider } from './helpers/provider'
 import { unusedSourceConnection } from './helpers/source-connection'
 
@@ -129,7 +130,7 @@ async function acceptedId(response: Response): Promise<string> {
 }
 
 async function rule(harness: Harness, scope: string, domain: string, action: MailRuleAction): Promise<string> {
-	const row = await harness.repositories.mailRules.upsert({ id: crypto.randomUUID(), scope, domain, action }, NOW)
+	const row = await writeMailRule(harness.repositories, { id: crypto.randomUUID(), scope, domain, action }, NOW)
 	return row.id
 }
 
