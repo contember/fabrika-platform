@@ -202,11 +202,21 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 		}
 	})
 
-	test('a kind a person in the console asks for too always takes a passkey', () => {
+	test('a kind a person in the console asks for too always takes a passkey, and loosens neither who asks nor who decides', () => {
 		const everyone = [...PRODUCTION_REQUEST_KINDS.values()].filter((kind) => kind.everyoneAsks === true)
-		expect(everyone.map(({ kind, alwaysPasskey, requesterAction }) => ({ kind, alwaysPasskey, requesterAction }))).toEqual([
-			{ kind: 'data.originals.erase', alwaysPasskey: true, requesterAction: CONTROL_ACTIONS.DATA_MANAGE },
-		])
+		expect(everyone.map((kind) => ({
+			kind: kind.kind,
+			alwaysPasskey: kind.alwaysPasskey,
+			requesterAction: kind.requesterAction,
+			ownDecider: kind.approverMayDecide !== undefined,
+			askingTakesLess: kind.carriedOutBy !== undefined,
+		}))).toEqual([{
+			kind: 'data.originals.erase',
+			alwaysPasskey: true,
+			requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
+			ownDecider: false,
+			askingTakesLess: false,
+		}])
 	})
 
 	test('under refuse each is a 403 naming its category, before its use case runs', async () => {

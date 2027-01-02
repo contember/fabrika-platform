@@ -58,7 +58,7 @@ themselves (`isPerson`). `data` runs `fabrika env maintenance`, `restore`, `reco
 write becomes an approval request, as for a `px_` key ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
 `import` always becomes an approval request, on any environment, and the person who approves it needs
 `data.content.write` granted globally ([ADR-0099](../decisions/0099-an-environment-imports-a-dump-it-did-not-take.md)).
-`erase-originals --confirm` always becomes one too
+`erase-originals --confirm` always becomes one too, except where the environment's `data` category is `refuse`, which refuses it
 ([ADR-0113](../decisions/0113-an-installation-holds-every-application-to-its-data-jurisdiction.md) §5).
 `request` runs `fabrika control access request-grant`, `request-people`, `request-policy`, `request-policy-deletion`, `request-tools` and `request-key`, `apps delete` and `apps environments delete` with `--request`, and `register` stored as a request, and nothing else: the agent asks, and a person
 decides in the console (ADR-0083 §8). Under the default `credentialCeiling: requester` a key it asks for may hold only
