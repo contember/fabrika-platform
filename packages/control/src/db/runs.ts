@@ -81,6 +81,45 @@ export interface RunRow {
 	// `pending_access_json` is no longer read or written; the column stays until a later migration release drops it.
 }
 
+/**
+ * A run as a list answers it: without the access snapshot and the classification. On a run from before those were
+ * objects each can hold megabytes, which every listed row would carry out of the database for nobody.
+ */
+export type ListedRunRow = Omit<RunRow, 'snapshot_json' | 'classification_json'>
+
+const LISTED_RUN_COLUMNS = Object.keys(
+	{
+		id: true,
+		app_id: true,
+		env: true,
+		ref: true,
+		commit_sha: true,
+		trigger: true,
+		status: true,
+		exit_code: true,
+		log_key: true,
+		created_at: true,
+		started_at: true,
+		finished_at: true,
+		external_run_id: true,
+		provider_state_json: true,
+		cancel_requested_at: true,
+		actor: true,
+		approval_json: true,
+		superseded_by: true,
+		migration_barrier: true,
+		lane: true,
+		by_person: true,
+		request_json: true,
+		park_reason: true,
+		approval_deadline: true,
+		partial_approval_json: true,
+		failure_cause: true,
+		handed_workload_variables: true,
+		deployed_at: true,
+	} satisfies Record<keyof ListedRunRow, true>,
+).map((column) => `r.${column}`).join(', ')
+
 /** One workload key a run handed: the record it is kept under and the variables it travels as. */
 export interface HandedWorkloadSlot {
 	readonly kind: WorkloadKind
@@ -354,7 +393,7 @@ export class RunRepository {
 	 * individual mint — two runs created in the SAME millisecond still order by which was created
 	 * first. That is what makes `before` a sound keyset cursor: no page can skip or repeat a row.
 	 */
-	async listRuns(filter: { appId?: string; env?: string; statuses?: RunStatus[]; before?: string; limit: number }): Promise<RunRow[]> {
+	async listRuns(filter: { appId?: string; env?: string; statuses?: RunStatus[]; before?: string; limit: number }): Promise<ListedRunRow[]> {
 		const where: string[] = []
 		const binds: (string | number)[] = []
 		if (filter.appId !== undefined) {
@@ -374,9 +413,9 @@ export class RunRepository {
 			where.push(`status IN (${filter.statuses.map(() => '?').join(', ')})`)
 			binds.push(...filter.statuses)
 		}
-		const sql = `SELECT * FROM runs${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`
+		const sql = `SELECT ${LISTED_RUN_COLUMNS} FROM runs r${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`
 		binds.push(filter.limit)
-		const { results } = await this.d1.prepare(sql).bind(...binds).all<RunRow>()
+		const { results } = await this.d1.prepare(sql).bind(...binds).all<ListedRunRow>()
 		return results
 	}
 
@@ -384,16 +423,16 @@ export class RunRepository {
 	 * Per registered app environment, its newest finished run when that run failed, newest first. A later finished run
 	 * supersedes a failure; a run still in flight does not. A deleted environment has nothing left to fix.
 	 */
-	async listLatestFailedRuns(): Promise<RunRow[]> {
+	async listLatestFailedRuns(): Promise<ListedRunRow[]> {
 		const { results } = await this.d1
-			.prepare(`SELECT r.* FROM runs r
+			.prepare(`SELECT ${LISTED_RUN_COLUMNS} FROM runs r
 				JOIN app_envs e ON e.app_id = r.app_id AND e.env = r.env
 				WHERE r.status = 'failed'
 					AND NOT EXISTS (SELECT 1 FROM runs later
 						WHERE later.app_id = r.app_id AND later.env = r.env AND later.id > r.id
 							AND later.status IN ('succeeded', 'failed'))
 				ORDER BY r.id DESC`)
-			.all<RunRow>()
+			.all<ListedRunRow>()
 		return results
 	}
 

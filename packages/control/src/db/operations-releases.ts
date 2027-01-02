@@ -12,7 +12,12 @@ export interface OperationsReleaseSyncRow {
 	last_error: string | null
 }
 
-export interface TerminalOperationsReleaseRow extends OperationsReleaseSyncRow, RunRow {}
+/** A release beside what its repair reads of the run; the scan pages through every terminal run, so never its documents. */
+export interface TerminalOperationsReleaseRow
+	extends OperationsReleaseSyncRow, Pick<RunRow, 'id' | 'app_id' | 'env' | 'status' | 'external_run_id' | 'finished_at'>
+{}
+
+const TERMINAL_RELEASE_COLUMNS = 's.*, r.id, r.app_id, r.env, r.status, r.external_run_id, r.finished_at'
 
 export const TERMINAL_RELEASE_REPAIR_DIAGNOSTIC = 'operations terminal release repair requires valid frozen context'
 
@@ -56,7 +61,7 @@ export class OperationsReleaseRepository {
 	}
 
 	async listTerminalPage(after: string, boundary: string, limit: number): Promise<TerminalOperationsReleaseRow[]> {
-		const { results } = await this.db.prepare(`SELECT s.*, r.* FROM operations_release_sync s
+		const { results } = await this.db.prepare(`SELECT ${TERMINAL_RELEASE_COLUMNS} FROM operations_release_sync s
 			JOIN runs r ON r.id = s.run_id
 			WHERE r.status IN ('succeeded', 'failed') AND s.run_id > ? AND s.run_id <= ?
 			ORDER BY s.run_id LIMIT ?`).bind(after, boundary, limit).all<TerminalOperationsReleaseRow>()
@@ -64,7 +69,7 @@ export class OperationsReleaseRepository {
 	}
 
 	async getTerminal(runId: string): Promise<TerminalOperationsReleaseRow | null> {
-		return this.db.prepare(`SELECT s.*, r.* FROM operations_release_sync s JOIN runs r ON r.id = s.run_id
+		return this.db.prepare(`SELECT ${TERMINAL_RELEASE_COLUMNS} FROM operations_release_sync s JOIN runs r ON r.id = s.run_id
 			WHERE s.run_id = ? AND r.status IN ('succeeded', 'failed')`).bind(runId).first<TerminalOperationsReleaseRow>()
 	}
 

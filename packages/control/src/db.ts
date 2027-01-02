@@ -140,6 +140,7 @@ export {
 export type { RunDocumentCache } from './db/run-documents'
 export {
 	type HandedWorkloadSlot,
+	type ListedRunRow,
 	parseHandedWorkloadVariables,
 	parseProviderJson,
 	type RunningVersionRecord,
