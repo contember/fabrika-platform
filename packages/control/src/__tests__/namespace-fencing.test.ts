@@ -74,6 +74,28 @@ test('a write under a second lease lands only while that one is held too', async
 	sqlite.close()
 })
 
+test('a takeover that lost the lease over its resource records nothing, also where its id was taken meanwhile', async () => {
+	const { db, clock, locks, sqlite } = await fixture()
+	const second = await acquireLease(locks, 'namespace-resource', clock)
+	if (second === null) throw new Error('lease missing')
+	const fence = second.fence()
+	const expired = { key: second.key, fence: { ...fence, nowMs: fence.nowMs + LEASE_TTL_MS } }
+	const takeover = (id: string, held: typeof expired) =>
+		db.registry.createDeploymentNamespaceWithResourceClaims(
+			{ id, env: 'prod', provider: 'test', exclusiveAppId: null, providerTargetJson: '{"taken":true}' },
+			['service:proxy'],
+			held,
+		)
+	await expect(takeover('ns', expired)).rejects.toThrow('the lease over the resource was lost')
+	await expect(takeover('other', expired)).rejects.toThrow('the lease over the resource was lost')
+	expect(await db.registry.getDeploymentNamespace('other')).toBeNull()
+	expect(await db.registry.listNamespaceResourceClaims('ns')).toEqual([])
+	await takeover('other', { key: second.key, fence })
+	expect((await db.registry.listNamespaceResourceClaims('other')).map((claim) => claim.resource_key)).toEqual(['service:proxy'])
+	await second.release()
+	sqlite.close()
+})
+
 test('a namespace write acquires the claims of its target under the same fence, or lands nothing', async () => {
 	const { db, clock, locks, sqlite } = await fixture()
 	const row = await db.registry.getDeploymentNamespace('ns')

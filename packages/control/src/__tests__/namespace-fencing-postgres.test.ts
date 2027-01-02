@@ -130,7 +130,7 @@ describe.skipIf(!hasPostgres)('namespace fencing on Postgres', () => {
 				expect(await takeover).toBe(true)
 				if (id === 'adopted') {
 					expect(await registry.deleteDeploymentNamespaceWithResourceClaims(id)).not.toBeNull()
-					await expect(write(200, '{"stale":true}')).rejects.toThrow()
+					await expect(write(200, '{"stale":true}')).rejects.toThrow('the lease over the resource was lost')
 					expect(await registry.getDeploymentNamespace(id)).toBeNull()
 				} else {
 					expect(await write(200, '{"stale":true}')).toBe(false)

@@ -520,10 +520,11 @@ export class ControlRegistryRepository {
 				ownerAppId: null,
 				ownerEnv: null,
 				resourceKeys,
-			}),
+			}, held),
 		])
 		const inserted = results[held === undefined ? 0 : 1]?.results ?? []
 		const namespace = inserted[0]
+		if (held !== undefined && namespace === undefined) throw new Error('the lease over the resource was lost, so no namespace was recorded')
 		if (namespace === undefined || !('state' in namespace) || inserted.length !== 1) {
 			throw new Error('expected one row from a deployment namespace insert')
 		}
@@ -612,7 +613,11 @@ export class ControlRegistryRepository {
 					also.fence.holder,
 					also.fence.nowMs,
 				),
-			...this.namespaceResourceClaimStatements(owner, { createdAt: input.createdAt, providerTargetJson: input.providerTargetJson, fence: input.fence }),
+			...this.namespaceResourceClaimStatements(owner, {
+				key,
+				fence: input.fence,
+				row: { createdAt: input.createdAt, providerTargetJson: input.providerTargetJson },
+			}),
 		]
 		const results = await this.withNamespaceResourceClaimConflict(owner, () => this.d1.batch<{ id: string } | NamespaceResourceClaimRow>(statements))
 		return (results[input.alsoHeld === undefined ? 1 : 2]?.results.length ?? 0) > 0
@@ -660,9 +665,9 @@ export class ControlRegistryRepository {
 					input.fence.nowMs,
 				),
 			...this.namespaceResourceClaimStatements(owner, {
-				createdAt: input.createdAt,
-				providerTargetJson: input.to.providerTargetJson,
+				key: namespaceLeaseKey(input.id),
 				fence: input.fence,
+				row: { createdAt: input.createdAt, providerTargetJson: input.to.providerTargetJson },
 			}),
 		]
 		const results = await this.withNamespaceResourceClaimConflict(
@@ -1210,24 +1215,28 @@ export class ControlRegistryRepository {
 	}
 
 	/**
-	 * With `fenced`, each claim lands only while the row of that identity stores the target the claims belong to and its
-	 * lease holder still holds it: placed after the row's write, a write the fence or its guard refused acquires nothing.
+	 * With `fenced`, each claim lands only while the lease is held and, for a row that is changed, the `row` of that identity
+	 * stores the target the claims belong to: placed after the row's write, a write the fence or its guard refused acquires nothing.
 	 */
 	private namespaceResourceClaimStatements(
 		input: NamespaceResourceClaimOwner,
-		fenced?: { createdAt: number; providerTargetJson: string; fence: LeaseFence },
+		fenced?: { readonly key: string; readonly fence: LeaseFence; readonly row?: { readonly createdAt: number; readonly providerTargetJson: string } },
 	): SqlStatement[] {
 		if ((input.ownerAppId === null) !== (input.ownerEnv === null)) {
 			throw new Error('namespace resource claim owner app and environment must both be set or both be null')
 		}
+		const row = fenced?.row
 		const source = fenced === undefined
 			? 'VALUES (?, ?, ?, ?)'
 			: `SELECT ?, ?, ?, ?
-				WHERE EXISTS (SELECT 1 FROM deployment_namespaces WHERE id = ? AND created_at = ? AND provider_target_json = ?)
-					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)`
-		const guard = fenced === undefined
-			? []
-			: [input.namespaceId, fenced.createdAt, fenced.providerTargetJson, namespaceLeaseKey(input.namespaceId), fenced.fence.holder, fenced.fence.nowMs]
+				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
+					${row === undefined ? '' : 'AND EXISTS (SELECT 1 FROM deployment_namespaces WHERE id = ? AND created_at = ? AND provider_target_json = ?)'}`
+		const guard = fenced === undefined ? [] : [
+			fenced.key,
+			fenced.fence.holder,
+			fenced.fence.nowMs,
+			...(row === undefined ? [] : [input.namespaceId, row.createdAt, row.providerTargetJson]),
+		]
 		return [...new Set(input.resourceKeys)].sort().map((resourceKey) =>
 			this.d1
 				.prepare(`INSERT INTO namespace_resource_claims (
