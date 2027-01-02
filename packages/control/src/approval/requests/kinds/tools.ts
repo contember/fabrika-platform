@@ -25,6 +25,8 @@ const toolsBefore = z.object({
 	protected: z.boolean(),
 	/** The tools the contract now in force declares, each in the words of the access page. Of a dev environment: each workspace's own. */
 	tools: z.array(z.string()),
+	/** What declares tools this Control cannot read now: serving them is not asked for, since the page could not name them. */
+	unreadable: z.array(z.string()),
 	/** Served through its workspaces, each by the contract of its own version. */
 	dev: z.boolean(),
 })
@@ -34,19 +36,27 @@ const toolsIn = (snapshot: AccessSnapshot): string[] =>
 		noteFacts.filter(({ topic }) => topic === 'tool').map(({ text }) => `\`${id}\`: ${text}`)
 	)
 
-async function toolsOf(c: RequestKindContext, row: AppEnvRow): Promise<string[]> {
-	if (row.kind !== 'dev') return toolsIn(approvedSnapshot(row).snapshot)
+/** The tools of each version a request can name, and where one is published whose snapshot cannot be read now. */
+async function toolsOf(c: RequestKindContext, row: AppEnvRow): Promise<{ tools: string[]; unreadable: string[] }> {
 	const tools: string[] = []
+	const unreadable: string[] = []
+	if (row.kind !== 'dev') {
+		try {
+			tools.push(...toolsIn(approvedSnapshot(row).snapshot))
+		} catch {
+			unreadable.push(`${row.app_id}@${row.env}`)
+		}
+		return { tools, unreadable }
+	}
 	for (const sandbox of await c.repositories.devSandboxes.listByEnvironment(row.app_id, row.env)) {
 		try {
 			const publication = await workspacePublication(c.repositories, sandbox)
 			if (publication !== null) tools.push(...toolsIn(publication.snapshot).map((tool) => `workspace ${sandbox.workspace_id}, ${tool}`))
 		} catch {
-			// The proxy leaves such a workspace out too (`routedSandboxes`), and stopping must not wait for it.
-			tools.push(`workspace ${sandbox.workspace_id}: what it declares cannot be read, so it is not served`)
+			unreadable.push(`workspace ${sandbox.workspace_id}`)
 		}
 	}
-	return tools
+	return { tools, unreadable }
 }
 
 /** What the change does not reach yet, since the setting is stored apart from what is served. */
@@ -75,6 +85,10 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			fail(cause.httpStatus, 'the environment cannot serve tools where it runs now; who operates the installation can see why')
 		}
 	},
+	admitBefore: async ({ mcp }, { unreadable }) => {
+		if (mcp === 'off' || unreadable.length === 0) return
+		fail(409, 'the tools it would serve cannot be read now, so no page could name them to a person; ask again later')
+	},
 	captureBefore: async (c, { appId, env }) => {
 		const row = await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')
 		return {
@@ -83,7 +97,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 			mcp: appEnvMcp(row),
 			namespaceId: row.namespace_id,
 			protected: row.protected === 1,
-			tools: await toolsOf(c, row),
+			...await toolsOf(c, row),
 			dev: row.kind === 'dev',
 		}
 	},
@@ -107,14 +121,26 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		const summary = [ownText(`${serves ? 'Serve' : 'Stop serving'} the tools of ${appId}@${env} ${serves ? 'to' : 'for'} the agents people sign in`)]
 		if (before === null) return { summary, facts: [] }
 		const same = before.mcp === mcp
-		const tools = before.tools.length === 0
+		const named = before.tools.length === 0 && before.unreadable.length === 0
 			? [{
 				label: 'Tool',
 				value: ownText(
-					before.dev ? 'none: no workspace of it declared one when this was asked' : 'none: no version deployed when this was asked declares one',
+					before.dev ? 'none: no workspace of it declared one when this was asked' : 'none: the version published last when this was asked declares none',
 				),
 			}]
 			: before.tools.map((tool) => ({ label: 'Tool', value: ownText(tool) }))
+		const tools = [
+			...named,
+			...before.unreadable.map((where) => ({ label: 'Tool', value: ownText(`not known: what ${where} declares cannot be read`) })),
+			{
+				label: 'What may differ',
+				value: ownText(
+					before.dev
+						? 'a workspace that does not run now serves its tools once it does'
+						: 'these are the tools of the version published last. Where its deploy failed, an earlier one may still run and serve its own',
+				),
+			},
+		]
 		return {
 			summary,
 			facts: [
@@ -133,9 +159,13 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 							value: ownText('what a tool answers is read by the model of that agent, which this installation does not run'),
 						},
 						...tools,
-						...((before.protected && !before.dev) || before.tools.length === 0 ? [] : [{
+						...(before.tools.length === 0 ? [] : [{
 							label: 'Who checked them',
-							value: ownText('nobody had to: a version deployed here, and how its tools are described, waits for no approval'),
+							value: ownText(
+								before.protected && !before.dev
+									? `a person, unless the version was deployed before ${env} was protected or its approval modes let it through`
+									: 'nobody had to: a version deployed here, and how its tools are described, waits for no approval',
+							),
 						}]),
 						{
 							label: 'Later',

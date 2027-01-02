@@ -202,6 +202,7 @@ describe('serving tools as an approval request', () => {
 		for (const mcp of ['cli', 'off']) {
 			const page = await w.page((await w.ask(mcp)).id)
 			expect(page).toContain('Until then the proxy serves what the last deploy published')
+			expect(page).toContain('an earlier one may still run and serve its own')
 			expect(page).not.toContain('published again')
 			expect(page.includes('only a deploy of prod brings what is served in line')).toBe(mcp === 'off')
 		}
@@ -226,10 +227,12 @@ describe('serving tools as an approval request', () => {
 		await workspace('ws-two')
 		expect((await w.decide(id)).state).toBe('stale')
 		expect(await w.mode()).toBe('off')
-		// One whose snapshot this release cannot read is named, and holds nothing back.
+		// One whose snapshot cannot be read could serve what no page named, so only stopping is asked for.
 		await w.d1.prepare(`UPDATE runs SET snapshot_json = '{}' WHERE id = 'run-ws-two'`).run()
+		const refused = await status(w.ask('cli'))
+		expect([refused.status, refused.message.includes('ws-two')]).toEqual([409, false])
 		const off = await w.ask('off')
-		expect(await w.page(off.id)).toContain('workspace ws-two: what it declares cannot be read')
+		expect(await w.page(off.id)).toContain('not known: what workspace ws-two declares cannot be read')
 		expect((await w.decide(off.id)).state).toBe('executed')
 	})
 
