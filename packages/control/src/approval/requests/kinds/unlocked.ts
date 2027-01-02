@@ -131,7 +131,10 @@ export function newlyGivable(access: IamAppAccess, before: readonly CountedGrant
 				until,
 				...(was === undefined ? {} : { longer: true as const }),
 				may: [...permissions, ...through].sort(),
-				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role),
+				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role).filter((next) => {
+					const member = access.roles.get(next)?.member
+					return member === undefined || access.givenIn.has(member.scope)
+				}),
 			},
 		}]
 	}).sort((a, b) => (a.key < b.key ? -1 : 1)).map(({ given }) => given)

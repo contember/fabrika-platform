@@ -51,6 +51,11 @@ describe('what an action gained lets its holder give', () => {
 		expect(told(new Set(['workspace']))).toEqual(expect.arrayContaining([creator, ['editor', 'in any workspace', 'too']]))
 		expect(told(new Set())).toEqual(expect.arrayContaining([creator, ['editor', 'in any workspace', 'only']]))
 		expect(told(new Set())).toHaveLength(2)
+		// Nor does whoever gets a role give one that nothing gives.
+		const further = (givenIn: ReadonlySet<string>) =>
+			newlyGivable({ ...access, givenIn }, [staff], gained).find(({ where }) => where.startsWith('to themselves'))?.further
+		expect(further(new Set(['workspace']))).toEqual(['editor', 'owner'])
+		expect(further(new Set())).toEqual([])
 	})
 
 	test('a membership role counts once an assigning role, the place and every action come together, those of a relation too', () => {

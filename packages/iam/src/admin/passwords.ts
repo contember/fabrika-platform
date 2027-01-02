@@ -31,7 +31,8 @@ async function passwordUser(c: AdminContext, id: string, requireActive: boolean 
 
 /** Refuse a mail to a person whose address is no longer the one the caller read. */
 export function requireAddress({ email }: Pick<PrincipalRow, 'email'>, { email: expected }: Pick<SendLinkInput, 'email'>): void {
-	if (expected === undefined || (email !== null && normalizeEmailIdentity(email) === normalizeEmailIdentity(expected))) return
+	// The stored address is normalized already, and twice is not the same as once (`isNormalizedMailbox`).
+	if (expected === undefined || email === normalizeEmailIdentity(expected)) return
 	return fail(409, 'the person has another address by now')
 }
 

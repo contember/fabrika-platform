@@ -106,7 +106,8 @@ function unlocksOf(
 ): PolicyBefore['unlocks'] {
 	const holders = new Map(
 		grants.filter((grant) => grant.roleKey === input.key && grant.principal.type === 'user' && counts(grant))
-			.map(({ principal }) => [principal.id, principal.label]),
+			// IAM takes nothing a disabled person gives or sent, until they are enabled again.
+			.map(({ principal }) => [principal.id, `${principal.label}${principal.disabled ? ' (once enabled again)' : ''}`]),
 	)
 	return [...holders].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([principalId, label]) => {
 		const theirs = grants.filter(({ principal }) => principal.id === principalId)

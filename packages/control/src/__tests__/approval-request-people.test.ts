@@ -1442,9 +1442,18 @@ for (const backend of iamAndControl) {
 				expect(principal_id).toBe(w.ada.id)
 				expect(metadata).toContain(request.id)
 			}
+			// An address that changes when it is normalized twice is the person's own all the same.
+			const odd = 'J\u030cy@example.test'
+			const again = await w.ask({
+				invite: [{ email: odd, affiliation: 'internal' }],
+				give: [{ email: odd, role: 'staff' }],
+				mail: [{ email: odd, link: 'password' }],
+			})
+			expect((await w.decide(again.id, w.ada)).state).toBe('executed')
+			expect(w.email.messages).toHaveLength(3)
 			// A second approval of the same request mails nothing again.
 			await status(w.decide(request.id, w.ada))
-			expect(w.email.messages).toHaveLength(2)
+			expect(w.email.messages).toHaveLength(3)
 		})
 
 		test('a link that cannot be mailed stops the request before anything is done', async () => {
@@ -1523,9 +1532,15 @@ for (const backend of iamAndControl) {
 			for (const who of [w.cy, w.eve]) await w.give(who, 'staff')
 			await w.iam.principals.enableEmailSignIn(w.cy.id, 'cy@example.test')
 			const request = new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': 'token' } })
-			const empty = consoleIamApprover({ fetch: () => Promise.resolve(Response.json({ result: {} })) }, request)
-			for (const send of [empty?.sendSignInLink, empty?.sendPasswordLink]) {
-				expect(await send?.({ principalId: 'p' }).then(() => 'sent', () => 'unconfirmed')).toBe('unconfirmed')
+			const full = { delivery: 'email', email: 'cy@example.test', expiresAt: 1 }
+			const { email: _, ...nobody } = full
+			for (
+				const [result, told] of [[full, 'sent'], [{}, 'unconfirmed'], [nobody, 'unconfirmed'], [{ ...full, email: 'eve@example.test' }, 'unconfirmed']]
+			) {
+				const answering = consoleIamApprover({ fetch: () => Promise.resolve(Response.json({ result })) }, request)
+				for (const send of [answering?.sendSignInLink, answering?.sendPasswordLink]) {
+					expect(await send?.({ principalId: 'p', email: 'Cy@example.test' }).then(() => 'sent', () => 'unconfirmed')).toBe(String(told))
+				}
 			}
 			const { iamApprover } = await w.person(w.ada)
 			for (const [send, principalId] of [[iamApprover?.sendSignInLink, w.cy.id], [iamApprover?.sendPasswordLink, w.eve.id]] as const) {

@@ -4,6 +4,7 @@
 // person's console token, so IAM checks them as it checks the console.
 
 import { type InferRpcClient, RpcError } from '@fabrika/app'
+import { normalizeEmailIdentity } from '@fabrika/auth-core'
 import {
 	type CreateGrantRequest,
 	type CreatePolicyInput,
@@ -433,6 +434,10 @@ export interface IamApprover {
 	provisionRequestedKey(input: ProvisionRequestedApiKeyRequest, signal?: AbortSignal): Promise<RequestedApiKey>
 }
 
+/** IAM's answer that the link went out, to the address it was asked for. */
+const mailedSchema = ({ email }: SendLinkInput) =>
+	z.object({ email: z.string().refine((mailed) => email === undefined || mailed === normalizeEmailIdentity(email)), expiresAt: z.number() })
+
 /** The approver's IAM, over the console's IAM gateway transport; null without a console token on `request`. */
 export function consoleIamApprover(gateway: HttpService, request: Request): IamApprover | null {
 	const clientFor = consoleIamClients(gateway, request)
@@ -489,10 +494,10 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 			await client.principals.promote(input)
 		},
 		async sendPasswordLink(input) {
-			z.object({ delivery: z.literal('email') }).parse(await client.passwords.issueEnrollment(input))
+			mailedSchema(input).extend({ delivery: z.literal('email') }).parse(await client.passwords.issueEnrollment(input))
 		},
 		async sendSignInLink(input) {
-			z.object({ email: z.string(), expiresAt: z.number() }).parse(await client.emailSignIn.send(input))
+			mailedSchema(input).parse(await client.emailSignIn.send(input))
 		},
 		async createPolicy(input) {
 			await client.policies.create(input)
