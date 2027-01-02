@@ -4,7 +4,7 @@
 
 import { RpcError } from '@fabrika/app'
 import type { AuthContext } from '@fabrika/auth'
-import { type ContractArtifact, permits } from '@fabrika/auth-core'
+import { type ContractArtifact, permits, type RoleArtifact } from '@fabrika/auth-core'
 import { type ApprovalPolicy, CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
 import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
@@ -23,7 +23,7 @@ import {
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
-import { consoleIamApprover, iamGrantsReader, IamUnreachableError } from '../approval/requests/iam'
+import { consoleIamApprover, type IamAccount, type IamGrantsReader, iamGrantsReader, IamUnreachableError } from '../approval/requests/iam'
 import { appScope } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
 import { iamAndControl, iamTransport, PROVISIONING_KEY } from './helpers/iam-and-control'
@@ -34,18 +34,16 @@ import { fakeControlProvider, providerEnvironment } from './helpers/provider'
 if (!hasPostgres) console.warn(`approval-request-people.test.ts Postgres half ${skipReason}`)
 
 const CONSOLE = 'https://console.example.test'
-/** As `PEOPLE_SCHEMA` gives the roles to IAM: `staff` application-wide, `editor` in a workspace. */
+/** The roles as `PEOPLE_SCHEMA` gives them to IAM: `staff` application-wide, `editor` in a workspace. */
 const CONTRACT: ContractArtifact = {
 	...notesArtifact,
-	roles: {
-		...notesArtifact.roles,
-		staff: { grants: ['notes.read', 'notes.write', 'notes.share', 'notes.admin'], member: null },
-		support: { grants: ['notes.read', 'notes.admin'], member: null },
-		manager: {
-			grants: ['notes.read', 'notes.write', 'notes.share', 'notes.admin'],
-			member: { scope: 'workspace', assignableBy: ['owner'] },
-		},
-	},
+	roles: Object.fromEntries(
+		Object.entries(PEOPLE_SCHEMA.roles).map(([role, { permissions, member, external }]): [string, RoleArtifact] => [role, {
+			grants: permissions,
+			member: member === undefined ? null : { scope: member.scope, assignableBy: member.assignableBy ?? [] },
+			...(external === undefined ? {} : { external }),
+		}]),
+	),
 }
 
 const status = async (promise: Promise<unknown>): Promise<{ status: number; message: string }> => {
@@ -59,6 +57,14 @@ const status = async (promise: Promise<unknown>): Promise<{ status: number; mess
 }
 
 const stepsSchema = z.object({ steps: z.array(z.object({ step: z.string(), outcome: z.string(), set: z.array(z.string()).optional() })) })
+/** A reader that answers what `change` makes of each account IAM answers. */
+const withAccounts = (reader: IamGrantsReader, change: (account: IamAccount, email: string) => IamAccount): IamGrantsReader => ({
+	...reader,
+	accounts: async (emails, app, approverId) => {
+		const { people, approver } = await reader.accounts(emails, app, approverId)
+		return { people: people.map((account, index) => change(account, emails[index] ?? '')), approver }
+	},
+})
 const WS = (value: string) => ({ type: 'workspace', value })
 
 for (const backend of iamAndControl) {
@@ -74,7 +80,14 @@ for (const backend of iamAndControl) {
 			const opened = await backend.open(now, 'request_people')
 			closing = opened.close
 			const { control: db, locks, iam } = opened
-			const transport = iamTransport(iam, bootstrapAdmins)
+			const iamApp = iamTransport(iam, bootstrapAdmins)
+			const calls = { iam: 0 }
+			const transport = {
+				fetch: (request: Request) => {
+					calls.iam++
+					return iamApp.fetch(request)
+				},
+			}
 			const fixture = await membershipFixture(iam)
 			expect((await fixture.putSchema(PEOPLE_SCHEMA)).status).toBe(200)
 			expect((await fixture.putSchema(IAM_APP_SCHEMA, IAM_APP_ID)).status).toBe(200)
@@ -130,6 +143,7 @@ for (const backend of iamAndControl) {
 				const { inputDigest } = await getApprovalRequestUseCase(await person(ada), id)
 				return decideApprovalRequestUseCase(context ?? await person(who), { id, decision: 'approve', inputDigest })
 			}
+			const digestOf = async (id: string) => (await getApprovalRequestUseCase(await person(ada), id)).inputDigest
 			const shownTo = async (who: Person, id: string) => getApprovalRequestUseCase(await person(who), id)
 			const rolesOf = async (who: Pick<Person, 'id'>) =>
 				(await iam.grants.listGrants(who.id)).filter(({ app }) => app === APP)
@@ -149,6 +163,7 @@ for (const backend of iamAndControl) {
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
 			return {
 				db,
+				calls,
 				iamGrants,
 				locks,
 				iam,
@@ -164,6 +179,7 @@ for (const backend of iamAndControl) {
 				ask,
 				decide,
 				shownTo,
+				digestOf,
 				rolesOf,
 				give,
 				giveIn,
@@ -413,6 +429,65 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(related.id, w.ada, { ...await w.person(w.ada), iamGrants })).state).toBe('failed')
 		})
 
+		test('the largest request of each step stays within the calls to IAM a decision on Workers may make', async () => {
+			const w = await world()
+			await w.give(w.uma, 'staff')
+			const names = Array.from({ length: 8 }, (_, index) => `p${index}`)
+			const mail = (name: string) => `${name}@example.test`
+			const known = await Promise.all(names.map((name) => w.fixture.person(name)))
+			const calls = async (who: Person, changes: Record<string, JsonValue>) => {
+				w.calls.iam = 0
+				const { id } = await w.ask(changes)
+				const asked = w.calls.iam
+				const inputDigest = await w.digestOf(id)
+				w.calls.iam = 0
+				const decided = await decideApprovalRequestUseCase(await w.person(who), { id, decision: 'approve', inputDigest })
+				expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
+				return { asked, decided: w.calls.iam }
+			}
+			// 32 Workers at most, of which the proxy, Control and their own calls take up to 8; three stay free.
+			const within = ({ asked, decided }: { asked: number; decided: number }) => expect(Math.max(asked, decided)).toBeLessThanOrEqual(21)
+			const roles = (role: string) => names.map((name) => ({ email: mail(name), role }))
+			within(await calls(w.uma, { give: roles('staff') }))
+			within(await calls(w.uma, { change: roles('staff').map((held) => ({ ...held, to: { role: 'support' } })) }))
+			within(await calls(w.uma, { remove: roles('support').slice(0, 5) }))
+			within(await calls(w.ada, { accounts: names.map((name) => ({ email: mail(name), to: 'disabled' })) }))
+			within(
+				await calls(w.ada, {
+					invite: names.slice(0, 4).map((name) => ({ email: `new-${name}@example.test`, affiliation: 'internal' })),
+					give: names.slice(0, 4).map((name) => ({ email: mail(name), role: 'staff' })),
+				}),
+			)
+
+			expect((await status(w.ask({ remove: roles('support').slice(0, 6) }))).status).toBe(400)
+			expect((await status(w.ask({ give: roles('staff'), remove: [{ email: 'cy@example.test', role: 'support' }] }))).message).toContain(
+				'another request',
+			)
+			const [first] = known
+			if (first === undefined) throw new Error('nobody')
+			for (let index = 0; index < 8; index++) await w.give(first, 'editor', `ws-${index}`)
+			const everything = await w.ask({ remove: [{ email: mail('p0') }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, everything.id))).toContain('more roles here than one decision can take away')
+			expect((await w.decide(everything.id, w.ada)).state).toBe('failed')
+			expect(await w.rolesOf(first)).toHaveLength(9)
+		})
+
+		test('the page says which roles the role lets its holder give, and it is not given while IAM lets them give others', async () => {
+			const w = await world()
+			const told = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
+			const { description } = await w.shownTo(w.ada, told.id)
+			expect(description.steps?.[0]?.facts).toContainEqual({
+				label: 'Role staff may give others',
+				value: { text: 'editor, in a workspace (may notes.read, notes.share, notes.write)', agent: true },
+			})
+			const editor = { grants: ['notes.read', 'notes.write', 'notes.share'], member: { scope: 'workspace', assignableBy: ['owner'] } }
+			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, editor } })
+			const hidden = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, hidden.id))).toContain('or lets its holder give other roles')
+			expect((await w.decide(hidden.id, w.ada)).state).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual([])
+		})
+
 		test('an approver whose own role is taken while the request runs gives nothing more', async () => {
 			const w = await world()
 			await w.give(w.uma, 'staff')
@@ -479,7 +554,7 @@ for (const backend of iamAndControl) {
 				invitationsReceived: [],
 				moreInvitations: false,
 			}
-			const links = { ...w.agent, iamGrants: { ...w.iamGrants, accountReach: () => Promise.resolve(reach) } }
+			const links = { ...w.agent, iamGrants: withAccounts(w.iamGrants, (account) => ({ ...account, reach })) }
 			const request = await createApprovalRequestUseCase(links, { kind: 'people', input: { appId: 'notes', env: 'prod', ...give } })
 			const page = JSON.stringify((await w.shownTo(w.ada, request.id)).description)
 			expect(page).toContain('share links at notes@prod')
@@ -547,10 +622,10 @@ for (const backend of iamAndControl) {
 
 		test('more open invitations than the page can name give nothing', async () => {
 			const w = await world()
-			const iamGrants = {
-				...w.iamGrants,
-				accountReach: async (email: string) => ({ ...await w.iamGrants.accountReach(email), moreInvitations: email.startsWith('cy@') }),
-			}
+			const iamGrants = withAccounts(
+				w.iamGrants,
+				({ person, reach }, email) => ({ person, reach: { ...reach, moreInvitations: email.startsWith('cy@') } }),
+			)
 			const give = ['eve', 'cy'].map((name) => ({ email: `${name}@example.test`, role: 'staff' }))
 			const request = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'people', input: { appId: 'notes', env: 'prod', give } })
 			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('more open invitations than one request can show')
@@ -644,7 +719,7 @@ for (const backend of iamAndControl) {
 				sweepApprovalRequests({
 					repositories: w.db,
 					lock: w.locks,
-					iamGrants: { ...w.iamGrants, personByEmail: () => Promise.resolve(null) },
+					iamGrants: { ...withAccounts(w.iamGrants, ({ reach }) => ({ person: null, reach })), personByEmail: () => Promise.resolve(null) },
 					provider: fakeControlProvider,
 					now: () => Math.floor(Date.now() / 1000) + 3600,
 				})
@@ -846,12 +921,9 @@ for (const backend of iamAndControl) {
 				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
 				give: [{ email: 'new@example.test', role: 'staff' }],
 			})
-			const personByEmail = async (email: string, app: string) => {
-				const person = await w.iamGrants.personByEmail(email, app)
-				return person === null ? null : { ...person, emailSignIn: true }
-			}
+			const iamGrants = withAccounts(w.iamGrants, ({ person, reach }) => ({ person: person === null ? null : { ...person, emailSignIn: true }, reach }))
 			const ada = await w.person(w.ada)
-			expect((await w.decide(request.id, w.ada, { ...ada, iamGrants: { ...w.iamGrants, personByEmail } })).state).toBe('failed')
+			expect((await w.decide(request.id, w.ada, { ...ada, iamGrants })).state).toBe('failed')
 			expect((await w.byEmail('new@example.test'))?.grants).toEqual([])
 		})
 
@@ -887,12 +959,11 @@ for (const backend of iamAndControl) {
 			const dan = await w.fixture.person('dan')
 			await w.give(dan, 'staff')
 			await w.iam.principals.disablePrincipal(dan.id)
-			const personByEmail = async (email: string, app: string) => {
-				const person = await w.iamGrants.personByEmail(email, app)
-				const roleVia = { owner: ['notes.write'], author: ['notes.read'] }
-				return person === null ? null : { ...person, everywhere: person.everywhere.map((grant) => ({ ...grant, roleVia })) }
-			}
-			const iamGrants = { ...w.iamGrants, personByEmail }
+			const roleVia = { owner: ['notes.write'], author: ['notes.read'] }
+			const iamGrants = withAccounts(w.iamGrants, ({ person, reach }) => ({
+				person: person === null ? null : { ...person, everywhere: person.everywhere.map((grant) => ({ ...grant, roleVia })) },
+				reach,
+			}))
 			const input = { appId: 'notes', env: 'prod', accounts: [{ email: 'dan@example.test', to: 'enabled' }] }
 			const request = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'people', input })
 			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('notes.read through author')
@@ -912,12 +983,8 @@ for (const backend of iamAndControl) {
 			)
 			if (ended === null) throw new Error('no approver')
 			let given = 0
-			const administration = () => given === 0 ? iamApprover.administration() : ended.administration()
-			const createGrant = (input: Parameters<typeof iamApprover.createGrant>[0]) => {
-				given++
-				return iamApprover.createGrant(input)
-			}
-			const decided = await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, administration, createGrant } })
+			const createGrant = (input: Parameters<typeof iamApprover.createGrant>[0]) => (given++ === 0 ? iamApprover : ended).createGrant(input)
+			const decided = await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, createGrant } })
 			expect(decided.state).toBe('failed')
 			expect((await w.shownTo(w.ada, request.id)).error).toContain('your console session ended meanwhile')
 			expect([await w.rolesOf(w.cy), await w.rolesOf(w.eve)]).toEqual([['staff'], []])

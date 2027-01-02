@@ -3,6 +3,7 @@
 // theirs as the approver's console grants, and deploys. Mostly the refusals: who may not confirm it, and what of the
 // people or the commit stops it with nothing done. Both halves of `iamAndControl`.
 
+import { RpcError } from '@fabrika/app'
 import { type AuthContext, ReconcileSchemaError } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, CONTROL_ACTIONS, PERMISSIVE_POLICY, STRICT_POLICY } from '@fabrika/control-contract'
@@ -91,7 +92,15 @@ for (const backend of iamAndControl) {
 			const opened = await backend.open(now, 'request_access')
 			closing = opened.close
 			const { control: db, locks, iam } = opened
-			const transport = iamTransport(iam)
+			const iamApp = iamTransport(iam)
+			/** Calls that leave Control for IAM's Worker, its audit rows included. */
+			const calls = { iam: 0 }
+			const transport = {
+				fetch: (request: Request) => {
+					calls.iam++
+					return iamApp.fetch(request)
+				},
+			}
 			const people = await membershipFixture(iam)
 			await iam.handoff.setReturnOrigins(CONSOLE_APP, [CONSOLE])
 			const administrator = async (name: string): Promise<Person> => {
@@ -156,7 +165,10 @@ for (const backend of iamAndControl) {
 				principal: { id, type: 'user', label: `${id} label` },
 				can: (action, scope) => permits(grants.map((grant) => ({ ...grant, source: 'grant' as const })), action, scope),
 				scopedTo: () => null,
-				audit: () => Promise.resolve(),
+				audit: () => {
+					calls.iam++
+					return Promise.resolve()
+				},
 			})
 			/** A person in the console who may do everything in Control; what they administer in IAM is IAM's to say. */
 			async function person(who: Person): Promise<ApprovalRequestContext> {
@@ -229,6 +241,7 @@ for (const backend of iamAndControl) {
 			}
 			return {
 				approveRun,
+				calls,
 				iamAdmin,
 				db,
 				locks,
@@ -289,6 +302,27 @@ for (const backend of iamAndControl) {
 
 			expect(await w.deploy(w.state.queued[0] ?? '')).toMatchObject({ status: 'succeeded' })
 			expect(await w.rolesAt(w.cy)).toHaveLength(2)
+		})
+
+		test('the largest request stays within the calls to IAM a decision on Workers may make', async () => {
+			const w = await world()
+			const names = Array.from({ length: 6 }, (_, index) => `p${index}`)
+			for (const name of names) await w.people.person(name)
+			const grants = names.map((name) => ({ email: `${name}@example.test`, role: 'staff' }))
+			const variables = names.map((_, index) => ({ name: `V${index}`, value: 'v', notSecret: true }))
+			const setup = (input: Record<string, JsonValue>) => createApprovalRequestUseCase(w.agent, { kind: 'setup', input: { ...SETUP(grants), ...input } })
+			w.calls.iam = 0
+			const request = await setup({ variables })
+			const asked = w.calls.iam
+			const { inputDigest } = await getApprovalRequestUseCase(await w.person(w.ada), request.id)
+			w.calls.iam = 0
+			const decided = await decideApprovalRequestUseCase(await w.person(w.ada), { id: request.id, decision: 'approve', inputDigest })
+			expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
+			// 32 Workers at most, of which the proxy, Control, their own calls and Operations' catalog take up to 8.
+			expect(Math.max(asked, w.calls.iam)).toBeLessThanOrEqual(22)
+			expect((await status(setup({ variables: [...variables, { name: 'V6', value: 'v' }] }))).message).toContain(
+				'at most 12 variables, secrets and roles',
+			)
 		})
 
 		test('a person who administers nothing in IAM may not confirm it, whatever they hold in Control, and the page says so', async () => {
@@ -417,18 +451,21 @@ for (const backend of iamAndControl) {
 			const composed = await w.people.person('\u01f0x')
 			expect((await w.iamGrants.personByEmail('J\u030cx@example.test', APP))?.id).toBe(decomposed.id)
 			expect((await w.iamGrants.personByEmail('\u01f0x@example.test', APP))?.id).toBe(composed.id)
-			// It drops the filter it does not know, as IAM does with any unknown field.
+			// An IAM released before it refuses a procedure it does not know.
 			const earlier = iamGrantsReader({
 				...w.iamAdmin,
 				grants: w.iamAdmin.grants,
 				roles: w.iamAdmin.roles,
 				principals: new Proxy(w.iamAdmin.principals, {
-					get: (target, name, receiver) => name === 'list' ? () => target.list({ type: 'user' }) : Reflect.get(target, name, receiver),
+					get: (target, name, receiver) =>
+						name === 'accounts'
+							? () => Promise.reject(new RpcError({ type: 'not_found', message: 'unknown method', httpStatus: 404 }))
+							: Reflect.get(target, name, receiver),
 				}),
 			})
 			const asked = createApprovalRequestUseCase({ ...w.agent, iamGrants: earlier }, { kind: 'setup', input: SETUP(GRANTS) })
 			const failure = await asked.then(() => null, (cause: unknown) => cause)
-			expect(failure).toMatchObject({ message: 'IAM does not look a person up by address' })
+			expect(failure).toMatchObject({ message: 'unknown method' })
 			expect(failure).not.toBeInstanceOf(ControlApiError)
 		})
 

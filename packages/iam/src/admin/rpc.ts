@@ -5,6 +5,7 @@ import {
 	AGENT_WRITE_GATES,
 	CREDENTIALS_MODES,
 	type IamAdminRpcContract,
+	MAX_ACCOUNTS,
 	MAX_SIGN_IN_APPS,
 	OAUTH_CLIENT_PROVIDERS,
 	PASSWORD_MAX_LENGTH,
@@ -114,10 +115,10 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.input(principalIdInput.extend({ approvalRequest: approvalRequestSchema.optional() }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.promotePrincipal(context(ctx), input)),
-		accountReach: t.procedure
-			.input(z.object({ email: nonEmpty }))
+		accounts: t.procedure
+			.input(z.object({ emails: z.array(nonEmpty).max(MAX_ACCOUNTS), principalId: nonEmpty.optional() }))
 			.require(ADMIN_ACTION)
-			.query(({ ctx, input }) => adminUseCases.accountReach(context(ctx), input)),
+			.query(({ ctx, input }) => adminUseCases.accounts(context(ctx), input)),
 		// Permanent, so an installation administrator's alone, as promotion is.
 		erase: t.procedure
 			.input(principalIdInput)

@@ -27,6 +27,39 @@ describe('the access map', () => {
 		expect(roles[2]).toMatchObject({ role: 'starter', scope: null, assignableBy: [], actions: ['workspaces.create'] })
 	})
 
+	test('a role says which roles its holder may give others, through those it gives too, and whether it manages the people', () => {
+		const contract: ContractArtifact = {
+			...notesArtifact,
+			members: { manage: 'people.manage', list: 'people.manage' },
+			relationActions: ['notes.delete'],
+			roles: {
+				boss: { grants: ['people.manage', 'notes.read'], member: null },
+				reader: { grants: ['notes.read'], member: null, via: { author: ['notes.delete'] } },
+				writer: { grants: ['notes.read', 'notes.write'], member: null },
+				lead: { grants: ['notes.write'], member: { scope: 'workspace', assignableBy: ['reader', 'lead'] } },
+				helper: { grants: ['notes.share'], member: { scope: 'workspace', assignableBy: ['lead'] } },
+			},
+		}
+		const gives = Object.fromEntries(accessMap(contract).roles.map(({ role, mayGive, managesPeople }) => [role, [mayGive, managesPeople]]))
+		const [helper, lead] = [{ role: 'helper', scope: 'workspace', may: ['notes.share'] }, { role: 'lead', scope: 'workspace', may: ['notes.write'] }]
+		expect(gives).toEqual({
+			// Not `writer`, which does more than `boss`; an action held through a relation only does not count.
+			boss: [
+				[
+					{ role: 'boss', scope: null, may: ['notes.read', 'people.manage'] },
+					helper,
+					lead,
+					{ role: 'reader', scope: null, may: ['notes.delete through author', 'notes.read'] },
+				],
+				true,
+			],
+			reader: [[helper, lead], undefined],
+			writer: [undefined, undefined],
+			lead: [[helper, lead], undefined],
+			helper: [undefined, undefined],
+		})
+	})
+
 	test('an action lists the endpoints that require it, where, and what it does in each table and to stored files', () => {
 		const remove = accessMap(notesArtifact).actions.find((action) => action.action === 'notes.delete')
 		expect(remove).toEqual({

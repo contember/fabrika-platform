@@ -1,6 +1,7 @@
 import {
 	type AccountReachDto,
-	type AccountReachInput,
+	type AccountsDto,
+	type AccountsInput,
 	type CursorList,
 	ERASE_AFTER_DISABLED_SECONDS,
 	IAM_FEATURES,
@@ -70,7 +71,10 @@ export async function listPrincipalsUseCase(c: AdminContext, input: ListPrincipa
 }
 
 export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalDetail> {
-	const id = input.principalId
+	return (await principalOrNull(c, input.principalId)) ?? fail(404, 'principal not found')
+}
+
+async function principalOrNull(c: AdminContext, id: string): Promise<PrincipalDetail | null> {
 	const { config, repositories } = c.services
 	const passwordEnabled = config.authentication.password.enabled
 	// Read together, whether the principal exists or not; `authority` is one batch on D1 over every application below.
@@ -84,7 +88,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 	const reads: AuthorityServices = { repositories: prefetchedRepositories(authority, repositories), config }
 	const row = await reads.repositories.principals.getPrincipalById(id)
 	if (!row) {
-		return fail(404, 'principal not found')
+		return null
 	}
 
 	const permissions = row.disabled_at === null ? await resolvePermissionsAt(reads, row, c.app) : []
@@ -305,13 +309,20 @@ export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdI
 	return { principalId: id }
 }
 
-/** What an account of the mailbox brings beside its grants: asked before a person is invited or enabled. */
-export async function accountReachUseCase(c: AdminContext, input: AccountReachInput): Promise<AccountReachDto> {
-	const mailbox = normalizeEmailIdentity(input.email)
-	// The lookup normalizes the address itself, and twice is not the same as once (`isNormalizedMailbox`).
-	const user = await c.services.repositories.passwords.lookupActionUser(input.email)
-	// An unknown mailbox is asked about too: only issued keys, each read on its own, make a known one take longer.
-	const issuer = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
+/** The accounts of several mailboxes at once: who each is, and what an account of it brings beside its grants. */
+export async function accountsUseCase(c: AdminContext, input: AccountsInput): Promise<AccountsDto> {
+	const items: AccountsDto['items'] = []
+	for (const email of input.emails) {
+		// The lookup normalizes the address itself, and twice is not the same as once (`isNormalizedMailbox`).
+		const user = await c.services.repositories.passwords.lookupActionUser(email)
+		// An unknown mailbox is asked about too: only issued keys, each read on its own, make a known one take longer.
+		const id = user.status === 'found' ? user.principal.id : NO_PRINCIPAL
+		items.push({ person: await principalOrNull(c, id), reach: await accountReach(c, normalizeEmailIdentity(email), id) })
+	}
+	return { items, principal: input.principalId === undefined ? null : await principalOrNull(c, input.principalId) }
+}
+
+async function accountReach(c: AdminContext, mailbox: string, issuer: string): Promise<AccountReachDto> {
 	const reach = await issuedKeysReach(c.services, issuer, { kind: 'all' }, 'active')
 	const { enabled, audience } = c.services.config.authentication.email
 	const { membership } = c.services.repositories

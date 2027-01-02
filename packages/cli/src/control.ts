@@ -278,14 +278,15 @@ prints it once on stdout. A request that issues no key (refused, expired, failed
 are invited, their accounts changed, and roles given, changed and removed, in that order. It needs \`access.request\` at the
 app and always waits for a person, whatever the environment's modes. \`--file\` is a JSON object with any of these lists,
 people named by their address:
-  "invite":   [{"email": "a@example.com", "affiliation": "internal|external"}]
+  "invite":   [{"email": "a@example.com", "affiliation": "internal|external", "emailSignIn": true}]
   "accounts": [{"email": "a@example.com", "to": "enabled|disabled|internal"}]
   "give":     [{"email": "a@example.com", "role": "editor", "scope": {"type": "workspace", "value": "ws-1"}, "expiresAt": 1900000000}]
   "change":   [{"email": "a@example.com", "role": "editor", "to": {"role": "viewer"}}]
   "remove":   [{"email": "a@example.com", "role": "editor"}]
 Without \`scope\` a role is application-wide, and without \`expiresAt\` (Unix seconds) it has no end: what a \`change\` leaves
 out of \`to\` is gone. A \`remove\` without \`role\` takes everything the person holds in the environment. An account's change
-reaches every application, so only an installation administrator approves one. The person who approves
+reaches every application, so only an installation administrator approves one. An invited person signs in by an e-mailed link only
+with \`emailSignIn\`. One request carries at most 8 entries, or 5 removals; send more as several. The person who approves
 carries it out with their own rights, and cannot give what they do not hold. stdout prints the request's id, state and link;
 \`--wait\` follows it instead and prints what \`requests get --wait\` does.
 

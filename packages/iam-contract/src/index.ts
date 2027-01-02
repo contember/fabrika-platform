@@ -791,8 +791,25 @@ export interface PromotePrincipalInput extends PrincipalIdInput {
 	approvalRequest?: GrantApprovalRequestRef
 }
 
-export interface AccountReachInput {
-	email: string
+/** The most mailboxes one `principals.accounts` answers. */
+export const MAX_ACCOUNTS = 50
+
+export interface AccountsInput {
+	/** In any spelling IAM takes for the same mailbox. */
+	emails: string[]
+	/** A principal read along with them: the person for whom the others are asked. */
+	principalId?: string
+}
+
+/** The accounts of several mailboxes, in the order asked, in one call: a caller on Workers may make only so many. */
+export interface AccountsDto {
+	items: {
+		/** Null for a mailbox IAM knows nobody by. */
+		person: PrincipalDetail | null
+		reach: AccountReachDto
+	}[]
+	/** Null for none asked, or one IAM does not know. */
+	principal: PrincipalDetail | null
 }
 
 /** What an account of a mailbox brings beside its grants, whether IAM knows the mailbox yet or not. */
@@ -813,7 +830,7 @@ export interface AccountReachDto {
 	moreInvitations: boolean
 }
 
-/** The most open invitations `principals.accountReach` answers in each direction. */
+/** The most open invitations `principals.accounts` answers of one mailbox in each direction. */
 export const MAX_REACH_INVITATIONS = 100
 
 /** An invitation nobody accepted yet, and what its role gives now; null where the application no longer declares it. */
@@ -1148,8 +1165,8 @@ export interface IamAdminRpcContract {
 		 * an installation admin. There is no way back; promoting an internal principal is a 409.
 		 */
 		promote: RpcProcedure<PromotePrincipalInput, PrincipalListItem>
-		/** What inviting or enabling a person gives beside their grants, for the page that asks for it. */
-		accountReach: RpcProcedure<AccountReachInput, AccountReachDto>
+		/** Who the people of some mailboxes are, and what inviting or enabling them gives beside their grants. */
+		accounts: RpcProcedure<AccountsInput, AccountsDto>
 		/**
 		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
 		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in

@@ -7,7 +7,7 @@ import { appEnvironmentId, canonicalJson, normalizeEmailIdentity, permits } from
 import { type AccessMapRoleDto, type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
-import { accessMap } from '../../access-map'
+import { accessMap, rolesGivenOn } from '../../access-map'
 import { grantsWait } from '../../categories'
 import { approvedAccess, approvedSnapshot } from '../../snapshot'
 import {
@@ -21,7 +21,6 @@ import {
 	type IamPerson,
 	type IamRole,
 	iamRoleSchema,
-	IamUnreachableError,
 	type OpenInvitation,
 	type Standing,
 } from '../iam'
@@ -42,10 +41,13 @@ import {
 	roleFacts,
 } from './access'
 import { endAt, heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
-import { agentText, appIdField, approvalRequestOf, envField, outcomeOf, ownText } from './shared'
+import { agentText, appIdField, approvalRequestOf, envField, MAX_IAM_CALLS, outcomeOf, ownText } from './shared'
 import { type StepOutcome, walkSteps, writeEach } from './steps'
 
-const MAX_ENTRIES = 50
+/** What an entry takes of `MAX_IAM_CALLS`: a read of the person and the write; each role taken away is read and deleted, and what is left read once. */
+const ENTRY_CALLS = 2
+const removalCalls = (roles: number): number => 1 + ENTRY_CALLS * roles
+const MAX_ENTRIES = MAX_IAM_CALLS / ENTRY_CALLS
 
 const email = firstGrant.shape.email
 /** A role a person holds: the grant of exactly this role in exactly this place. */
@@ -97,7 +99,7 @@ const peopleBefore = z.object({
 	roles: z.array(roleSchema),
 	/** The same roles as IAM holds them, which is what a grant gives: a deploy that failed leaves the two apart. */
 	iamRoles: z.array(iamRoleSchema),
-	/** Of those, the ones that give something else in IAM than the contract says, which is what the page shows. */
+	/** Of those, the ones that give something else in IAM, or let their holder give other roles, than the contract the page shows. */
 	differs: z.array(z.string()),
 })
 type PeopleBefore = z.infer<typeof peopleBefore>
@@ -157,6 +159,11 @@ function assertDistinct(input: PeopleInput): void {
 	if (both !== undefined) fail(400, `everything ${both} holds is taken away, so no other entry may name a role of theirs`)
 }
 
+/** The calls to IAM the entries take, a removal by how many roles `taken` says it takes away. */
+const callsOf = (input: PeopleInput, taken: (removal: Removal) => number): number =>
+	ENTRY_CALLS * STEP_NAMES.filter((step) => step !== 'remove').reduce((sum, step) => sum + (input[step]?.length ?? 0), 0)
+	+ (input.remove ?? []).reduce((sum, removal) => sum + removalCalls(taken(removal)), 0)
+
 const gives = (input: PeopleInput): FirstGrant[] => [...(input.give ?? []), ...(input.change ?? []).map(given)]
 
 type RoleGives = Pick<IamRole, 'permissions' | 'via'>
@@ -171,11 +178,26 @@ const givenBy = (role: RoleGives | undefined): string[] => [
 async function declaredAccess(
 	c: RequestKindContext,
 	input: PeopleInput,
-): Promise<{ readonly roles: AccessMapRoleDto[]; readonly role: (key: string) => RoleGives | undefined }> {
+): Promise<{
+	readonly roles: AccessMapRoleDto[]
+	readonly role: (key: string) => RoleGives | undefined
+	/** Whether IAM's roles let a holder of `key` give others exactly the roles the contract says. */
+	readonly givesSame: (key: string, inIam: readonly IamRole[]) => boolean
+}> {
 	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
 	const access = appEnv === null ? undefined : approvedAccess(approvedSnapshot(appEnv).snapshot)
-	if (access === undefined) return { roles: [], role: () => undefined }
-	return { roles: accessMap(access.contract).roles, role: (key) => access.schema.roles[key] }
+	if (access === undefined) return { roles: [], role: () => undefined, givesSame: () => false }
+	const { roles } = accessMap(access.contract)
+	return {
+		roles,
+		role: (key) => access.schema.roles[key],
+		givesSame: (key, inIam) => {
+			const held = new Map(
+				inIam.filter(({ origin }) => origin === 'app').map(({ key, permissions, via, member }) => [key, { permissions, via, member }]),
+			)
+			return canonicalJson(rolesGivenOn(held, access.contract, key)) === canonicalJson(roles.find(({ role }) => role === key)?.mayGive ?? [])
+		},
+	}
 }
 
 const mailboxesOf = (input: PeopleInput): Map<string, string> =>
@@ -213,22 +235,20 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 	const accounts = mailboxes(input.accounts)
 	const everywhere = mailboxes([...(input.invite ?? []), ...(input.accounts ?? [])])
 	const here = mailboxes(gives(input))
-	const reachFor = async (mailbox: string, email: string): Promise<{ readonly reach?: AccountReach }> => {
-		if (everywhere.has(mailbox)) return { reach: await reader.accountReach(email) }
-		return here.has(mailbox) ? { reach: reachAt(await reader.accountReach(email), appOf(input)) } : {}
-	}
-	const people: PeopleBefore['people'] = []
-	for (const [mailbox, email] of mailboxesOf(input)) {
-		const person = await reader.personByEmail(email, appOf(input))
-		people.push({
+	const asked = [...mailboxesOf(input)]
+	const accountsNow = (await reader.accounts(asked.map(([, email]) => email), appOf(input))).people
+	const people = asked.map(([mailbox], index): PeopleBefore['people'][number] => {
+		const { person, reach } = accountsNow[index] ?? fail(503, 'IAM did not say who the request names')
+		return {
 			mailbox,
 			person: person === null ? null : bind(person, accounts.has(mailbox)),
-			...await reachFor(mailbox, email),
-		})
-	}
+			...(everywhere.has(mailbox) ? { reach } : here.has(mailbox) ? { reach: reachAt(reach, appOf(input)) } : {}),
+		}
+	})
 	const named = new Set(gives(input).map(({ role }) => role))
 	const declared = await declaredAccess(c, input)
-	const iamRoles = named.size === 0 ? [] : (await reader.rolesAt(appOf(input))).filter(({ key }) => named.has(key))
+	const inIam = named.size === 0 ? [] : await reader.rolesAt(appOf(input))
+	const iamRoles = inIam.filter(({ key }) => named.has(key))
 		.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 	return {
 		people,
@@ -237,6 +257,7 @@ async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<Peop
 		differs: iamRoles.filter((role) => {
 			const [gives, says] = [new Set(givenBy(role)), new Set(givenBy(declared.role(role.key)))]
 			return role.origin !== 'app' || gives.size !== says.size || [...gives].some((action) => !says.has(action))
+				|| !declared.givesSame(role.key, inIam)
 		}).map(({ key }) => key),
 	}
 }
@@ -291,7 +312,7 @@ function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): s
 		if (inIam === undefined) return [`IAM does not hold the role ${grant.role} yet; deploy the application first`]
 		if (before.differs.includes(grant.role)) {
 			return [
-				`the role ${grant.role} gives something else in IAM than the approved contract says; deploy the application, or rename the policy of that name`,
+				`the role ${grant.role} gives something else in IAM than the approved contract says, or lets its holder give other roles; deploy the application, or rename the policy of that name`,
 			]
 		}
 		const person = recipientOf(input, before, grant.email)
@@ -335,14 +356,19 @@ function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): s
 				const taken = person.grants.find((grant) => grant.id !== held.id && isAskedGrant(asAsked(after), grant))
 				return taken === undefined ? gainProblem(after, held) : [`${change.email} already holds ${heldText(taken)} beside it`]
 			})
-		case 'remove':
-			return (input.remove ?? []).flatMap((removal) => {
-				const { role } = removal
-				const person = personOf(before, removal.email)
-				if (role === undefined || person === null) return []
-				const set = severalPlaces(person, { ...removal, role })
-				return set === undefined ? [] : [several(removal.email, set)]
-			})
+		case 'remove': {
+			const tooMany = callsOf(input, (removal) => Math.max(1, removedBy(before, removal).length)) > MAX_IAM_CALLS
+			return [
+				...(tooMany ? ['the people hold more roles here than one decision can take away; ask for fewer at once'] : []),
+				...(input.remove ?? []).flatMap((removal) => {
+					const { role } = removal
+					const person = personOf(before, removal.email)
+					if (role === undefined || person === null) return []
+					const set = severalPlaces(person, { ...removal, role })
+					return set === undefined ? [] : [several(removal.email, set)]
+				}),
+			]
+		}
 	}
 }
 
@@ -434,35 +460,45 @@ async function carryOut(
 	if (row === null) throw new Error('the request is gone')
 	const approvalRequest = approvalRequestOf(row)
 	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM')
-	const mayStill = async (gained: readonly FirstGrant[], account = false): Promise<void> => {
-		const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
-		const refusal = await beyondOwnRights(iam, input, before, gained, account).catch((cause: unknown) => {
-			if (cause instanceof IamUnreachableError) return 'IAM did not say what you may give: it is away, or your console session ended meanwhile'
-			throw cause
-		})
-		if (refusal !== null) fail(409, refusal)
-		execution.lease.assertHeld()
-	}
 	const named = <T>(items: readonly T[]) => items.map((entry, index) => ({ name: namesOf(input, step)[index] ?? '', entry, index }))
 	/** The grant IAM holds now is the one the page showed: the writes before this one took their time. */
-	const assertUnchanged = async (person: BoundPerson, held: HeldGrant): Promise<void> => {
-		const now = heldGrants((await reader.principalAt(person.id, app))?.grants ?? []).find(({ id }) => id === held.id)
-		if (now === undefined || JSON.stringify(now) !== JSON.stringify(held)) fail(409, 'the role changed in IAM since it was approved')
+	const assertSame = (held: HeldGrant, now: readonly HeldGrant[]): void => {
+		const same = heldGrants(now).find(({ id }) => id === held.id)
+		if (same === undefined || JSON.stringify(same) !== JSON.stringify(held)) fail(409, 'the role changed in IAM since it was approved')
 		execution.lease.assertHeld()
 	}
-	/** What IAM knows of the person is still no more than the page showed: the writes before this one took their time. */
-	const assertAsShown = async (email: string, made: readonly FirstGrant[] = []): Promise<void> => {
-		const reach = await reader.accountReach(email)
-		if (!asShown(input, before, step, made, { email, person: await reader.personByEmail(email, app), reach })) {
+	const assertUnchanged = async (person: BoundPerson, held: HeldGrant): Promise<void> =>
+		assertSame(held, (await reader.principalAt(person.id, app))?.grants ?? [])
+	/**
+	 * What IAM knows of the person is still no more than the page showed, and the approver may still give `gained` or change
+	 * an account themselves: the writes before this one took their time. One read answers both (`accounts`).
+	 */
+	const personNow = async (
+		email: string,
+		{ made = [], gained = [], account = false }: {
+			readonly made?: readonly FirstGrant[]
+			readonly gained?: readonly FirstGrant[]
+			readonly account?: boolean
+		},
+	): Promise<IamPerson | null> => {
+		const { people: [now], approver } = await reader.accounts([email], app, row.decided_by_id ?? undefined)
+		if (now === undefined || !asShown(input, before, step, made, { email, ...now })) {
 			fail(409, 'the person, or what comes with them, changed in IAM since it was approved')
 		}
+		if (gained.length > 0 || account) {
+			if (approver === null) fail(409, 'IAM did not say what you may give')
+			const own = { administration: () => Promise.resolve(approver.administration), standingAt: () => Promise.resolve(approver) }
+			const refusal = await beyondOwnRights(own, input, before, gained, account)
+			if (refusal !== null) fail(409, refusal)
+		}
 		execution.lease.assertHeld()
+		return now.person
 	}
 	switch (step) {
 		case 'invite':
 			return writeEach(named(input.invite ?? []), async ({ entry }) => {
 				if (personOf(before, entry.email) !== null) return
-				await assertAsShown(entry.email)
+				await personNow(entry.email, {})
 				await inIam(c, 'the invitation', (iam) => iam.invite({ ...entry, approvalRequest }))
 			}, finished)
 		case 'accounts':
@@ -474,8 +510,7 @@ async function carryOut(
 					if (now === null || !isAccount(now, to)) fail(409, 'the account is no longer as it was when this was approved')
 					return
 				}
-				await assertAsShown(email)
-				await mayStill([], true)
+				await personNow(email, { account: true })
 				await inIam(c, 'the change of the account', (iam) =>
 					to === 'internal'
 						? iam.promote({ principalId: person.id, approvalRequest })
@@ -485,10 +520,8 @@ async function carryOut(
 			return writeEach(named(input.give ?? []), async ({ entry, index }) => {
 				const made = (input.give ?? []).slice(0, index)
 				const role = before.roles.find(({ role }) => role === entry.role) ?? fail(409, 'the role is no longer declared')
-				await assertAsShown(entry.email, made)
-				const person = await recipientNow(c, input, before, entry, made)
-				await mayStill([entry])
-				await giveRole(c, execution, app, entry, { role, person })
+				const now = await personNow(entry.email, { made, gained: [entry] })
+				await giveRole(c, execution, app, entry, { role, person: recipientNow(input, before, entry, made, now) })
 			}, finished)
 		case 'change':
 			return writeEach(named(input.change ?? []), async ({ entry, index }) => {
@@ -496,10 +529,10 @@ async function carryOut(
 				const held = person === null ? undefined : heldExactly(person, entry)
 				if (person === null || held === undefined) fail(409, 'the person does not hold the role')
 				const { role, scope, expiresAt } = entry.to
-				await assertUnchanged(person, held)
-				if (!onlyShortens(before, entry)) {
-					await assertAsShown(entry.email, [...(input.give ?? []), ...(input.change ?? []).slice(0, index).map(given)])
-					await mayStill([given(entry)])
+				if (onlyShortens(before, entry)) await assertUnchanged(person, held)
+				else {
+					const made = [...(input.give ?? []), ...(input.change ?? []).slice(0, index).map(given)]
+					assertSame(held, (await personNow(entry.email, { made, gained: [given(entry)] }))?.grants ?? [])
 				}
 				if (expiresAt !== undefined && expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
 				await inIam(c, 'the change of the role', async (iam) => {
@@ -551,17 +584,16 @@ const isExactly = (asked: FirstGrant, held: HeldGrant): boolean =>
 	(held.scopeValues?.length ?? 1) === 1 && isAskedGrant(asAsked(asked), held) && holdsAsAsked(asked, held)
 
 /** Who gets the role: the person the page showed, or the one this request invited, as IAM knows them now. */
-async function recipientNow(
-	c: RequestKindContext,
+function recipientNow(
 	input: PeopleInput,
 	before: PeopleBefore,
 	grant: FirstGrant,
 	made: readonly FirstGrant[],
-): Promise<Bound['person']> {
+	person: IamPerson | null,
+): Bound['person'] {
 	const known = personOf(before, grant.email)
 	if (known !== null) return known
 	const invited = inviteOf(input, grant.email)
-	const person = (await c.iamGrants?.personByEmail(grant.email, appOf(input))) ?? null
 	if (invited === undefined || person === null) return null
 	const affiliated = person.external === (invited.affiliation === 'external')
 	// A role this request gave them just before is its own; anything else is another person's doing since the page was shown.
@@ -959,6 +991,16 @@ export const peopleKind = requestKind<PeopleInput, PeopleBefore>({
 		}
 		if (stepsOf(input).length === 0) fail(400, 'name at least one person to invite, or whose account or role changes')
 		assertDistinct(input)
+		if (callsOf(input, () => 1) > MAX_IAM_CALLS) {
+			fail(
+				400,
+				`one decision carries out at most ${MAX_ENTRIES} entries, or ${
+					Math.floor(MAX_IAM_CALLS / removalCalls(1))
+				} removals, or a mix of both (an entry counts ${ENTRY_CALLS}, a removal ${
+					removalCalls(1)
+				}, at most ${MAX_IAM_CALLS}); ask for the rest in another request`,
+			)
+		}
 		const now = nowSeconds()
 		if (gives(input).some(({ expiresAt }) => expiresAt !== undefined && expiresAt <= now)) fail(400, 'expiresAt must be in the future')
 		const { roles } = await declaredAccess(c, input)

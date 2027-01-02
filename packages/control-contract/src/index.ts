@@ -554,6 +554,15 @@ export interface AccessMapDto {
 	ownsDatabase?: true
 }
 
+/** A role that the holder of another gives others, or that whoever they give one gives in turn. */
+export interface GivenOnRoleDto {
+	role: string
+	/** The dimension a membership role is granted in; null for an application-wide role. */
+	scope: string | null
+	/** What it lets its holder do, one held through a relation with its relation. */
+	may: string[]
+}
+
 export interface AccessMapRoleDto {
 	role: string
 	/** The dimension a membership role is granted in; null for an application-wide role, granted globally. */
@@ -564,6 +573,10 @@ export interface AccessMapRoleDto {
 	creatorOf: string[]
 	/** An external principal may hold it (ADR-0051). */
 	external: boolean
+	/** The roles its holder may give others; absent when there is none, and from a Control released before it. */
+	mayGive?: GivenOnRoleDto[]
+	/** Its holder also gives and takes any application-wide role whose every action they hold, by whatever role; absent otherwise. */
+	managesPeople?: true
 	/** The actions it grants, in name order. */
 	actions: string[]
 	/** The actions its holder holds at each node a row of the relation names them at, by relation, in name order. */

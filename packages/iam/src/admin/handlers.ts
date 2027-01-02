@@ -28,7 +28,7 @@ import { getPasswordPolicyUseCase, setPasswordPolicyUseCase } from './password-p
 import { disablePasswordUseCase, issuePasswordEnrollmentUseCase, issuePasswordResetUseCase } from './passwords'
 import { createPolicyUseCase, deletePolicyUseCase, listPoliciesUseCase, updatePolicyUseCase } from './policies'
 import {
-	accountReachUseCase,
+	accountsUseCase,
 	erasePrincipalUseCase,
 	getPrincipalUseCase,
 	invitePrincipalUseCase,
@@ -80,7 +80,7 @@ export const adminUseCases = {
 	invitePrincipal: invitePrincipalUseCase,
 	updatePrincipal: updatePrincipalUseCase,
 	promotePrincipal: promotePrincipalUseCase,
-	accountReach: accountReachUseCase,
+	accounts: accountsUseCase,
 	erasePrincipal: erasePrincipalUseCase,
 	listSessions: listSessionsUseCase,
 	revokeSession: revokeSessionUseCase,

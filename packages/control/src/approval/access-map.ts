@@ -4,10 +4,12 @@ import {
 	type ContractArtifact,
 	type EndpointRow,
 	type FileCollectionArtifact,
+	matchAction,
+	type RoleDef,
 	tableActions,
 	type TablePolicyArtifact,
 } from '@fabrika/auth-core'
-import type { AccessMapActionDto, AccessMapDto, AccessMapEndpointDto, AccessMapRoleDto } from '@fabrika/control-contract'
+import type { AccessMapActionDto, AccessMapDto, AccessMapEndpointDto, AccessMapRoleDto, GivenOnRoleDto } from '@fabrika/control-contract'
 import { type AccessSnapshot, compareText } from './snapshot'
 
 /** A snapshot's access by role: what each role holds, and what each of those actions reaches. Empty without a contract. */
@@ -16,7 +18,60 @@ export function snapshotAccessMap(snapshot: AccessSnapshot): AccessMapDto {
 	return contract === null ? { roles: [], actions: [], memberEndpoints: [] } : accessMap(contract)
 }
 
+type GivingRole = Pick<RoleDef, 'permissions' | 'via' | 'member'>
+
+/** What of `role`'s actions manages the application's people, who then give each other its application-wide roles. */
+const manages = (role: GivingRole, contract: Pick<ContractArtifact, 'members'>): boolean => {
+	const manage = contract.members?.manage
+	return manage !== undefined && role.member === undefined && role.permissions.some((action) => matchAction(action, manage))
+}
+
+/**
+ * The roles a holder of `key` alone may give others, and those that whoever gets one may give in turn, as IAM decides it
+ * (`roleAuthorityProblem`, `grantableRoles`). A membership role counts once its `assignableBy` names the giver, though IAM
+ * also asks for its actions: another role of the person's may hold them.
+ */
+export function rolesGivenOn(
+	roles: ReadonlyMap<string, GivingRole>,
+	contract: Pick<ContractArtifact, 'members' | 'relationActions'>,
+	key: string,
+): GivenOnRoleDto[] {
+	const relationOnly = contract.relationActions ?? []
+	const givenBy = (giver: string): string[] => {
+		const from = roles.get(giver)
+		if (from === undefined) return []
+		return [...roles].filter(([, { member, permissions, via }]) =>
+			member !== undefined
+				? member.assignableBy?.includes(giver) === true
+				: manages(from, contract) && [...permissions, ...Object.values(via ?? {}).flat()]
+					.every((action) => relationOnly.includes(action) || from.permissions.some((held) => matchAction(held, action)))
+		).map(([role]) => role)
+	}
+	const reached = new Set(givenBy(key))
+	for (const role of reached) for (const next of givenBy(role)) reached.add(next)
+	return [...reached].sort(compareText).map((role) => {
+		const given = roles.get(role)
+		const through = Object.entries(given?.via ?? {}).flatMap(([relation, actions]) => actions.map((action) => `${action} through ${relation}`))
+		return { role, scope: given?.member?.scope ?? null, may: [...(given?.permissions ?? []), ...through].sort(compareText) }
+	})
+}
+
 export function accessMap(contract: ContractArtifact): AccessMapDto {
+	const giving = new Map(
+		Object.entries(contract.roles).map(([role, { grants, via, member }]): [string, GivingRole] => [role, {
+			permissions: [...grants],
+			via: Object.fromEntries(Object.entries(via ?? {}).map(([relation, actions]) => [relation, [...actions]])),
+			...(member === null ? {} : { member: { scope: member.scope, assignableBy: [...member.assignableBy] } }),
+		}]),
+	)
+	const givesOn = (role: string): Pick<AccessMapRoleDto, 'mayGive' | 'managesPeople'> => {
+		const mayGive = rolesGivenOn(giving, contract, role)
+		const own = giving.get(role)
+		return {
+			...(mayGive.length === 0 ? {} : { mayGive }),
+			...(own !== undefined && manages(own, contract) ? { managesPeople: true } : {}),
+		}
+	}
 	const roles = Object.entries(contract.roles)
 		.sort(([left], [right]) => compareText(left, right))
 		.map(([role, artifact]): AccessMapRoleDto => ({
@@ -28,6 +83,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 				.map(([dimension]) => dimension)
 				.sort(compareText),
 			external: artifact.external === true,
+			...givesOn(role),
 			actions: [...artifact.grants].sort(compareText),
 			via: Object.entries(artifact.via ?? {})
 				.sort(([left], [right]) => compareText(left, right))

@@ -112,7 +112,7 @@ const INPUTS: Record<string, unknown> = {
 	'principals.invite': { email: 'nobody@example.com' },
 	'principals.update': { principalId: 'nobody', disabled: true },
 	'principals.promote': { principalId: 'nobody' },
-	'principals.accountReach': { email: 'nobody@example.com' },
+	'principals.accounts': { emails: ['nobody@example.com'] },
 	'principals.erase': { principalId: 'nobody' },
 	'emailSignIn.enable': { principalId: 'nobody' },
 	'emailSignIn.disable': { principalId: 'nobody' },

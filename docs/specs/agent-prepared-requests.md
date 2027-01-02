@@ -172,19 +172,26 @@ asked, in the same sentence as a commit that cannot be read.
 A kind of its own, `people`, for an environment that exists: lists of invitations, account changes, and roles given,
 changed and removed, in that order, each entry one person by their address. It always waits. Limits, each on purpose:
 
+- One request carries at most 8 entries, or 5 removals; a removal of everything counts each role it takes away. On
+  Cloudflare one request runs at most 32 Workers, and every call from Control to IAM is one: an entry takes a read and a
+  write. A setup sets at most 12 variables, secrets and roles together for the same reason. A list that is longer is
+  refused when it is asked, never cut off in the middle.
 - Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
 - An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
   reaches every application. An end of the approver's own role is not compared. Both are checked before the
   approval is recorded and again before each write.
 - A grant of several places changes only whole, in the console, or goes with everything the person holds.
-- A role that gives something else in IAM than the approved contract says, as after a deploy IAM refused, is not given.
+- A role that gives something else in IAM than the approved contract says, or lets its holder give other roles, as after a
+  deploy IAM refused, is not given.
 - Keys and share links a person issued for others hold no more than the person does, so they gain when the person does.
   The page says where they are, not what each holds. An open invitation a person sent can be accepted only while they
   could give its role, so the page names each that becomes acceptable, with its role and address, and those an invited or
   enabled person may accept. More than 100 in one direction refuses the request.
 - Before each write that gives something, IAM is read again. Anything about the person that the page did not show, and
   this request did not do, stops it.
-- What an approver must hold is the role's actions. Which roles its holder may assign in the application is not compared.
+- What an approver must hold is the role's actions. The page also names the roles that its holder may give others without
+  an approval, and what each of those may do. It counts the role alone: with another role of the person's it can reach
+  further. Of an account's roles at other applications and of an open invitation it says only what they may do.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
 

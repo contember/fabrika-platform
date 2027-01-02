@@ -40,6 +40,8 @@ export const roleSchema = z.object({
 	assignableBy: z.array(z.string()),
 	creatorOf: z.array(z.string()),
 	external: z.boolean(),
+	mayGive: z.array(z.object({ role: z.string(), scope: z.string().nullable(), may: z.array(z.string()) })).optional(),
+	managesPeople: z.literal(true).optional(),
 	actions: z.array(z.string()),
 	via: z.array(z.object({ relation: z.string(), dimension: z.string(), actions: z.array(z.string()), conferredBy: z.array(z.string()) })),
 })

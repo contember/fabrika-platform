@@ -112,15 +112,20 @@ export function kindsOf(c: ApprovalRequestReadContext): RequestKindRegistry {
 
 const approvers = new WeakMap<ApprovalRequestReadContext, RequestApprover>()
 
-/** The caller as a decider; IAM is asked what they administer at most once per call. */
+/** The caller as a decider; IAM is asked what they administer, and what they hold at one application, at most once per call. */
 function approverOf(c: ApprovalRequestReadContext): RequestApprover {
 	const known = approvers.get(c)
 	if (known !== undefined) return known
 	let administration: Promise<IamAdministrationScope | null> | undefined
+	const standings = new Map<string, ReturnType<RequestApprover['iamStandingAt']>>()
 	const approver: RequestApprover = {
 		auth: c.auth,
 		iamAdministration: () => (administration ??= c.iamApprover?.administration() ?? Promise.resolve(null)),
-		iamStandingAt: (app) => c.iamApprover?.standingAt(app) ?? Promise.resolve({ permissions: [], grants: [] }),
+		iamStandingAt: (app) => {
+			const standing = standings.get(app) ?? c.iamApprover?.standingAt(app) ?? Promise.resolve({ permissions: [], grants: [] })
+			standings.set(app, standing)
+			return standing
+		},
 	}
 	approvers.set(c, approver)
 	return approver

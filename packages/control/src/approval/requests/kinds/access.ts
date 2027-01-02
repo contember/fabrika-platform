@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { isIamUnavailable, writeIamSchema } from '../../../iam-schema'
 import { type AccessSnapshot, approvedAccess } from '../../snapshot'
-import { administers, appGrantSchema, type CurrentGrant, type HeldGrant, heldGrantSchema, type IamPerson } from '../iam'
+import { administers, appGrantSchema, type CurrentGrant, type HeldGrant, heldGrantSchema } from '../iam'
 import type { RequestActionContext, RequestApprover, RequestExecution, RequestExecutionContext, RequestKindContext } from '../kind'
 import { endAt, heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
 import { agentText, approvalRequestOf, ownText } from './shared'
@@ -86,14 +86,14 @@ export async function accessBeforeOf(
 ): Promise<AccessBefore> {
 	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM to read whom the request gives a role; nothing was asked or granted')
 	const before: AccessBefore = []
-	const people = new Map<string, IamPerson | null>()
+	// One call for all of them: on Workers a decision makes only so many (`MAX_IAM_CALLS`).
+	const asked = [...new Map(grants.map(({ email }) => [normalizeEmailIdentity(email), email]))]
+	const { people } = asked.length === 0 ? { people: [] } : await reader.accounts(asked.map(([, email]) => email), app)
+	const personOf = new Map(asked.map(([mailbox], index) => [mailbox, people[index]?.person ?? null]))
 	for (const [index, grant] of grants.entries()) {
 		const role = roles[index]
 		if (role === undefined) throw new Error('a grant without its role')
-		const mailbox = normalizeEmailIdentity(grant.email)
-		const known = people.get(mailbox)
-		const person = known === undefined ? await reader.personByEmail(grant.email, app) : known
-		people.set(mailbox, person)
+		const person = personOf.get(normalizeEmailIdentity(grant.email)) ?? null
 		before.push({
 			role,
 			person: person === null ? null : {
@@ -242,6 +242,7 @@ export async function writeFirstSchema(
 
 /** IAM's refusal of the approver's own change is an outcome; anything else leaves it unknown, for the sweep to observe. */
 export function refusedByIam(cause: unknown, what: string): never {
+	if (cause instanceof RpcError && cause.httpStatus === 401) fail(409, `IAM did not take ${what}: your console session ended meanwhile`)
 	if (cause instanceof RpcError && cause.httpStatus !== undefined && cause.httpStatus >= 400 && cause.httpStatus < 500) {
 		fail(409, `IAM refused ${what}: ${cause.message}`)
 	}
@@ -342,12 +343,23 @@ export function personFact(person: NonNullable<Bound['person']>, app: string): A
 	}
 }
 
-/** What each role may do, once per role. */
+/** What each role may do, and whom its holder may give which role, once per role. */
 export function roleFacts(roles: readonly AccessMapRoleDto[]): ApprovalRequestStep['facts'] {
 	const facts: ApprovalRequestStep['facts'] = []
 	for (const role of new Map(roles.map((role) => [role.role, role])).values()) {
 		const may = [...role.actions, ...role.via.flatMap((via) => via.actions.map((action) => `${action} through ${via.relation}`))]
 		facts.push({ label: `Role ${role.role} may`, value: agentText(may.length === 0 ? 'nothing by itself' : may.join(', ')) })
+		const gives = givesOnText(role)
+		if (gives !== null) facts.push({ label: `Role ${role.role} may give others`, value: agentText(gives) })
 	}
 	return facts
+}
+
+/** The roles a holder may give without anybody's further approval; null for a role that gives none. */
+function givesOnText({ mayGive = [], managesPeople }: AccessMapRoleDto): string | null {
+	const roles = mayGive.map(({ role, scope, may }) =>
+		`${role}, ${scope === null ? 'application-wide' : `in a ${scope}`} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')})`
+	)
+	const people = managesPeople === true ? ['any other application-wide role whose every action they hold'] : []
+	return roles.length + people.length === 0 ? null : [...roles, ...people].join('; ')
 }

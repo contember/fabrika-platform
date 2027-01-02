@@ -3,6 +3,7 @@
 
 import { IAM_APP_ID, IAM_APP_SCHEMA, MAX_APP_GRANT_ROWS, MAX_REACH_INVITATIONS, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { z } from 'zod'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { consoleRpc } from './helpers/app-people'
 import { createHarness } from './helpers/harness'
@@ -12,6 +13,7 @@ import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from '.
 if (!hasPostgres) console.warn(`grants-at-app.test.ts: the Postgres half ${skipReason}`)
 
 const GONE = 'gone@prod'
+const accountsSchema = z.object({ result: z.object({ items: z.array(z.object({ reach: z.unknown() })) }) })
 
 function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 	test('an administrator reads who holds what, whether IAM knows the application or not; nobody else does', async () => {
@@ -80,7 +82,10 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		await f.person('\u01f0x')
 		const key = (tokenHash: string, expiresAt: number | null) =>
 			repositories.credentials.createCredential({ tokenHash, label: 'k', principalId: eve.id, app: APP, issuedBy: dan.id, expiresAt, grants: [] })
-		const reach = async (email: string) => (await consoleRpc(f, admin.id, 'principals.accountReach', { email })).body
+		const reach = async (email: string) => {
+			const { result } = accountsSchema.parse((await consoleRpc(f, admin.id, 'principals.accounts', { emails: [email] })).body)
+			return { result: result.items[0]?.reach }
+		}
 		const nothing = { bootstrap: false, issuedKeysAt: [], issuedLinksAt: [], invitationsSent: [], invitationsReceived: [], moreInvitations: false }
 		await key('ended', 1)
 		await key('live', null)
@@ -121,7 +126,15 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		for (let index = 0; index < MAX_REACH_INVITATIONS; index++) await invite(`guest-${index}@example.test`, `open-${index}`, later)
 		expect(await reach('J\u030cx@example.test')).toMatchObject({ result: { moreInvitations: true } })
 		for (const email of ['\u01f0x@example.test', 'nobody@example.test']) expect(await reach(email)).toMatchObject({ result: nothing })
-		expect((await consoleRpc(f, eve.id, 'principals.accountReach', { email: 'eve@example.test' })).status).toBe(403)
+		expect((await consoleRpc(f, eve.id, 'principals.accounts', { emails: ['eve@example.test'] })).status).toBe(403)
+		// Several at once, in the order asked, with the one who asks.
+		const both = await consoleRpc(f, admin.id, 'principals.accounts', {
+			emails: ['nobody@example.test', 'J\u030cx@example.test'],
+			principalId: eve.id,
+		})
+		expect(both.body).toMatchObject({
+			result: { items: [{ person: null }, { person: { id: dan.id }, reach: { moreInvitations: true } }], principal: { id: eve.id } },
+		})
 		// The same for an invitation: the account is stored as the address is read later.
 		expect((await f.adminRpc('principals.invite', { email: 'J\u030cy@example.test', affiliation: 'internal' })).status).toBe(200)
 		const found = await f.adminRpc('principals.list', { type: 'user', email: 'J\u030cy@example.test' })

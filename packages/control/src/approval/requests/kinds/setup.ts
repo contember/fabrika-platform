@@ -67,7 +67,7 @@ import {
 } from './registration'
 import { afterCreation, environmentRaw } from './registry'
 import { holdsNewSecret, requestSecretPurpose, requireFollowableNewSecrets, secretFingerprint } from './secrets'
-import { agentText, outcomeOf, ownText, registryContext } from './shared'
+import { agentText, MAX_SETUP_CALLS, outcomeOf, ownText, registryContext } from './shared'
 import { splitStep, type StepOutcome, walkSteps, writeEach } from './steps'
 
 /** The values one request may set; an application that needs more asks for the rest once it is registered. */
@@ -645,6 +645,12 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 			const secrets = asked.secrets ?? []
 			if ((asked.variables ?? []).length === 0 && secrets.length === 0 && asked.deploy === undefined && grantsOf(asked).length === 0) {
 				fail(400, 'a request of a registration alone is `register`; this one sets a variable or a secret too, or deploys a commit')
+			}
+			if ((asked.variables ?? []).length + secrets.length + grantsOf(asked).length > MAX_SETUP_CALLS) {
+				fail(
+					400,
+					`one decision sets at most ${MAX_SETUP_CALLS} variables, secrets and roles together; ask for the rest once the application is registered`,
+				)
 			}
 			if (grantsOf(asked).length > 0) {
 				if (asked.deploy === undefined) fail(400, 'a role comes from the contract of a commit: name the one to deploy too')

@@ -4,7 +4,6 @@
 // person's console token, so IAM checks them as it checks the console.
 
 import { type InferRpcClient, RpcError } from '@fabrika/app'
-import { normalizeEmailIdentity } from '@fabrika/auth-core'
 import {
 	type CreateGrantRequest,
 	type DeleteGrantInput,
@@ -70,7 +69,7 @@ const openInvitationSchema = z.object({
 })
 export type OpenInvitation = z.infer<typeof openInvitationSchema>
 
-/** What an account of a mailbox brings beside its grants (`principals.accountReach`). */
+/** What an account of a mailbox brings beside its grants (`principals.accounts`). */
 export const accountReachSchema = z.object({
 	/** Named an administrator of the installation by its configuration, which holds once the person is internal and enabled. */
 	bootstrap: z.boolean(),
@@ -96,7 +95,7 @@ export const iamRoleSchema = z.object({
 	permissions: z.array(z.string()),
 	via: roleVia,
 	/** The dimension a membership role is granted in; absent for an application-wide role. */
-	member: z.object({ scope: z.string() }).optional(),
+	member: z.object({ scope: z.string(), assignableBy: z.array(z.string()).optional() }).optional(),
 	/** Whether a person from outside the organization may hold it. */
 	external: z.boolean().optional(),
 })
@@ -115,10 +114,6 @@ export type AppGrant = z.infer<typeof appGrantSchema>
 const appGrantsSchema = z.object({ items: z.array(appGrantSchema), more: z.boolean() })
 export type AppGrants = z.infer<typeof appGrantsSchema>
 
-const personListSchema = z.object({
-	items: z.array(z.object({ id: z.string(), email: z.string().nullable(), status: z.string(), affiliation: z.string() })),
-})
-
 const principalSchema = z.object({
 	label: z.string(),
 	status: z.string(),
@@ -133,6 +128,16 @@ const principalSchema = z.object({
 			roleVia,
 		}),
 	),
+})
+
+const permissionsSchema = z.array(z.object({ action: z.string(), scope: z.object({ type: z.string(), value: z.string() }).nullable() }))
+	.transform((entries) => entries.map(({ action, scope }): PermissionEntry => ({ action, scope, source: 'grant' })))
+
+const standingSchema = principalSchema.extend({ access: z.array(z.object({ app: z.string(), permissions: permissionsSchema })) })
+
+const accountsSchema = z.object({
+	items: z.array(z.object({ person: standingSchema.extend({ id: z.string() }).nullable(), reach: accountReachSchema })),
+	principal: standingSchema.extend({ permissions: permissionsSchema }).nullable(),
 })
 
 /** An open grant request, as `follow` matches it against an execution. */
@@ -150,6 +155,18 @@ export type OpenGrantRequest = z.infer<typeof openGrantRequestSchema>
 
 const grantRequestListSchema = z.object({ items: z.array(openGrantRequestSchema) })
 
+/** A mailbox as IAM knows it: the person, null for nobody, and what an account of it brings beside its grants. */
+export interface IamAccount {
+	readonly person: IamPerson | null
+	readonly reach: AccountReach
+}
+
+export interface IamAccounts {
+	readonly people: readonly IamAccount[]
+	/** Null where none was asked about, or IAM knows no such person. */
+	readonly approver: (Standing & { readonly administration: IamAdministrationScope | null }) | null
+}
+
 /** IAM's grants and open grant requests, read with Control's provisioning key. */
 export interface IamGrantsReader {
 	/**
@@ -166,13 +183,14 @@ export interface IamGrantsReader {
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 	/** Every grant at `app`, whether IAM knows the application or not; `more` when IAM answers only some of them. */
 	grantsAt(app: string): Promise<AppGrants>
-	/** What an account of `email` brings beside its grants, whether IAM knows the address or not. */
-	accountReach(email: string): Promise<AccountReach>
+	/**
+	 * The people of `emails`, in that order, and with `approverId` what that person administers and holds at `app`, in
+	 * one call: on Workers a decision makes only so many (`MAX_IAM_CALLS`).
+	 */
+	accounts(emails: readonly string[], app: string, approverId?: string): Promise<IamAccounts>
 	/** The roles IAM holds at `app`, named policies and built-in ones included. */
 	rolesAt(app: string): Promise<readonly IamRole[]>
 }
-
-const NO_PRINCIPAL = 'nobody'
 
 const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]): CurrentGrant => ({
 	id: grant.id,
@@ -185,6 +203,28 @@ const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]):
 	grantedBy: grant.grantedBy,
 })
 
+function personAt(principal: z.infer<typeof principalSchema> & { readonly id: string }, app: string): IamPerson {
+	return {
+		id: principal.id,
+		label: principal.label,
+		disabled: principal.status === 'disabled',
+		external: principal.affiliation !== 'internal',
+		grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
+		everywhere: principal.grants.map((grant) => ({
+			...currentGrant(grant),
+			app: grant.app,
+			rolePermissions: grant.rolePermissions,
+			...(grant.roleVia === undefined ? {} : { roleVia: grant.roleVia }),
+		})),
+		emailSignIn: principal.authentication.email.permitted,
+	}
+}
+
+const standingOf = (principal: z.infer<typeof standingSchema>, app: string): Standing => ({
+	permissions: principal.access.find((access) => access.app === app)?.permissions ?? [],
+	grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
+})
+
 export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): IamGrantsReader {
 	const principalOf = async (principalId: string): Promise<z.infer<typeof principalSchema> | null> => {
 		try {
@@ -192,6 +232,16 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		} catch (cause) {
 			if (cause instanceof RpcError && cause.httpStatus === 404) return null
 			throw cause
+		}
+	}
+	const accounts: IamGrantsReader['accounts'] = async (emails, app, approverId) => {
+		const { items, principal } = accountsSchema.parse(
+			await client.principals.accounts({ emails: [...emails], ...(approverId === undefined ? {} : { principalId: approverId }) }),
+		)
+		if (items.length !== emails.length) throw new Error('IAM answered other mailboxes than it was asked about')
+		return {
+			people: items.map(({ person, reach }) => ({ person: person === null ? null : personAt(person, app), reach })),
+			approver: principal === null ? null : { ...standingOf(principal, app), administration: iamAdministrationScope(principal.permissions) },
 		}
 	}
 	return {
@@ -207,38 +257,14 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 				}
 		},
 		async personByEmail(email, app) {
-			const mailbox = normalizeEmailIdentity(email)
-			// IAM normalizes it itself, and twice is not the same as once (`normalizeEmailIdentity`).
-			const { items } = personListSchema.parse(await client.principals.list({ type: 'user', email }))
-			// An IAM released before the filter answers with anybody, which says nothing of this address.
-			if (items.some((item) => item.email !== mailbox)) throw new Error('IAM does not look a person up by address')
-			const [found] = items
-			// An unknown address is asked about too, so that how long the answer takes does not tell it from a known one.
-			const principal = await principalOf(found?.id ?? NO_PRINCIPAL)
-			if (found === undefined || principal === null) return null
-			return {
-				id: found.id,
-				label: principal.label,
-				disabled: found.status === 'disabled',
-				external: found.affiliation !== 'internal',
-				grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
-				everywhere: principal.grants.map((grant) => ({
-					...currentGrant(grant),
-					app: grant.app,
-					rolePermissions: grant.rolePermissions,
-					...(grant.roleVia === undefined ? {} : { roleVia: grant.roleVia }),
-				})),
-				emailSignIn: principal.authentication.email.permitted,
-			}
+			return (await accounts([email], app)).people[0]?.person ?? null
 		},
+		accounts,
 		async openGrantRequests(app) {
 			return grantRequestListSchema.parse(await client.grantRequests.list({ app })).items
 		},
 		async grantsAt(app) {
 			return appGrantsSchema.parse(await client.grants.atApp({ app }))
-		},
-		async accountReach(email) {
-			return accountReachSchema.parse(await client.principals.accountReach({ email }))
 		},
 		async rolesAt(app) {
 			return z.object({ items: z.array(iamRoleSchema) }).parse(await client.roles.list({ app })).items
@@ -264,12 +290,7 @@ function grantOutcome(raw: unknown): GrantOutcome {
 		: { kind: 'granted', grantId: answered.id }
 }
 
-const permissionsSchema = z.array(z.object({ action: z.string(), scope: z.object({ type: z.string(), value: z.string() }).nullable() }))
-	.transform((entries) => entries.map(({ action, scope }): PermissionEntry => ({ action, scope, source: 'grant' })))
-
 const meSchema = z.object({ id: z.string(), permissions: permissionsSchema })
-
-const standingSchema = principalSchema.extend({ access: z.array(z.object({ app: z.string(), permissions: permissionsSchema })) })
 
 /** What a person holds themselves at one application: what they may do there, and by which grants. */
 export interface Standing {
@@ -342,10 +363,7 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 			}
 			const own = standingSchema.safeParse(answered)
 			if (!own.success) throw new IamUnreachableError()
-			return {
-				permissions: own.data.access.find((access) => access.app === app)?.permissions ?? [],
-				grants: own.data.grants.filter((grant) => grant.app === app).map(currentGrant),
-			}
+			return standingOf(own.data, app)
 		},
 		async createGrant(input) {
 			return grantOutcome(await client.grants.create(input))

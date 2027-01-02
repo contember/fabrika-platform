@@ -357,7 +357,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   and removes roles at one application environment, in one request that always waits. The requester holds `access.request`
   at the application, and reads back only what it sent, the state and which entries were done. People are named by their
   address. The page lists for each person who they are in IAM, what they hold there now and what it becomes, and what each
-  role may do; only a person who may approve sees what IAM holds. An IAM administrator of the application decides it. One who
+  role may do and which roles its holder may give others; only a person who may approve sees what IAM holds. An IAM administrator of the application decides it. One who
   does not administer the installation cannot approve a role that gives an action they do not hold in that place, nor any change of an
   account. The request binds each person's account and grants and each role as the approved contract declares it: a change of
   any closes it `stale`. A role IAM holds otherwise than that contract (a deploy IAM refused, a named policy of the same key) is
@@ -366,7 +366,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   of theirs can be accepted again. Before each write that gives something the person is read again, and anything the page did
   not show stops the request. Each change is made with the approver's console token, and IAM's record
   (`iam.grant.create`, `iam.grant.update`, `iam.grant.revoke`, `iam.principal.invite`, `.enable`, `.disable`, `.promote`) names the request and its requester. The first failure
-  stops the rest, and what was done stays. Each finished entry is recorded, so an interrupted execution is settled by that
+  stops the rest, and what was done stays. One request carries at most 8 entries, or 5 removals: on Cloudflare a request runs at
+  most 32 Workers, and each call to IAM is one (`MAX_IAM_CALLS`). Each finished entry is recorded, so an interrupted execution is settled by that
   record and by reading IAM of the next entry, and nothing is written again. An agent never reads what IAM holds, even one that could carry the change out.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
