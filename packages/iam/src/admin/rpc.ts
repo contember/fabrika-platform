@@ -17,7 +17,7 @@ import type { IamAppContext } from '../app'
 import { logError } from '../log'
 import { stepUpBindingSchema } from '../passkeys'
 import { recordAdminAccess, rpcProcedureOf } from './access'
-import { grantAppRole, listAdministeredApps, listAppPeople, listRoleHolders, revokeAppRole } from './app-people'
+import { changeAppRole, grantAppRole,listAdministeredApps, listAppPeople, listRoleHolders, revokeAppRole } from './app-people'
 import { listConnections, revokeConnection } from './connections'
 import {
 	deleteExternalAppUseCase,
@@ -429,6 +429,9 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 		revoke: t.procedure
 			.input(z.object({ app: nonEmpty, role: nonEmpty, principalId: nonEmpty }))
 			.mutation(({ ctx, input }) => revokeAppRole(ctx, input)),
+		change: t.procedure
+			.input(z.object({ app: nonEmpty, principalId: nonEmpty, from: nonEmpty, to: nonEmpty }))
+			.mutation(({ ctx, input }) => changeAppRole(ctx, input)),
 	}),
 	// The installation's own setting: `iam.admin` only, also to read it. Control reads it with the provisioning key.
 	brand: t.router({

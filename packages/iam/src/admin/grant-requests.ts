@@ -125,6 +125,7 @@ export async function decideGrantRequestUseCase(c: AdminContext, person: boolean
 				metadata: {
 					principalId: request.principal_id,
 					app: request.app,
+					...(request.kind === 'update' && current !== null ? { fromRoleKey: current.rows[0].role_key } : {}),
 					roleKey: request.role_key,
 					permissions: request.permissions === null ? null : parseStoredPermissions(request.permissions),
 					scopeType: request.scope_type,
@@ -285,12 +286,20 @@ export async function setGrantApprovalUseCase(c: AdminContext, input: SetGrantAp
 }
 
 async function toGrantRequestDto(services: Services, row: GrantRequestRow, now: number): Promise<GrantRequestDto> {
-	const { principals } = services.repositories
-	const [holder, requester] = await Promise.all([principals.getPrincipalById(row.principal_id), principals.getPrincipalById(row.requested_by)])
-	return grantRequestDto({ ...row, principal_label: holder?.label ?? null, requested_by_label: requester?.label ?? null }, now)
+	const { principals, grants } = services.repositories
+	const [holder, requester, held] = await Promise.all([
+		principals.getPrincipalById(row.principal_id),
+		principals.getPrincipalById(row.requested_by),
+		row.grant_id === null ? null : grants.getGrantById(row.grant_id),
+	])
+	return grantRequestDto(
+		{ ...row, principal_label: holder?.label ?? null, requested_by_label: requester?.label ?? null, held_role_key: held?.role_key ?? null },
+		now,
+	)
 }
 
 function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantRequestDto {
+	const status = row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status
 	return {
 		id: row.id,
 		app: row.app,
@@ -298,6 +307,8 @@ function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantReques
 		principalId: row.principal_id,
 		principalLabel: row.principal_label,
 		grantId: row.grant_id,
+		// Only while it is open: once decided, the grant holds the new role.
+		...(row.kind === 'update' && status === 'pending' && row.held_role_key !== null ? { fromRoleKey: row.held_role_key } : {}),
 		roleKey: row.role_key,
 		permissions: row.permissions === null ? null : parseStoredPermissions(row.permissions),
 		scopeType: row.scope_type,
@@ -308,7 +319,7 @@ function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantReques
 		requestedByLabel: row.requested_by_label,
 		requestedAt: row.requested_at,
 		expiresAt: row.expires_at,
-		status: row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status,
+		status,
 		decidedBy: row.decided_by,
 		decidedAt: row.decided_at,
 	}

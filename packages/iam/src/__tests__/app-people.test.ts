@@ -164,6 +164,16 @@ describe("the application's administrator grants and revokes its global roles in
 				{ key: 'staff', name: 'Staff', permissions: ['notes.read', 'notes.write', 'notes.share', 'notes.admin'] },
 				{ key: 'support', name: 'Support', permissions: ['notes.read', 'notes.admin'] },
 			],
+			// The names of what a person may hold and the administrator cannot give: no permissions, and never a way to give it.
+			otherRoles: [
+				{ key: 'auditor', name: 'Auditor', scope: null },
+				{ key: 'editor', name: 'Editor', scope: 'workspace' },
+				{ key: 'manager', name: 'Manager', scope: 'workspace' },
+				{ key: 'owner', name: 'Owner', scope: 'workspace' },
+				{ key: 'publisher', name: 'Publisher', scope: 'workspace' },
+				{ key: 'starter', name: 'Starter', scope: null },
+				{ key: 'admin', name: 'Admin', scope: null },
+			],
 		}])
 
 		const granted = await consoleRpc(f, administrator.id, 'appPeople.grant', { app: APP, role: 'staff', email: 'Newcomer@Example.test' })
@@ -322,6 +332,7 @@ describe("the application's administrator grants and revokes its global roles in
 				['appPeople.holders', { app: APP }],
 				['appPeople.grant', { app: APP, role: 'staff', email: 'target@example.test' }],
 				['appPeople.revoke', { app: APP, role: 'administrator', principalId: administrator.id }],
+				['appPeople.change', { app: APP, principalId: administrator.id, from: 'administrator', to: 'staff' }],
 			] as const
 		) {
 			const refused = await bearerRpc(f, bearer, method, input)
@@ -415,6 +426,134 @@ describe("the application's administrator grants and revokes its global roles in
 		await f.repositories.principals.disablePrincipal(administrator.id)
 		const refused = await consoleRpc(f, administrator.id, 'appPeople.apps', null)
 		expect(refused.status).toBe(403)
+	})
+})
+
+describe('the administrator changes one role of a person for another in one step', () => {
+	const grantsOf = async (f: MembershipFixture, person: Person) =>
+		(await f.repositories.grants.listGrants(person.id)).map((grant) => [grant.role_key, grant.scope_value]).sort()
+	const change = (f: MembershipFixture, by: Person, person: Person, from: string, to: string) =>
+		consoleRpc(f, by.id, 'appPeople.change', { app: APP, principalId: person.id, from, to })
+	const records = async (f: MembershipFixture) =>
+		(await f.repositories.audit.listAuditEvents({ limit: 50 })).filter((event) => event.action.startsWith('iam.grant.'))
+
+	test('the grant keeps its id, one record says both roles, and every other role stays', async () => {
+		const f = await people()
+		const administrator = await holding(f, 'administrator', 'administrator')
+		const target = await holding(f, 'target', 'staff')
+		const [before] = await f.repositories.grants.listGrants(target.id)
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: target.id, app: APP, roleKey: 'support' })
+		await f.repositories.grants.createRoleGrantUnlessHeld({
+			principalId: target.id,
+			app: APP,
+			roleKey: 'editor',
+			scopeType: 'workspace',
+			scopeValue: 'w1',
+		})
+
+		expect(await change(f, administrator, target, 'staff', 'reader')).toEqual({
+			status: 200,
+			body: { result: { principalId: target.id, from: 'staff', to: 'reader', changed: true } },
+		})
+		expect(await grantsOf(f, target)).toEqual([['editor', 'w1'], ['reader', null], ['support', null]])
+		const after = (await f.repositories.grants.listGrants(target.id)).find((grant) => grant.role_key === 'reader')
+		expect([after?.id, after?.created_at, after?.granted_by]).toEqual([before?.id, before?.created_at, before?.granted_by])
+		const written = await records(f)
+		expect(written.map((event) => [event.action, event.app, event.principal_id, event.resource_id])).toEqual([
+			['iam.grant.update', APP, administrator.id, before?.id ?? null],
+		])
+		const diff: unknown = JSON.parse(written[0]?.diff ?? 'null')
+		expect([prop(prop(diff, 'before'), 'roleKey'), prop(prop(diff, 'after'), 'roleKey')]).toEqual(['staff', 'reader'])
+
+		// Asked again, it answers what holds already and records nothing.
+		expect(result((await change(f, administrator, target, 'staff', 'reader')).body)).toMatchObject({ changed: false })
+		expect(await records(f)).toHaveLength(1)
+	})
+
+	test('it gives no role a grant could not, and takes none a revoke could not', async () => {
+		const f = await people()
+		const administrator = await holding(f, 'administrator', 'administrator')
+		const target = await holding(f, 'target', 'staff')
+		for (const to of ['auditor', 'editor', 'admin', 'nonexistent']) {
+			expect([to, (await change(f, administrator, target, 'staff', to)).status]).toEqual([to, 403])
+		}
+		const auditor = await holding(f, 'auditor', 'auditor')
+		expect((await change(f, administrator, auditor, 'auditor', 'reader')).status).toBe(403)
+		const stranger = await holding(f, 'stranger', 'staff')
+		expect((await change(f, stranger, target, 'staff', 'reader')).status).toBe(404)
+		expect((await change(f, administrator, target, 'staff', 'staff')).status).toBe(400)
+		expect((await change(f, administrator, target, 'reader', 'support')).status).toBe(409)
+		// A person IAM has no address of gets no role by `appPeople.grant`, so none this way either.
+		const { id } = await f.repositories.principals.createService('machine')
+		await f.repositories.grants.createGrant({ principalId: id, app: APP, roleKey: 'staff' })
+		expect((await consoleRpc(f, administrator.id, 'appPeople.change', { app: APP, principalId: id, from: 'staff', to: 'reader' })).status).toBe(409)
+		expect([await grantsOf(f, target), await grantsOf(f, auditor)]).toEqual([[['staff', null]], [['auditor', null]]])
+		expect(await records(f)).toEqual([])
+	})
+
+	test('a person who holds both keeps both: the one to drop is removed instead', async () => {
+		const f = await people()
+		const administrator = await holding(f, 'administrator', 'administrator')
+		const target = await holding(f, 'target', 'staff')
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: target.id, app: APP, roleKey: 'reader' })
+		expect((await change(f, administrator, target, 'staff', 'reader')).status).toBe(409)
+		expect(await grantsOf(f, target)).toEqual([['reader', null], ['staff', null]])
+	})
+
+	test("a role given for a time stays one, also past an expired grant of the new role; the administrator's own end bounds it (S8)", async () => {
+		const f = await people()
+		const now = Math.floor(Date.now() / 1000)
+		const administrator = await f.person('administrator')
+		await f.repositories.grants.createRoleGrantUnlessHeld({
+			principalId: administrator.id,
+			app: APP,
+			roleKey: 'administrator',
+			expiresAt: now + 3600,
+		})
+		const ends = async (person: Person) => (await f.repositories.grants.listGrants(person.id)).map((grant) => [grant.role_key, grant.expires_at])
+		const sooner = await f.person('sooner')
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: sooner.id, app: APP, roleKey: 'staff', expiresAt: now + 600 })
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: sooner.id, app: APP, roleKey: 'reader', expiresAt: 1 })
+		expect((await change(f, administrator, sooner, 'staff', 'reader')).status).toBe(200)
+		expect(await ends(sooner)).toEqual([['reader', now + 600]])
+
+		const lasting = await holding(f, 'lasting', 'staff')
+		expect((await change(f, administrator, lasting, 'staff', 'reader')).status).toBe(200)
+		expect(await ends(lasting)).toEqual([['reader', now + 3600]])
+
+		// An expired role is not held, so nothing turns it into a live one.
+		const lapsed = await f.person('lapsed')
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: lapsed.id, app: APP, roleKey: 'staff', expiresAt: 1 })
+		expect((await change(f, administrator, lapsed, 'staff', 'reader')).status).toBe(409)
+	})
+
+	test('an administrator changes its own role', async () => {
+		const f = await people()
+		const administrator = await holding(f, 'administrator', 'administrator')
+		expect((await change(f, administrator, administrator, 'administrator', 'staff')).status).toBe(200)
+		expect(await grantsOf(f, administrator)).toEqual([['staff', null]])
+		expect((await change(f, administrator, administrator, 'staff', 'administrator')).status).toBe(404)
+	})
+
+	test('a change made between the check and the write leaves the old role, and records nothing', async () => {
+		const { f, grants } = await racing()
+		const administrator = await holding(f, 'administrator', 'administrator')
+		const target = await holding(f, 'target', 'reader')
+		grants.between = async () => expect((await f.putSchema(WIDENED_STAFF_SCHEMA)).status).toBe(200)
+		expect((await change(f, administrator, target, 'reader', 'staff')).status).toBe(409)
+		expect((await f.putSchema(PEOPLE_SCHEMA)).status).toBe(200)
+
+		// Somebody else gives the new role meanwhile: nothing is taken, and the person is not left with one grant of two.
+		grants.between = () => f.repositories.grants.createRoleGrantUnlessHeld({ principalId: target.id, app: APP, roleKey: 'staff' })
+		expect((await change(f, administrator, target, 'reader', 'staff')).status).toBe(409)
+		expect(await grantsOf(f, target)).toEqual([['reader', null], ['staff', null]])
+
+		const [managing] = await f.repositories.grants.listGrants(administrator.id)
+		if (managing === undefined) throw new Error('fixture')
+		grants.between = () => f.repositories.grants.deleteGrant(managing.id)
+		expect((await change(f, administrator, target, 'reader', 'support')).status).toBe(409)
+		expect(await grantsOf(f, target)).toEqual([['reader', null], ['staff', null]])
+		expect(await records(f)).toEqual([])
 	})
 })
 

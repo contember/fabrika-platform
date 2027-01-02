@@ -172,6 +172,47 @@ describe.skipIf(!hasPostgres)("an application's delegated role changes on Postgr
 	})
 })
 
+describe.skipIf(!hasPostgres)('a change of one role for another on Postgres', () => {
+	const change = (f: MembershipFixture, by: Person, person: Person, from: string, to: string) =>
+		consoleRpc(f, by.id, 'appPeople.change', { app: APP, principalId: person.id, from, to })
+	const rolesOf = async (f: MembershipFixture, person: Person) => (await f.repositories.grants.listGrants(person.id)).map((grant) => grant.role_key)
+
+	test('lands whole, past an expired grant of the new role, and for the administrator itself', async () => {
+		const { f, name } = await racing()
+		const administrator = await holding(f, name('change-admin'), 'administrator')
+		const target = await holding(f, name('change-target'), 'staff')
+		await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: target.id, app: APP, roleKey: 'reader', expiresAt: 1 })
+		expect((await change(f, administrator, target, 'staff', 'reader')).status).toBe(200)
+		expect(await rolesOf(f, target)).toEqual(['reader'])
+		expect((await change(f, administrator, administrator, 'administrator', 'staff')).status).toBe(200)
+		expect(await rolesOf(f, administrator)).toEqual(['staff'])
+	})
+
+	test("waits for a removal still holding the administrator's row, then writes nothing", async () => {
+		const { f, name } = await racing()
+		const administrator = await holding(f, name('change-held-admin'), 'administrator')
+		const target = await holding(f, name('change-held-target'), 'staff')
+		const refused = await whileHeld(
+			[
+				['UPDATE principals SET grant_revision = grant_revision + 1 WHERE id = $1', [administrator.id]],
+				["DELETE FROM grants WHERE principal_id = $1 AND app = $2 AND role_key = 'administrator'", [administrator.id, APP]],
+			],
+			() => change(f, administrator, target, 'staff', 'reader'),
+		)
+		expect([refused.status, errorType(refused.body)]).toEqual([409, 'conflict'])
+		expect(await rolesOf(f, target)).toEqual(['staff'])
+	})
+
+	test('two changes of the same role at once: one lands, the person holds one role', async () => {
+		const { f, name } = await racing()
+		const administrator = await holding(f, name('change-twice-admin'), 'administrator')
+		const target = await holding(f, name('change-twice-target'), 'staff')
+		const answers = await Promise.all([change(f, administrator, target, 'staff', 'reader'), change(f, administrator, target, 'staff', 'support')])
+		expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409])
+		expect(await rolesOf(f, target)).toHaveLength(1)
+	})
+})
+
 describe.skipIf(!hasPostgres)('how many hold each role, on Postgres', () => {
 	test('the counts are numbers, one per role, for the application asked about only', async () => {
 		const { f, name } = await racing()

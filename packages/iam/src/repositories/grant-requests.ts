@@ -37,6 +37,8 @@ export interface GrantRequestRow {
 export interface LabelledGrantRequestRow extends GrantRequestRow {
 	principal_label: string | null
 	requested_by_label: string | null
+	/** The role the grant `grant_id` names holds now; null for a `create`, an inline grant and one that is gone. */
+	held_role_key: string | null
 }
 
 export interface CreateGrantRequestInput {
@@ -195,11 +197,12 @@ export class GrantRequestRepository {
 		return await this.db.prepare('SELECT * FROM grant_requests WHERE id = ?').bind(id).first<GrantRequestRow>()
 	}
 
-	/** Every request still open at `now`, the oldest first, with the labels of the people it names. */
+	/** Every request still open at `now`, the oldest first, with the labels of the people it names and the role its grant holds. */
 	async listOpen(now: number): Promise<LabelledGrantRequestRow[]> {
 		const { results } = await this.db
-			.prepare(`SELECT r.*, holder.label AS principal_label, requester.label AS requested_by_label
+			.prepare(`SELECT r.*, holder.label AS principal_label, requester.label AS requested_by_label, held.role_key AS held_role_key
 				FROM grant_requests r
+				LEFT JOIN grants held ON held.id = r.grant_id
 				LEFT JOIN principals holder ON holder.id = r.principal_id
 				LEFT JOIN principals requester ON requester.id = r.requested_by
 				WHERE r.status = 'pending' AND r.expires_at > ? ORDER BY r.requested_at, r.id`)

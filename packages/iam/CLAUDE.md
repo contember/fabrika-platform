@@ -539,13 +539,16 @@ fails if that stops being true — it is the guard, not documentation of one.
   and an unknown app are one 404. Each change writes `iam.grant.create`/`iam.grant.revoke` under the APP, in its own
   transaction, with `delegated: true` and no address, and only under the `DelegatedAuthority` its check read (the
   user's `grant_revision` and the app's schema revision, read first; principal rows first, then the revision row
-  `FOR SHARE` on Postgres); a stale one writes nothing and answers 409.
+  `FOR SHARE` on Postgres); a stale one writes nothing and answers 409. `appPeople.change` turns one such role into
+  another under the checks of both the revoke and the grant (a person with an address included): one UPDATE of the grant
+  row (`changeDelegatedRole`), so nobody holds neither or both, one `iam.grant.update` record, an end never later than
+  the grant had, and one `update` request where grants wait.
 - **A CONSOLE GRANT AT AN APPLICATION WHOSE GRANTS WAIT IS A REQUEST, AND A REQUEST GRANTS NOTHING** (ADR-0083,
   `src/admin/grant-requests.ts`). `app_grant_approvals` holds whether grants at an `<app>@<env>` id wait, and its
   `credentials` mode (null: not yet mirrored, read as `person`); only Control writes it (`grantApproval.set`, refused
   to every caller but the provisioning key), at Control's protection `revision`, and an older revision changes
   nothing. A call without `credentials` (an older Control) clears the mode, which then reads as `person`. There `grants.create/update/delete` and
-  `appPeople.grant/revoke` run their checks, then write a `grant_requests` row and `iam.grant.request` and answer
+  `appPeople.grant/revoke/change` run their checks, then write a `grant_requests` row and `iam.grant.request` and answer
   `pending`; a cross-app grant never waits. Nothing that resolves permissions reads `grant_requests`. An administrator
   of the app (`managesApp`), a person in a session and not the requester, approves (`grantRequests.decide`): the
   original checks run again as the approver, and `GrantRepository.applyRequest` claims the request (`pending` →
@@ -1305,7 +1308,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   A call the console makes follows: the command-line client's grant (`forGrant`), one person's page
   (`forPrincipalEverywhere`) and the applications whose people a person administers (`forAppPeople`, whose batch also
   reads the schema revision a delegated change is checked against, so the revision is the one of the rows beside it).
-  `appPeople.grant` and `.revoke` read the role they give or take live after it: a change that waits for approval has no
+  `appPeople.grant`, `.revoke` and `.change` read the role they give or take live after it: a change that waits for approval has no
   revision guard at its write.
   `admin-reads.test.ts` pins the round trips of each such call. Read per row of a list with a join or a set
   (`listGrantsFor`, `grantRequests.listOpen`, `listDirectory`), never with a statement for each.

@@ -9,6 +9,8 @@ import type {
 	AppInput,
 	AppPeopleDto,
 	AppPeopleInput,
+	ChangeAppRoleRequest,
+	ChangeAppRoleResponse,
 	GrantAppRoleRequest,
 	GrantAppRoleResponse,
 	RevokeAppRoleRequest,
@@ -125,6 +127,23 @@ async function grantableRoles(
 	)
 }
 
+/**
+ * The names of the roles the administrator sees people hold but cannot give: what the application declares beside
+ * `giveable`, and the built-ins. A custom policy is an IAM administrator's, so it stays a key here.
+ */
+function otherRoles(rows: readonly RoleRow[], giveable: ReadonlySet<string>): NonNullable<AdministeredAppDto['otherRoles']> {
+	const declared = rows.filter((role) => role.origin === 'app' && !giveable.has(role.role_key) && !Object.hasOwn(BUILTIN_ROLES, role.role_key))
+	return [
+		...declared.map((role) => ({
+			key: role.role_key,
+			name: role.name,
+			...(role.description === null ? {} : { description: role.description }),
+			scope: role.member_scope,
+		})),
+		...Object.entries(BUILTIN_ROLES).map(([key, role]) => ({ key, name: role.name, scope: null })),
+	]
+}
+
 /** The role a change names, read live: a change that waits for approval has no revision guard at its write. */
 async function grantableRole(admin: PeopleAdministrator, administered: AdministeredApp, roleKey: string): Promise<RoleRow> {
 	const role = (await grantableRoles(administered, admin.services.repositories.appSchema)).find((candidate) => candidate.role_key === roleKey)
@@ -138,7 +157,7 @@ async function grantableRole(admin: PeopleAdministrator, administered: Administe
 function peopleEvent(
 	admin: PeopleAdministrator,
 	app: string,
-	event: { action: string; resourceId: string; metadata: unknown; resourceType?: string },
+	event: { action: string; resourceId: string; metadata: unknown; diff?: unknown; resourceType?: string },
 ): AuditEventInput {
 	return {
 		requestId: admin.requestId,
@@ -158,15 +177,20 @@ export async function listAdministeredApps(ctx: IamAppContext): Promise<{ items:
 	for (const row of declaring) {
 		const administered = await administeredApp(admin, reads, row.app)
 		if (administered === null) continue
-		const presentation = await reads.repositories.appSchema.getPresentation(row.app)
+		const { appSchema } = reads.repositories
+		const presentation = await appSchema.getPresentation(row.app)
+		const grantable = await grantableRoles(administered, appSchema)
+		const giveable = new Set(grantable.map((role) => role.role_key))
 		items.push({
 			app: row.app,
 			displayName: presentation?.display_name ?? null,
-			roles: (await grantableRoles(administered, reads.repositories.appSchema)).map((role) => ({
+			roles: grantable.map((role) => ({
 				key: role.role_key,
 				name: role.name,
+				...(role.description === null ? {} : { description: role.description }),
 				permissions: parseStoredPermissions(role.permissions),
 			})),
+			otherRoles: otherRoles(await appSchema.listRoles(row.app), giveable),
 		})
 	}
 	return { items }
@@ -211,11 +235,7 @@ export async function grantAppRole(ctx: IamAppContext, input: GrantAppRoleReques
 	const contract = await contractGrantProblem(appSchema, administered.app, { roleKey: role.role_key, permissions: null, scopeType: null }, false)
 	if (contract !== null) return fail(400, contract)
 	try {
-		// S8: the grant ends no later than the administrator's own grants of `manage` and of every action giving the role takes.
-		const carried = [administered.people.manage, ...delegatedActions(role, await appSchema.listRelationActions(administered.app))].map(
-			(action): PermissionEntry => ({ action, scope: null, source: 'grant' }),
-		)
-		const expiresAt = authorityDeadline(administered, carried, unixNow())
+		const expiresAt = await delegatedDeadline(administered, role, appSchema)
 		if (await grantsWait(admin.services, administered.app)) {
 			const now = unixNow()
 			const holds = (await grants.listGrants(target.id)).some((grant) =>
@@ -260,6 +280,101 @@ export async function grantAppRole(ctx: IamAppContext, input: GrantAppRoleReques
 		throw cause
 	}
 }
+
+/**
+ * One role of a person for another, whole or not at all. It asks for what `appPeople.revoke` of `from` and
+ * `appPeople.grant` of `to` ask for, the address IAM grants by included, so it gives nobody more than the two would; and
+ * the grant ends no later than it did, so a change never turns a role given for a time into a lasting one.
+ */
+export async function changeAppRole(ctx: IamAppContext, input: ChangeAppRoleRequest): Promise<ChangeAppRoleResponse> {
+	const admin = await administrator(ctx)
+	const administered = await requireAdministered(admin, input.app)
+	const from = (await grantableRole(admin, administered, input.from)).role_key
+	const to = await grantableRole(admin, administered, input.to)
+	if (from === to.role_key) return fail(400, 'choose another role than the one the person holds')
+	const { principals, grants, appSchema } = admin.services.repositories
+	const answer = { principalId: input.principalId, from, to: to.role_key }
+	const now = unixNow()
+	const active = (await grants.listGrants(input.principalId)).filter((grant) =>
+		grant.app === administered.app && grant.scope_type === null && grant.scope_value === null
+		&& (grant.expires_at === null || grant.expires_at > now)
+	)
+	const held = active.find((grant) => grant.role_key === from)
+	const holdsNew = active.some((grant) => grant.role_key === to.role_key)
+	if (held === undefined) return holdsNew ? { ...answer, changed: false } : fail(409, `the person no longer holds '${from}'; refresh and try again`)
+	if (holdsNew) return fail(409, `the person already holds '${to.role_key}' as well; remove '${from}' instead`)
+	// `appPeople.grant` reaches a person by address only, so neither does this give a role to anyone it could not.
+	const target = await principals.getPrincipalById(input.principalId)
+	if (target === null || target.type !== 'user' || target.email === null) {
+		return fail(409, 'the person has no address IAM grants a role by; an IAM administrator changes their access')
+	}
+	const contract = await contractGrantProblem(appSchema, administered.app, { roleKey: to.role_key, permissions: null, scopeType: null }, false)
+	if (contract !== null) return fail(400, contract)
+	if (!(await grants.isEligibleGrant({ principalId: target.id, app: administered.app, roleKey: to.role_key }))) {
+		return fail(409, new ExternalGrantError().message)
+	}
+	const expiresAt = earlier(held.expires_at, await delegatedDeadline(administered, to, appSchema))
+	if (await grantsWait(admin.services, administered.app)) {
+		const pending = await requestGrantChange(admin.services, {
+			app: administered.app,
+			kind: 'update',
+			principalId: target.id,
+			grantId: held.id,
+			roleKey: to.role_key,
+			permissions: null,
+			scopeType: null,
+			scopeValues: null,
+			grantExpiresAt: expiresAt,
+			requestedBy: admin.principal.id,
+		}, (requestId, metadata) =>
+			peopleEvent(admin, administered.app, {
+				action: 'iam.grant.request',
+				resourceType: 'grant_request',
+				resourceId: requestId,
+				metadata: { ...metadata, fromRoleKey: from, delegated: true },
+			}))
+		return { ...answer, changed: false, pending }
+	}
+	try {
+		const changed = await grants.changeDelegatedRole(
+			held,
+			{ roleKey: to.role_key, expiresAt },
+			administered.authority,
+			peopleEvent(admin, administered.app, {
+				action: 'iam.grant.update',
+				resourceId: held.id,
+				metadata: { principalId: target.id, app: administered.app, delegated: true },
+				diff: {
+					before: { roleKey: from, permissions: null, scopeType: null, scopeValue: null, expiresAt: held.expires_at },
+					after: { roleKey: to.role_key, permissions: null, scopeType: null, scopeValue: null, expiresAt },
+				},
+			}),
+		)
+		if (changed === null) {
+			await refuseIfStale(admin, administered)
+			return fail(409, 'the access of the person changed meanwhile; refresh and try again')
+		}
+		return { ...answer, changed: true }
+	} catch (cause) {
+		if (cause instanceof ExternalGrantError) return fail(409, cause.message)
+		throw cause
+	}
+}
+
+/** S8: a grant ends no later than the administrator's own grants of `manage` and of every action giving the role takes. */
+async function delegatedDeadline(
+	administered: AdministeredApp,
+	role: RoleRow,
+	appSchema: Pick<AppSchemaRepository, 'listRelationActions'>,
+): Promise<number | null> {
+	const carried = [administered.people.manage, ...delegatedActions(role, await appSchema.listRelationActions(administered.app))].map(
+		(action): PermissionEntry => ({ action, scope: null, source: 'grant' }),
+	)
+	return authorityDeadline(administered, carried, unixNow())
+}
+
+/** The earlier of two ends; null is none. */
+const earlier = (one: number | null, other: number | null): number | null => one === null ? other : other === null ? one : Math.min(one, other)
 
 export async function revokeAppRole(ctx: IamAppContext, input: RevokeAppRoleRequest): Promise<RevokeAppRoleResponse> {
 	const admin = await administrator(ctx)

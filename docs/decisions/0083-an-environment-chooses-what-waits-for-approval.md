@@ -273,8 +273,8 @@ gate as `refuse`. A write without a gate, an older Control's, clears it, so IAM 
 longer states; an IAM older than a gate refuses the field, and Control writes the others without it. A platform audience is refused: no grant at the console or IAM
 waits. `grants` waits when its mode is `person`.
 
-While an application's grants wait, `grants.create`, `grants.update`, `grants.delete`, `appPeople.grant` and
-`appPeople.revoke` at that application run every check they run today, then write a **grant request**
+While an application's grants wait, `grants.create`, `grants.update`, `grants.delete`, `appPeople.grant`,
+`appPeople.revoke` and `appPeople.change` (one role for another, one request of the whole change) at that application run every check they run today, then write a **grant request**
 (`grant_requests`) instead of the change, with its record `iam.grant.request`, and answer `pending` with the request.
 A cross-app grant reaches no application and never waits. Grants that are an application's own behaviour (membership
 assignments and invitations, a scope's creator role, share links, device and workload keys) do not wait: they are not

@@ -337,6 +337,29 @@ function grantRequestSuite(backend: () => Backend): void {
 		expect((await w.f.repositories.grants.listGrants(w.grantee.id)).map((grant) => grant.id)).toEqual([expired.id])
 	})
 
+	test('a change of one role for another waits as one request and lands whole, past an expired grant of the new role', async () => {
+		const w = await world()
+		const administrator = await w.f.person(`app-admin-${seq}`)
+		const { grants } = w.f.repositories
+		await grants.createRoleGrantUnlessHeld({ principalId: administrator.id, app: APP, roleKey: 'administrator' })
+		await grants.createRoleGrantUnlessHeld({ principalId: w.grantee.id, app: APP, roleKey: 'staff' })
+		await grants.createRoleGrantUnlessHeld({ principalId: w.grantee.id, app: APP, roleKey: 'reader', expiresAt: 1 })
+		await w.gate(true)
+		const changed = await w.call(administrator, 'appPeople.change', { app: APP, principalId: w.grantee.id, from: 'staff', to: 'reader' })
+		expect([changed.status, prop(result(changed.body), 'changed')]).toEqual([200, false])
+		const id = pendingId(changed.body)
+		const listed = prop(result((await w.call(w.ada, 'grantRequests.list', {})).body), 'items')
+		expect(listed).toMatchObject([{ id, kind: 'update', fromRoleKey: 'staff', roleKey: 'reader', principalId: w.grantee.id }])
+		// Nothing changed yet, neither half of it.
+		expect(await w.permissions(w.grantee.id)).toContain('notes.write')
+		expect(await w.permissions(w.grantee.id)).not.toContain('people.list')
+
+		expect((await w.call(w.ada, 'grantRequests.decide', { id, decision: 'approve' })).status).toBe(200)
+		expect(await w.permissions(w.grantee.id)).toEqual(['people.list'])
+		expect((await grants.listGrants(w.grantee.id)).map((grant) => grant.role_key)).toEqual(['reader'])
+		expect(await actions(w, id)).toEqual(['iam.grant.request', 'iam.grant.update'])
+	})
+
 	test("an application administrator lists and withdraws its own appPeople request, and decides no one else's", async () => {
 		const w = await world()
 		const administrator = await w.f.person(`app-admin-${seq}`)
