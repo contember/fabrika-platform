@@ -1081,7 +1081,7 @@ framework that serves the operation, `data.read` for the dry run and `data.manag
    wants two approvers for `data`, or someone other than the requester, either a second such person decides, or the
    administrator changes that setting of the environment first, approves, and sets it back. Where the requester may not
    approve, ask with your own sign-in or key, not a service key: nobody can approve a service key's request there.
-   Where `data` is `refuse`, the command answers 403, since it always calls with a key, and the console has no button for
+   Where `data` is `refuse`, the command answers 403, since it never calls as a person in the console, and the console has no button for
    the erasure: set `data` to `person` in the environment's approvals, run the command, decide, and set it back.
 3. The maintenance pass deletes, the objects first. The dry run now prints `erasure <id> running …` with the files deleted
    and, when a check does not hold, the code it waits for: it deletes nothing meanwhile and goes on by itself once the

@@ -852,6 +852,16 @@ for (const backend of backends) {
 				expect(await warned()).toBe(true)
 				await w.run("UPDATE app_env_original_erasures SET state = 'succeeded', error_code = NULL WHERE id = 'erasure-1'")
 				expect(await warned()).toBe(false)
+				// An erasure of an earlier move says nothing of what the newest one left.
+				await w.run(
+					`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at, finished_at)
+						VALUES ('op-earlier', 'notes', 'prod', 'relocate', 'seal', 'open', 1, 'succeeded', 'user:test', ?, ?, ?)`,
+					T0,
+					T0,
+					T0,
+				)
+				await w.run("UPDATE app_env_original_erasures SET operation_id = 'op-earlier' WHERE id = 'erasure-1'")
+				expect(await warned()).toBe(true)
 			})
 		})
 	})
