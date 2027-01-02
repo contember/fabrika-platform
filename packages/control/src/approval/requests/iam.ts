@@ -52,9 +52,23 @@ export interface IamPerson {
 	/** They may sign in by an e-mailed link or code (ADR-0102). */
 	readonly emailSignIn: boolean
 	readonly grants: readonly CurrentGrant[]
-	/** Their grants anywhere else, `app` null for one at every platform service: what enabling them gives back too. */
-	readonly elsewhere: readonly GrantElsewhere[]
+	/** Their grants at every application: what enabling them gives back. */
+	readonly everywhere: readonly GrantAnywhere[]
 }
+
+const roleVia = z.record(z.array(z.string())).optional()
+
+const openInvitationSchema = z.object({
+	id: z.string(),
+	app: z.string(),
+	roleKey: z.string(),
+	scopeType: z.string(),
+	scopeValue: z.string(),
+	email: z.string(),
+	permissions: z.array(z.string()).nullable(),
+	via: roleVia,
+})
+export type OpenInvitation = z.infer<typeof openInvitationSchema>
 
 /** What an account of a mailbox brings beside its grants (`principals.accountReach`). */
 export const accountReachSchema = z.object({
@@ -66,6 +80,12 @@ export const accountReachSchema = z.object({
 	issuedLinksAt: z.array(z.string()),
 	/** Whom an invitation may let sign in by e-mail. */
 	emailSignInFor: z.array(z.enum(['internal', 'external'])),
+	/** Open invitations to a role they sent, which are accepted only while they could give it. */
+	invitationsSent: z.array(openInvitationSchema),
+	/** Open invitations to a role they may accept once they have an enabled account. */
+	invitationsReceived: z.array(openInvitationSchema),
+	/** IAM answers only so many of them. */
+	moreInvitations: z.boolean(),
 })
 export type AccountReach = z.infer<typeof accountReachSchema>
 
@@ -74,12 +94,13 @@ export const iamRoleSchema = z.object({
 	key: z.string(),
 	origin: z.enum(['builtin', 'app', 'custom']),
 	permissions: z.array(z.string()),
-	via: z.record(z.array(z.string())).optional(),
+	via: roleVia,
 })
 export type IamRole = z.infer<typeof iamRoleSchema>
 
-export const grantElsewhereSchema = heldGrantSchema.extend({ app: z.string().nullable() })
-export type GrantElsewhere = z.infer<typeof grantElsewhereSchema>
+/** A grant wherever it is, `app` null for one at every platform service, with what its role gives there now. */
+export const grantAnywhereSchema = heldGrantSchema.extend({ app: z.string().nullable(), rolePermissions: z.array(z.string()), roleVia })
+export type GrantAnywhere = z.infer<typeof grantAnywhereSchema>
 
 /** A grant at an application with its holder, as an earlier application of the same id may have left it. */
 export const appGrantSchema = heldGrantSchema.extend({
@@ -98,7 +119,13 @@ const principalSchema = z.object({
 	label: z.string(),
 	authentication: z.object({ email: z.object({ permitted: z.boolean() }) }),
 	grants: z.array(
-		heldGrantSchema.extend({ app: z.string().nullable(), scopeValues: z.array(z.string()).nullable().optional(), grantedBy: z.string().nullable() }),
+		heldGrantSchema.extend({
+			app: z.string().nullable(),
+			scopeValues: z.array(z.string()).nullable().optional(),
+			grantedBy: z.string().nullable(),
+			rolePermissions: z.array(z.string()),
+			roleVia,
+		}),
 	),
 })
 
@@ -184,7 +211,12 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 				disabled: found.status === 'disabled',
 				external: found.affiliation !== 'internal',
 				grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
-				elsewhere: principal.grants.filter((grant) => grant.app !== app).map((grant) => ({ ...currentGrant(grant), app: grant.app })),
+				everywhere: principal.grants.map((grant) => ({
+					...currentGrant(grant),
+					app: grant.app,
+					rolePermissions: grant.rolePermissions,
+					...(grant.roleVia === undefined ? {} : { roleVia: grant.roleVia }),
+				})),
 				emailSignIn: principal.authentication.email.permitted,
 			}
 		},

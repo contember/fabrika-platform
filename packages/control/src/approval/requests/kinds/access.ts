@@ -163,8 +163,11 @@ export function earlierFacts(earlier: EarlierHolders | undefined, app: string): 
 
 /** IAM answers no list of these before the application's schema is there; they hold no more than their issuer does. */
 const issuedByThem = (app: string): ApprovalRequestStep['facts'][number] => ({
-	label: 'Keys and share links',
-	value: ownText(`any that these people issued for others at ${app} in an earlier application of this name act again, as far as their issuer may`),
+	label: 'Keys, share links and invitations',
+	value: ownText(
+		`any that these people issued for others at ${app} in an earlier application of this name act again, as far as the person may, `
+			+ 'and an open invitation they sent can be accepted',
+	),
 })
 
 export const holdsAsAsked = (grant: FirstGrant, held: Pick<HeldGrant, 'scopeValues' | 'expiresAt' | 'valueExpiresAt'>): boolean =>

@@ -10,6 +10,8 @@ export type StepOutcome = { readonly done: true; readonly runId?: string } | {
 	readonly done: false
 	readonly error: string
 	readonly set?: readonly string[]
+	/** Set when nothing of the step was begun. */
+	readonly untouched?: true
 }
 
 /** Write the values one by one; the first refusal stops. `finished` runs once each is written. */
@@ -58,7 +60,11 @@ export async function walkSteps<Step extends string>(
 			continue
 		}
 		error = failure(step, outcome.error)
-		walked.push({ step, outcome: 'failed', ...(outcome.set === undefined ? {} : { set: [...outcome.set] }) })
+		walked.push({
+			step,
+			outcome: outcome.untouched === true ? 'not-started' : 'failed',
+			...(outcome.set === undefined ? {} : { set: [...outcome.set] }),
+		})
 	}
 	const result: JsonValue = { steps: walked, ...(runId === undefined ? {} : { runId }) }
 	return error === null ? { state: 'executed', result } : { state: 'failed', error, result }

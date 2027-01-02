@@ -179,7 +179,11 @@ changed and removed, in that order, each entry one person by their address. It a
 - A grant of several places changes only whole, in the console, or goes with everything the person holds.
 - A role that gives more in IAM than the approved contract says, as after a deploy IAM refused, is not given.
 - Keys and share links a person issued for others hold no more than the person does, so they gain when the person does.
-  The page says where they are, not what each holds.
+  The page says where they are, not what each holds. An open invitation a person sent can be accepted only while they
+  could give its role, so the page names each that becomes acceptable, with its role and address, and those an invited or
+  enabled person may accept. More than 100 in one direction refuses the request.
+- Before each write that gives something, IAM is read again. Anything about the person that the page did not show, and
+  this request did not do, stops it.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
 
