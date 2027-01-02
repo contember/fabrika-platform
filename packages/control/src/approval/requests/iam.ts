@@ -7,13 +7,18 @@ import { type InferRpcClient, RpcError } from '@fabrika/app'
 import { normalizeEmailIdentity } from '@fabrika/auth-core'
 import {
 	type CreateGrantRequest,
+	type DeleteGrantInput,
 	type IamAdministrationScope,
 	iamAdministrationScope,
 	type IamAdminRpcContract,
+	type InviteRequest,
 	type IssuedRequestedApiKey,
 	type PermissionEntry,
+	type PromotePrincipalInput,
 	type ProvisionRequestedApiKeyRequest,
 	type RequestedApiKey,
+	type UpdateGrantInput,
+	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
@@ -42,7 +47,23 @@ export interface IamPerson {
 	/** From outside the organization: holds only roles declared external (ADR-0051). */
 	readonly external: boolean
 	readonly grants: readonly CurrentGrant[]
+	/** Their grants anywhere else, `app` null for one at every platform service: what enabling them gives back too. */
+	readonly elsewhere: readonly GrantElsewhere[]
+	/** Named an administrator of the installation by its configuration, which holds once the person is internal and enabled. */
+	readonly bootstrap: boolean
 }
+
+export const grantElsewhereSchema = heldGrantSchema.extend({ app: z.string().nullable() })
+export type GrantElsewhere = z.infer<typeof grantElsewhereSchema>
+
+/** A grant at an application with its holder, as an earlier application of the same id may have left it. */
+export const appGrantSchema = heldGrantSchema.extend({
+	principal: z.object({ id: z.string(), type: z.string(), label: z.string(), disabled: z.boolean() }),
+})
+export type AppGrant = z.infer<typeof appGrantSchema>
+
+const appGrantsSchema = z.object({ items: z.array(appGrantSchema), more: z.boolean() })
+export type AppGrants = z.infer<typeof appGrantsSchema>
 
 const personListSchema = z.object({
 	items: z.array(z.object({ id: z.string(), email: z.string().nullable(), status: z.string(), affiliation: z.string() })),
@@ -50,6 +71,7 @@ const personListSchema = z.object({
 
 const principalSchema = z.object({
 	label: z.string(),
+	bootstrapMailbox: z.boolean(),
 	grants: z.array(
 		heldGrantSchema.extend({ app: z.string().nullable(), scopeValues: z.array(z.string()).nullable().optional(), grantedBy: z.string().nullable() }),
 	),
@@ -84,33 +106,37 @@ export interface IamGrantsReader {
 	personByEmail(email: string, app: string): Promise<IamPerson | null>
 	/** The grant requests at `app` that wait for an administrator. */
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
+	/** Every grant at `app`, whether IAM knows the application or not; `more` when IAM answers only some of them. */
+	grantsAt(app: string): Promise<AppGrants>
 }
 
 const NO_PRINCIPAL = 'nobody'
 
+const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]): CurrentGrant => ({
+	id: grant.id,
+	roleKey: grant.roleKey,
+	permissions: grant.permissions,
+	scopeType: grant.scopeType,
+	scopeValues: grant.scopeValues ?? null,
+	expiresAt: grant.expiresAt,
+	grantedBy: grant.grantedBy,
+})
+
 export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): IamGrantsReader {
-	const reader: IamGrantsReader = {
+	const principalOf = async (principalId: string): Promise<z.infer<typeof principalSchema> | null> => {
+		try {
+			return principalSchema.parse(await client.principals.get({ principalId }))
+		} catch (cause) {
+			if (cause instanceof RpcError && cause.httpStatus === 404) return null
+			throw cause
+		}
+	}
+	return {
 		async principalAt(principalId, app) {
-			let raw: unknown
-			try {
-				raw = await client.principals.get({ principalId })
-			} catch (cause) {
-				if (cause instanceof RpcError && cause.httpStatus === 404) return null
-				throw cause
-			}
-			const principal = principalSchema.parse(raw)
-			const grants = principal.grants
-				.filter((grant) => grant.app === app)
-				.map((grant) => ({
-					id: grant.id,
-					roleKey: grant.roleKey,
-					permissions: grant.permissions,
-					scopeType: grant.scopeType,
-					scopeValues: grant.scopeValues ?? null,
-					expiresAt: grant.expiresAt,
-					grantedBy: grant.grantedBy,
-				}))
-			return { label: principal.label, grants }
+			const principal = await principalOf(principalId)
+			return principal === null
+				? null
+				: { label: principal.label, grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant) }
 		},
 		async personByEmail(email, app) {
 			const mailbox = normalizeEmailIdentity(email)
@@ -120,15 +146,25 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 			if (items.some((item) => item.email !== mailbox)) throw new Error('IAM does not look a person up by address')
 			const [found] = items
 			// An unknown address is asked about too, so that how long the answer takes does not tell it from a known one.
-			const principal = await reader.principalAt(found?.id ?? NO_PRINCIPAL, app)
+			const principal = await principalOf(found?.id ?? NO_PRINCIPAL)
 			if (found === undefined || principal === null) return null
-			return { ...principal, id: found.id, disabled: found.status === 'disabled', external: found.affiliation !== 'internal' }
+			return {
+				id: found.id,
+				label: principal.label,
+				disabled: found.status === 'disabled',
+				external: found.affiliation !== 'internal',
+				grants: principal.grants.filter((grant) => grant.app === app).map(currentGrant),
+				elsewhere: principal.grants.filter((grant) => grant.app !== app).map((grant) => ({ ...currentGrant(grant), app: grant.app })),
+				bootstrap: principal.bootstrapMailbox,
+			}
 		},
 		async openGrantRequests(app) {
 			return grantRequestListSchema.parse(await client.grantRequests.list({ app })).items
 		},
+		async grantsAt(app) {
+			return appGrantsSchema.parse(await client.grants.atApp({ app }))
+		},
 	}
-	return reader
 }
 
 /** What a grant answered: the grant made, or IAM's own request for a second administrator where the application's grants wait. */
@@ -138,14 +174,29 @@ export type GrantOutcome = { readonly kind: 'granted'; readonly grantId: string 
 	readonly status: string
 }
 
-const grantChangeSchema = z.union([
-	z.object({ pending: z.object({ id: z.string(), status: z.string() }) }),
-	z.object({ id: z.string() }),
-])
+const pendingSchema = z.object({ id: z.string(), status: z.string() })
 
-const meSchema = z.object({
-	permissions: z.array(z.object({ action: z.string(), scope: z.object({ type: z.string(), value: z.string() }).nullable() })),
-})
+const grantChangeSchema = z.union([z.object({ pending: pendingSchema }), z.object({ id: z.string() })])
+
+function grantOutcome(raw: unknown): GrantOutcome {
+	const answered = grantChangeSchema.parse(raw)
+	return 'pending' in answered
+		? { kind: 'requested', grantRequestId: answered.pending.id, status: answered.pending.status }
+		: { kind: 'granted', grantId: answered.id }
+}
+
+const permissionsSchema = z.array(z.object({ action: z.string(), scope: z.object({ type: z.string(), value: z.string() }).nullable() }))
+	.transform((entries) => entries.map(({ action, scope }): PermissionEntry => ({ action, scope, source: 'grant' })))
+
+const meSchema = z.object({ id: z.string(), permissions: permissionsSchema })
+
+const standingSchema = principalSchema.extend({ access: z.array(z.object({ app: z.string(), permissions: permissionsSchema })) })
+
+/** What a person holds themselves at one application: what they may do there, and by which grants. */
+export interface Standing {
+	readonly permissions: readonly PermissionEntry[]
+	readonly grants: readonly CurrentGrant[]
+}
 
 /** IAM could not be asked, or did not answer what it was asked: it said neither yes nor no. */
 export class IamUnreachableError extends Error {
@@ -161,6 +212,15 @@ export interface IamApprover {
 	administration(): Promise<IamAdministrationScope | null>
 	/** The person's console grant (`grants.create`). IAM's refusal throws as an `RpcError` with its status. */
 	createGrant(input: CreateGrantRequest): Promise<GrantOutcome>
+	/** What the person holds at `app` themselves. Throws `IamUnreachableError` when IAM cannot say. */
+	standingAt(app: string): Promise<Standing>
+	/** The console's own changes of people, as the person; IAM's refusal throws as an `RpcError` with its status. */
+	updateGrant(input: UpdateGrantInput): Promise<GrantOutcome>
+	/** Null once the grant is gone; the request IAM opened where the application's grants wait. */
+	deleteGrant(input: DeleteGrantInput): Promise<Exclude<GrantOutcome, { kind: 'granted' }> | null>
+	invite(input: InviteRequest): Promise<void>
+	setDisabled(input: UpdatePrincipalInput): Promise<void>
+	promote(input: PromotePrincipalInput): Promise<void>
 	/**
 	 * A key the person approved for the agent that asked (`apiKeys.provisionRequested`), encrypted to the agent's public
 	 * key; a repeat under the same request answers the same key. IAM's refusal throws as an `RpcError` with its status.
@@ -174,26 +234,58 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 	const clientFor = consoleIamClients(gateway, request)
 	if (clientFor === null) return null
 	const client = clientFor()
+	const me = async (): Promise<z.infer<typeof meSchema> | null> => {
+		let answered: unknown
+		try {
+			answered = await client.me()
+		} catch (cause) {
+			// A person IAM gives no administration is refused `me`; anything else is IAM not answering.
+			if (cause instanceof RpcError && (cause.httpStatus === 401 || cause.httpStatus === 403)) return null
+			throw new IamUnreachableError()
+		}
+		const parsed = meSchema.safeParse(answered)
+		if (!parsed.success) throw new IamUnreachableError()
+		return parsed.data
+	}
 	return {
 		async administration() {
+			const person = await me()
+			return person === null ? null : iamAdministrationScope(person.permissions)
+		},
+		async standingAt(app) {
+			const person = await me()
+			if (person === null) return { permissions: [], grants: [] }
 			let answered: unknown
 			try {
-				answered = await client.me()
-			} catch (cause) {
-				// A person IAM gives no administration is refused `me`; anything else is IAM not answering.
-				if (cause instanceof RpcError && (cause.httpStatus === 401 || cause.httpStatus === 403)) return null
+				answered = await client.principals.get({ principalId: person.id })
+			} catch {
 				throw new IamUnreachableError()
 			}
-			const me = meSchema.safeParse(answered)
-			if (!me.success) throw new IamUnreachableError()
-			const permissions: PermissionEntry[] = me.data.permissions.map((entry) => ({ action: entry.action, scope: entry.scope, source: 'grant' }))
-			return iamAdministrationScope(permissions)
+			const own = standingSchema.safeParse(answered)
+			if (!own.success) throw new IamUnreachableError()
+			return {
+				permissions: own.data.access.find((access) => access.app === app)?.permissions ?? [],
+				grants: own.data.grants.filter((grant) => grant.app === app).map(currentGrant),
+			}
 		},
 		async createGrant(input) {
-			const answered = grantChangeSchema.parse(await client.grants.create(input))
-			return 'pending' in answered
-				? { kind: 'requested', grantRequestId: answered.pending.id, status: answered.pending.status }
-				: { kind: 'granted', grantId: answered.id }
+			return grantOutcome(await client.grants.create(input))
+		},
+		async updateGrant(input) {
+			return grantOutcome(await client.grants.update(input))
+		},
+		async deleteGrant(input) {
+			const { pending } = z.object({ pending: pendingSchema.optional() }).parse(await client.grants.delete(input))
+			return pending === undefined ? null : { kind: 'requested', grantRequestId: pending.id, status: pending.status }
+		},
+		async invite(input) {
+			await client.principals.invite(input)
+		},
+		async setDisabled(input) {
+			await client.principals.update(input)
+		},
+		async promote(input) {
+			await client.principals.promote(input)
 		},
 		async provisionRequestedKey(input, signal) {
 			return requestedKeySchema.parse(await clientFor(signal).apiKeys.provisionRequested(input))

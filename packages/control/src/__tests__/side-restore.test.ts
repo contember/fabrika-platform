@@ -2318,7 +2318,11 @@ for (const backend of backends) {
 					const refusal = (body: unknown, permissions: { action: string; scope: null }[]) => {
 						const action = startDataOperationKind.action(body)
 						if (!action.ok) throw new Error(action.error)
-						return action.action.refuseApprover({ auth: authWithPermissions(permissions), iamAdministration: () => Promise.resolve(null) })
+						return action.action.refuseApprover({
+							auth: authWithPermissions(permissions),
+							iamAdministration: () => Promise.resolve(null),
+							iamStandingAt: () => Promise.reject(new Error('not asked')),
+						}, '{}')
 					}
 					expect(await refusal(input, [write])).toContain('data.content.read')
 					expect(await refusal(input, [write, { action: 'data.content.read', scope: null }])).toBeNull()
@@ -2801,7 +2805,11 @@ for (const backend of backends) {
 				const refusal = (input: unknown, permissions: { action: string; scope: null }[]) => {
 					const action = startDataOperationKind.action(input)
 					if (!action.ok) throw new Error(action.error)
-					return action.action.refuseApprover({ auth: authWithPermissions(permissions), iamAdministration: () => Promise.resolve(null) })
+					return action.action.refuseApprover({
+						auth: authWithPermissions(permissions),
+						iamAdministration: () => Promise.resolve(null),
+						iamStandingAt: () => Promise.reject(new Error('not asked')),
+					}, '{}')
 				}
 				const asApprover = { ...TARGET, kind: 'import', dump, digest: 'a'.repeat(64) }
 				expect(await refusal(asApprover, [{ action: 'access.approve', scope: null }])).toContain('data.content.write')

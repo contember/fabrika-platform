@@ -120,6 +120,7 @@ function approverOf(c: ApprovalRequestReadContext): RequestApprover {
 	const approver: RequestApprover = {
 		auth: c.auth,
 		iamAdministration: () => (administration ??= c.iamApprover?.administration() ?? Promise.resolve(null)),
+		iamStandingAt: (app) => c.iamApprover?.standingAt(app) ?? Promise.resolve({ permissions: [], grants: [] }),
 	}
 	approvers.set(c, approver)
 	return approver
@@ -525,7 +526,7 @@ async function approverRefusal(
 ): Promise<string | null> {
 	const requester = requesterOfKind(kind, action.requesterAt)
 	const coordinates = { appId: row.app_id, env: row.env }
-	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(approverOf(c))
+	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(approverOf(c), row.before_json)
 	const missing = kind.carriedOutBy?.filter((by) => !carriesOut(c.auth, { ...requester, carriedOutBy: [by] }, coordinates))
 	return `approving carries the change out as you, and you do not hold ${
 		carriedOutWith(missing === undefined ? requester : { ...requester, carriedOutBy: missing })
@@ -726,7 +727,11 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		...(result === undefined ? {} : { result }),
 		...(row.error === null
 			? {}
-			: { error: (kind !== undefined && kind.carriedOutBy === undefined) || full || row.state !== 'failed' ? row.error : FAILED_UNSEEN }),
+			: {
+				error: (kind !== undefined && kind.carriedOutBy === undefined && kind.shownToApprover !== true) || full || row.state !== 'failed'
+					? row.error
+					: FAILED_UNSEEN,
+			}),
 		...(delivery === null ? {} : { delivery }),
 		...(raw === null || !rawShown ? {} : { raw: { label: raw.label, bytes: new TextEncoder().encode(raw.text).length } }),
 	}

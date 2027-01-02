@@ -6,6 +6,7 @@
 import { type AuthContext, ReconcileSchemaError } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, CONTROL_ACTIONS, PERMISSIVE_POLICY, STRICT_POLICY } from '@fabrika/control-contract'
+import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { z } from 'zod'
@@ -296,7 +297,8 @@ for (const backend of iamAndControl) {
 			expect((await getApprovalRequestUseCase(await w.person(w.eve), request.id)).approveRefusal).toContain('do not administer notes@prod')
 			expect((await status(w.decide(request.id, w.eve))).status).toBe(403)
 			// One who administers another application only, neither.
-			await w.iam.grants.createGrant({ principalId: w.eve.id, app: 'propustka', roleKey: 'user-admin', scopeType: 'app', scopeValue: 'other@prod' })
+			expect((await w.people.putSchema(IAM_APP_SCHEMA, IAM_APP_ID)).status).toBe(200)
+			await w.iam.grants.createGrant({ principalId: w.eve.id, app: IAM_APP_ID, roleKey: USER_ADMIN_ROLE, scopeType: 'app', scopeValue: 'other@prod' })
 			expect((await status(w.decide(request.id, w.eve))).status).toBe(403)
 			await w.nothingDone()
 			// Without a role to give, the same person may.
@@ -418,6 +420,7 @@ for (const backend of iamAndControl) {
 			// It drops the filter it does not know, as IAM does with any unknown field.
 			const earlier = iamGrantsReader({
 				...w.iamAdmin,
+				grants: w.iamAdmin.grants,
 				principals: new Proxy(w.iamAdmin.principals, {
 					get: (target, name, receiver) => name === 'list' ? () => target.list({ type: 'user' }) : Reflect.get(target, name, receiver),
 				}),
@@ -503,6 +506,52 @@ for (const backend of iamAndControl) {
 				await closing?.()
 				closing = null
 			}
+		})
+
+		/** What an application of the name leaves in IAM once it is deleted: the grants, whatever became of its schema. */
+		async function earlierHolder(w: Awaited<ReturnType<typeof world>>, who: Person, roleKey = 'staff', expiresAt?: number): Promise<void> {
+			await w.iam.grants.createGrant({ principalId: who.id, app: APP, roleKey, ...(expiresAt === undefined ? {} : { expiresAt }) })
+		}
+
+		test('the page names who holds a role again from an earlier application, and one who appears since closes the request', async () => {
+			const w = await world()
+			await earlierHolder(w, w.eve)
+			await earlierHolder(w, w.cy, 'retired')
+			const zoe = await w.people.person('zoe')
+			await earlierHolder(w, zoe, 'staff', 1)
+			const request = await w.ask([])
+			const shown = JSON.stringify((await getApprovalRequestUseCase(await w.person(w.ada), request.id)).description)
+			expect(shown).toContain('eve@example.test: staff, from an earlier application of this name')
+			// Neither a role the commit no longer declares, nor one that ended, reaches anybody.
+			for (const unreached of ['cy@example.test', 'zoe@example.test']) expect(shown).not.toContain(unreached)
+			expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain('eve@example.test')
+
+			await earlierHolder(w, w.cy)
+			expect((await w.decide(request.id, w.ada)).state).toBe('stale')
+			expect(await w.db.registry.getApp('notes')).toBeNull()
+			const again = await w.ask([])
+			expect((await w.decide(again.id, w.ada)).state).toBe('executed')
+		})
+
+		test('one who does not administer the application in IAM neither confirms a role given back nor reads to whom', async () => {
+			const w = await world()
+			await earlierHolder(w, w.cy)
+			const request = await w.ask([])
+			const shown = await getApprovalRequestUseCase(await w.person(w.eve), request.id)
+			expect(shown.approveRefusal).toContain('their roles again')
+			expect(JSON.stringify(shown)).not.toContain('cy@example.test')
+			expect((await status(w.decide(request.id, w.eve))).status).toBe(403)
+			expect(await w.db.registry.getApp('notes')).toBeNull()
+		})
+
+		test('more earlier grants than IAM answers are warned of, and approved they do nothing', async () => {
+			const w = await world()
+			const iamGrants = { ...w.iamGrants, grantsAt: () => Promise.resolve({ items: [], more: true }) }
+			const request = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'setup', input: SETUP([]) })
+			const ada = { ...await w.person(w.ada), iamGrants }
+			expect(JSON.stringify((await getApprovalRequestUseCase(ada, request.id)).description)).toContain('more grants in IAM than one request can show')
+			expect((await w.decide(request.id, w.ada, ada)).state).toBe('failed')
+			await w.nothingDone()
 		})
 
 		test('an execution cut off after the first grant is settled by what IAM holds, and gives nothing more', async () => {

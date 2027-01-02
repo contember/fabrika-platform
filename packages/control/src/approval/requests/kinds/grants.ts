@@ -12,15 +12,7 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { accessMap } from '../../access-map'
 import { approvedSnapshot } from '../../snapshot'
-import {
-	administers,
-	type CurrentGrant,
-	type GrantOutcome,
-	type HeldGrant,
-	heldGrantSchema,
-	type IamGrantsReader,
-	type OpenGrantRequest,
-} from '../iam'
+import { administers, type GrantOutcome, type HeldGrant, heldGrantSchema, type IamGrantsReader, type OpenGrantRequest } from '../iam'
 import { requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import { policyOf } from '../rules'
 import { agentText, appIdField, approvalRequestOf, envField, ownText, timeText } from './shared'
@@ -80,7 +72,7 @@ async function principalOf(c: RequestKindContext, input: GrantInput): Promise<Gr
 }
 
 /** What a request binds of held grants, in one order, without who made each, which `follow` alone reads. */
-export function heldGrants(grants: readonly CurrentGrant[]): HeldGrant[] {
+export function heldGrants(grants: readonly HeldGrant[]): HeldGrant[] {
 	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt }) => ({
 		id,
 		roleKey,

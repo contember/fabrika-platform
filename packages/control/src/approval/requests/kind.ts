@@ -19,7 +19,7 @@ import type { Lease } from '../../lease'
 import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
 import type { ConsoleAdmission } from '../human'
-import type { IamApprover, IamGrantsReader, IamRequestedKeys } from './iam'
+import type { IamApprover, IamGrantsReader, IamRequestedKeys, Standing } from './iam'
 
 /** What a kind reads through in maintenance too: following an execution, or discarding what a request held. */
 export interface RequestKindContext {
@@ -71,6 +71,8 @@ export interface RequestExecutionContext extends RequestActionContext {
 export interface RequestApprover {
 	readonly auth: AuthContext
 	iamAdministration(): Promise<IamAdministrationScope | null>
+	/** What they hold at `app` themselves; nothing where Control has no IAM to ask as them. Throws as `iamAdministration`. */
+	iamStandingAt(app: string): Promise<Standing>
 }
 
 /**
@@ -174,10 +176,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
-	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it. It throws
-	 * `IamUnreachableError` when it asks IAM and IAM cannot say.
+	 * in Control, and a role is given only by one who holds what it gives. `before` reads the stored before-state. Checked
+	 * before the approval is recorded or a passkey challenge spent on it. It throws `IamUnreachableError` when IAM cannot say.
 	 */
-	readonly refuseApprover?: (approver: RequestApprover, input: Input) => string | null | Promise<string | null>
+	readonly refuseApprover?: (approver: RequestApprover, input: Input, before: () => Before) => string | null | Promise<string | null>
 	/** Set when the before-state is shown only to one `refuseApprover` admits, its own requester included, not to everyone who holds the actions. */
 	readonly shownToApprover?: true
 	/**
@@ -273,7 +275,7 @@ export interface RequestAction {
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
 	follow(c: RequestKindContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome | { readonly state: 'unknown' }>
 	/** Why `approver` may not approve it, or null (`RequestKindDefinition.refuseApprover`). */
-	refuseApprover(approver: RequestApprover): Promise<string | null>
+	refuseApprover(approver: RequestApprover, beforeJson: string): Promise<string | null>
 	/** The part of the input shown as it was sent (`RequestKindDefinition.raw`), or null. */
 	raw(): RequestRaw | null
 }
@@ -346,7 +348,8 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		target: () => definition.target?.(input) ?? null,
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
-		refuseApprover: async (approver) => (await definition.refuseApprover?.(approver, input)) ?? null,
+		refuseApprover: async (approver, beforeJson) =>
+			(await definition.refuseApprover?.(approver, input, () => definition.before.parse(JSON.parse(beforeJson)))) ?? null,
 		raw: () => definition.raw?.(input) ?? null,
 	})
 	const strictest = typeof requesterAt === 'function' ? 'global' : requesterAt
