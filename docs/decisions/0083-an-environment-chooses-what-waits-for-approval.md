@@ -438,6 +438,25 @@ checks the approver as it does today.
   `access.request` and approved by who would set it: a person with a global `access.approve`. The page names each tool the
   environment's contract declares, or a dev environment's workspaces each declare, and says whose model reads the answers.
   Another tool deployed meanwhile closes the request `stale`.
+- **A deployment namespace** (`namespaces.create`, `namespaces.adopt`, `namespaces.update`) is asked for an application's
+  environment, neither of which need exist before the first two (only an application it is exclusive to), and carried out with a global `namespace.manage`. The
+  request carries the options of a plan, never a provider target: Control plans it, so the proxy, the one enforcement point
+  (ADR-0022), is always the installation's own. A change reaches every application in the namespace, so the page names them
+  and the strictest of their settings judges it; one that joined or left meanwhile closes the request `stale`. A resource
+  that a namespace or an environment here lives in already cannot be taken over, and the page says, in the provider's words,
+  what a takeover does to what the resource holds.
+- **The mail gate** (`mail.rules.set`, `mail.rules.remove`, `mail.messages.release`, `mail.messages.requeue`, ADR-0019 §8) is
+  asked for an application's environment and carried out with a global `mail.manage`. A rule is the environment's own;
+  one of every application takes a global `access.request` or `mail.manage` to ask for, and every environment judges it. The page names the
+  rules that decide before it and in its place, and says where no transport exists, so no rule decides. A message is one the environment sent: an installation service's, which
+  carries one-time links, no request reaches, and no page shows a recipient, a subject or a text.
+- **Alerts and health checks** (`operations.alerts.set`, `operations.channels.set` and `.remove`,
+  `operations.healthChecks.set` and `.remove`) belong to Operations, and Control gains no right to change them. It reads
+  the environment's settings with the key of its catalog reconcile, in a form that holds a digest of a webhook's address and never the address,
+  and the change is the approver's: their console token carries it out, so Operations checks its own `operations.manage` and audits the person.
+  Operations writes only over the setting the page showed, decided in the write itself, and answers 409 otherwise. The
+  address of a webhook often holds a token, so it waits sealed like a secret; the page shows its host, length and
+  fingerprint, what a message holds, and who is told nothing any more. The sign-in alerts of the installation's own source no request reaches.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -585,19 +604,20 @@ These are not categories, and no mode or plan lets one through. They always take
   promotion and enabling or disabling a person are asked for as part of a `people` request (§8), decided by the same administrators;
 - source connections and builder pairing, a browser flow anyway.
 
-The request of a deletion or of serving MCP tools is a registry change to the gate in one respect: an environment whose
-`registry` mode is `refuse` refuses it when it is asked. Save those two, no request may name any of them, nor these, which
+The request of a deletion, of serving MCP tools, of a namespace, of the mail gate or of an alert or a health check is a registry change to the gate in one respect: an environment whose
+`registry` mode is `refuse` refuses it when it is asked. Save those, no request may name any of them, nor these, which
 keep the rule they have today: namespace removal and claim release (ADR-0034 frees resources the next application could adopt with their old secrets), reading data content (an approval
 would deliver production content to the agent), and anything that would return a secret to the agent in a form Control
 could read. A request of such a kind is refused when it is created (400 naming the kind), not at approval.
 
 Every mutation of Control's router and of IAM's `/admin/rpc` is either gated by a category or listed as exempt with its
-reason. A table test over both routers fails when a new mutation is neither. IAM's table gates every issuing mutation,
+reason. A table test over both routers fails when a new mutation is neither. Operations' procedures keep `operations.manage`, which no
+command-line preset carries, on any environment; the test names the request that asks for each, or why none does. IAM's table gates every issuing mutation,
 a grant to a key or to a key's issuer, re-enabling a principal and the change of a role or policy by `credentials` (§8), a grant beside its `grants`, and lists the
 provisioning key's two exceptions with their reason, and it checks that each gated one refuses a machine `iam.admin`
 key under `person`. No mode applies to the installation's own
 resources, which keep their rule: namespaces and the mail gate (`namespace.manage` and `mail.manage`, global, which no
-command-line preset carries), and IAM's named policies and an application's return origins (`iam.admin`), save that a
+command-line preset carries; each has its requests, which the environments they reach judge as `registry`, §8), and IAM's named policies and an application's return origins (`iam.admin`), save that a
 machine caller's creation or edit of a policy at an application, or at Control's console audience, meets `credentials` (§8).
 
 ### Rollout

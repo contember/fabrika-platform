@@ -2,7 +2,7 @@ import type { EmailSender } from '@fabrika/email'
 import { hashPlatformKey, installationMailKey } from '@fabrika/email/platform'
 import type { JobQueue } from '@fabrika/platform'
 import { z } from 'zod'
-import { hasMailContent, type MailMessageRepository, type MailMessageRow } from '../db'
+import { hasMailContent, type MailMessageRepository, type MailMessageRow, type MailMessageSeen } from '../db'
 
 /** Whether a sender is an installation service (`installation:<service>`), not an application environment. */
 export function isInstallationSender(sender: string): boolean {
@@ -80,10 +80,17 @@ export interface MailRequeueDeps {
 
 /**
  * A person sends a final message again: `failed`, or `unknown` over an idempotent transport → `queued` with its
- * attempts spent anew, then one dispatch job. `false`: it is in no such state, or its content is gone.
+ * attempts spent anew, then one dispatch job. `false`: it is in no such state, or its content is gone, or it
+ * is not as it was `seen` any more.
  */
-export async function requeueMailMessage(deps: MailRequeueDeps, id: string, decidedBy: string, now: number): Promise<boolean> {
-	if (!(await deps.messages.requeue(id, requeueableMailStates(deps.sender), decidedBy, now))) return false
+export async function requeueMailMessage(
+	deps: MailRequeueDeps,
+	id: string,
+	decidedBy: string,
+	now: number,
+	seen?: MailMessageSeen,
+): Promise<boolean> {
+	if (!(await deps.messages.requeue(id, requeueableMailStates(deps.sender), decidedBy, now, seen))) return false
 	await enqueueMailDispatch(deps.queue, id)
 	return true
 }

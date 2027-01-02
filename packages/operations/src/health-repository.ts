@@ -1,10 +1,14 @@
+import {
+	DEFAULT_FAILURE_THRESHOLD,
+	DEFAULT_HEALTH_TIMEOUT_MS,
+	DEFAULT_RECOVERY_THRESHOLD,
+	MAX_HEALTH_TIMEOUT_MS,
+	resolveHealthCheckUrl,
+} from '@fabrika/operations-contract/settings'
 import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import {
-	DEFAULT_FAILURE_THRESHOLD,
 	DEFAULT_HEALTH_HISTORY_LIMIT,
-	DEFAULT_HEALTH_TIMEOUT_MS,
-	DEFAULT_RECOVERY_THRESHOLD,
 	type EvaluatedTelemetryHealth,
 	healthAlertDedupKey,
 	type HealthState,
@@ -12,8 +16,6 @@ import {
 	type HttpCheckAttempt,
 	type HttpCheckDetailCode,
 	type HttpHealthDecision,
-	MAX_HEALTH_TIMEOUT_MS,
-	resolveHealthCheckUrl,
 } from './health.js'
 
 export interface HealthCheckRow {
@@ -133,6 +135,43 @@ interface TransitionAlerts {
 	deferredEmail: number
 }
 
+/** A check's settings as an operator gives them. */
+export interface CheckSettings {
+	path: string
+	enabled: boolean
+	intervalMs: number
+	timeoutMs?: number
+	expectedStatus?: number
+	failureThreshold?: number
+	recoveryThreshold?: number
+	staleAfterMs: number
+}
+
+/** A check as it was read, told by `createdAt` from one created since under its id. */
+export interface ExpectedCheck extends CheckSettings {
+	createdAt: number
+}
+
+/** A check still is the one that was read, with its settings. */
+const CHECK_HOLDS = 'created_at = ? AND path = ? AND enabled = ? AND interval_ms = ? AND timeout_ms = ? AND expected_status = ?'
+	+ ' AND failure_threshold = ? AND recovery_threshold = ? AND stale_after_ms = ?'
+
+/** The settings after the path, in the order of the columns; refused when Operations would not run such a check. */
+function checkValues(input: CheckSettings): number[] {
+	resolveHealthCheckUrl('https://health.invalid', input.path)
+	const intervalMs = positiveInteger(input.intervalMs, 'interval')
+	const timeoutMs = positiveInteger(input.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS, 'timeout')
+	if (timeoutMs > MAX_HEALTH_TIMEOUT_MS) throw new RangeError('timeout exceeds the health-check limit')
+	const expectedStatus = positiveInteger(input.expectedStatus ?? 200, 'expected status')
+	if (expectedStatus < 100 || expectedStatus > 599) throw new RangeError('expected status must be an HTTP status')
+	const failureThreshold = positiveInteger(input.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD, 'failure threshold')
+	const recoveryThreshold = positiveInteger(input.recoveryThreshold ?? DEFAULT_RECOVERY_THRESHOLD, 'recovery threshold')
+	const staleAfterMs = positiveInteger(input.staleAfterMs, 'stale interval')
+	return [input.enabled ? 1 : 0, intervalMs, timeoutMs, expectedStatus, failureThreshold, recoveryThreshold, staleAfterMs]
+}
+
+const expectedValues = (expected: ExpectedCheck) => [expected.createdAt, expected.path, ...checkValues(expected)]
+
 export abstract class HealthRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -140,6 +179,9 @@ export abstract class HealthRepository {
 	) {}
 
 	protected abstract claimSql(): string
+
+	/** As `AlertsRepository.shareLock`: a channel's change and a message queued for it wait for each other. */
+	protected abstract shareLock(): string
 
 	async listChecks(sourceId: string): Promise<HealthCheckRow[]> {
 		const { results } = await this.db
@@ -191,27 +233,8 @@ export abstract class HealthRepository {
 		return row === null ? null : healthCheckRow(row)
 	}
 
-	async upsertCheck(input: {
-		id: string
-		sourceId: string
-		path: string
-		enabled: boolean
-		intervalMs: number
-		timeoutMs?: number
-		expectedStatus?: number
-		failureThreshold?: number
-		recoveryThreshold?: number
-		staleAfterMs: number
-	}): Promise<void> {
-		resolveHealthCheckUrl('https://health.invalid', input.path)
-		const intervalMs = positiveInteger(input.intervalMs, 'interval')
-		const timeoutMs = positiveInteger(input.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS, 'timeout')
-		if (timeoutMs > MAX_HEALTH_TIMEOUT_MS) throw new RangeError('timeout exceeds the health-check limit')
-		const expectedStatus = positiveInteger(input.expectedStatus ?? 200, 'expected status')
-		if (expectedStatus < 100 || expectedStatus > 599) throw new RangeError('expected status must be an HTTP status')
-		const failureThreshold = positiveInteger(input.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD, 'failure threshold')
-		const recoveryThreshold = positiveInteger(input.recoveryThreshold ?? DEFAULT_RECOVERY_THRESHOLD, 'recovery threshold')
-		const staleAfterMs = positiveInteger(input.staleAfterMs, 'stale interval')
+	async upsertCheck(input: CheckSettings & { id: string; sourceId: string }): Promise<void> {
+		const values = checkValues(input)
 		const now = this.now()
 		await this.db
 			.prepare(`INSERT INTO health_checks
@@ -236,13 +259,7 @@ export abstract class HealthRepository {
 				input.sourceId,
 				input.path,
 				input.path,
-				input.enabled ? 1 : 0,
-				intervalMs,
-				timeoutMs,
-				expectedStatus,
-				failureThreshold,
-				recoveryThreshold,
-				staleAfterMs,
+				...values,
 				now,
 				now,
 				now,
@@ -250,14 +267,44 @@ export abstract class HealthRepository {
 			.run()
 	}
 
-	async deleteCheck(sourceId: string, checkId: string): Promise<boolean> {
+	/**
+	 * Create a check under an id the caller names (`expected` null), or change it only while it is `expected`;
+	 * false when it is something else now.
+	 */
+	async replaceCheck(check: { id: string; sourceId: string }, expected: ExpectedCheck | null, next: CheckSettings): Promise<boolean> {
+		const values = checkValues(next)
+		const now = this.now()
+		const statement = expected === null
+			? this.db
+				.prepare(`INSERT INTO health_checks
+					(id, source_id, url, path, enabled, interval_ms, timeout_ms, expected_status,
+						failure_threshold, recovery_threshold, stale_after_ms, due_at, claimed_until, claim_token, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?) ON CONFLICT (id) DO NOTHING`)
+				.bind(check.id, check.sourceId, next.path, next.path, ...values, now, now, now)
+			: this.db
+				.prepare(`UPDATE health_checks SET url = ?, path = ?, enabled = ?, interval_ms = ?, timeout_ms = ?, expected_status = ?,
+						failure_threshold = ?, recovery_threshold = ?, stale_after_ms = ?,
+						due_at = CASE WHEN enabled = 0 AND ? = 1 THEN ? ELSE due_at END, updated_at = ?
+					WHERE id = ? AND source_id = ? AND ${CHECK_HOLDS}`)
+				.bind(next.path, next.path, ...values, next.enabled ? 1 : 0, now, now, check.id, check.sourceId, ...expectedValues(expected))
+		return (await statement.run()).meta.changes === 1
+	}
+
+	/** Delete a check with its history; with `expected`, only while it is that. */
+	async deleteCheck(sourceId: string, checkId: string, expected?: ExpectedCheck): Promise<boolean> {
+		const held = expected === undefined ? '' : ` AND ${CHECK_HOLDS}`
+		const values = expected === undefined ? [] : expectedValues(expected)
+		const check = `(SELECT id FROM health_checks WHERE id = ? AND source_id = ?${held})`
+		const key = [checkId, sourceId, ...values]
 		const results = await this.db.batch<{ id: string }>([
-			this.db.prepare('DELETE FROM health_observations WHERE check_id = ?').bind(checkId),
-			this.db.prepare('DELETE FROM current_health WHERE check_id = ?').bind(checkId),
-			this.db.prepare('DELETE FROM health_transitions WHERE check_id = ? AND source_id = ?').bind(checkId, sourceId),
-			this.db.prepare('DELETE FROM health_checks WHERE id = ? AND source_id = ? RETURNING id').bind(checkId, sourceId),
+			// Locks the row on Postgres, so no change lands between the history's delete and the check's.
+			this.db.prepare(`UPDATE health_checks SET updated_at = updated_at WHERE id = ? AND source_id = ?${held}`).bind(...key),
+			this.db.prepare(`DELETE FROM health_observations WHERE check_id IN ${check}`).bind(...key),
+			this.db.prepare(`DELETE FROM current_health WHERE check_id IN ${check}`).bind(...key),
+			this.db.prepare(`DELETE FROM health_transitions WHERE check_id IN ${check}`).bind(...key),
+			this.db.prepare(`DELETE FROM health_checks WHERE id = ? AND source_id = ?${held} RETURNING id`).bind(...key),
 		])
-		return results[3]?.results.length === 1
+		return results[4]?.results.length === 1
 	}
 
 	async claimDueChecks(input: { limit: number; leaseMs: number }): Promise<ClaimedHealthCheck[]> {
@@ -498,7 +545,7 @@ export abstract class HealthRepository {
 						claimed_until, claim_token, delivered_at, abandoned_at)
 					SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 					FROM notification_channels
-					WHERE id = ? AND source_id = ? AND enabled = 1
+					WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1 ${this.shareLock()}
 					ON CONFLICT (dedup_key) DO NOTHING
 					RETURNING id`)
 				.bind(
@@ -520,6 +567,7 @@ export abstract class HealthRepository {
 					now,
 					channel.id,
 					transition.sourceId,
+					transition.kind,
 				)
 		)
 		return { statements, deferredEmail: channels.filter((channel) => channel.type === 'email').length }
@@ -535,6 +583,10 @@ export abstract class HealthRepository {
 }
 
 export class SqliteHealthRepository extends HealthRepository {
+	protected shareLock(): string {
+		return ''
+	}
+
 	protected claimSql(): string {
 		return `UPDATE health_checks SET claimed_until = ?, claim_token = ?
 			WHERE id IN (
@@ -547,6 +599,10 @@ export class SqliteHealthRepository extends HealthRepository {
 }
 
 export class PostgresHealthRepository extends HealthRepository {
+	protected shareLock(): string {
+		return 'FOR SHARE'
+	}
+
 	protected claimSql(): string {
 		return `UPDATE health_checks SET claimed_until = ?, claim_token = ?
 			WHERE id IN (

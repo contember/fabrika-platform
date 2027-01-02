@@ -88,6 +88,28 @@ describe('health repository', () => {
 		expect((await health.history('check-a', 100)).map((item) => item.id)).toEqual(['observation-3', 'observation-2'])
 	})
 
+	test('queues nothing for a channel whose alert changed since it was read', async () => {
+		const { harness } = await setup(() => 1_000)
+		const { alerts } = harness.repositories
+		const channel = { id: 'webhook-a', sourceId: 'source-a', type: 'webhook', target: 'https://hooks.example.test/', enabled: true }
+		await alerts.setRule('source-a', 'failed_check', true)
+		await alerts.upsertChannel({ ...channel, scope: 'failed_check' })
+		const health = new SqliteHealthRepository({
+			prepare: (sql) => harness.db.prepare(sql),
+			batch: async (statements) => {
+				await alerts.upsertChannel({ ...channel, scope: 'new_issue' })
+				return harness.db.batch(statements)
+			},
+		}, () => 1_000)
+		const outcome = await health.recordTelemetryObservation({
+			id: 'observation-a',
+			sourceId: 'source-a',
+			evaluated: { state: 'failed', observedAt: 1_000, observation: { observedAt: 1_000, deadLetters: 1 } },
+			transition: { id: 'transition-a', sourceId: 'source-a', checkId: null, kind: 'failed_check', from: 'degraded', to: 'failed', at: 1_000 },
+		})
+		expect(outcome).toEqual({ enqueued: 0, deferredEmail: 0 })
+	})
+
 	test('deduplicates each transition per channel and defers email', async () => {
 		const { harness, health } = await setup(() => 1_000)
 		await harness.repositories.alerts.setRule('source-a', 'failed_check', true)

@@ -10,6 +10,7 @@ import { createControlRepositories } from '../db'
 import type { Env } from '../env'
 import { handleMailRelay } from '../mail-relay/handler'
 import { enqueueMailDispatch, iamMailKeyHash, type MailDispatchMessage, releaseMailMessage } from '../mail-relay/queue'
+import { writeMailRule } from './helpers/mail-rules'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 import { fakeControlProvider } from './helpers/provider'
 import { unusedSourceConnection } from './helpers/source-connection'
@@ -86,7 +87,7 @@ describe.skipIf(!hasPostgres)('the mail relay on Postgres', () => {
 
 	test('a held message waits for its release, then is sent', async () => {
 		const r = await relay()
-		await r.repositories.mailRules.upsert({ id: crypto.randomUUID(), scope: '*', domain: 'example.com', action: 'hold' }, NOW)
+		await writeMailRule(r.repositories, { id: crypto.randomUUID(), scope: '*', domain: 'example.com', action: 'hold' }, NOW)
 		const id = await r.send('ada@example.com', 'invite:2')
 		expect(await r.consumer.poll()).toBe(0)
 		expect((await r.repositories.mailMessages.get(id))?.state).toBe('held')

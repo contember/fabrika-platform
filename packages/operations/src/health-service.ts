@@ -1,13 +1,7 @@
+import { MAX_HEALTH_TIMEOUT_MS } from '@fabrika/operations-contract/settings'
 import { uuidv7 } from '@fabrika/platform'
 import type { ClaimedHealthCheck, EnqueuedHealthAlerts, HealthRepository } from './health-repository.js'
-import {
-	decideHttpHealth,
-	decideTelemetryTransition,
-	evaluateTelemetryHealth,
-	MAX_HEALTH_TIMEOUT_MS,
-	runHttpHealthCheck,
-	type TelemetryHealthAdapter,
-} from './health.js'
+import { decideHttpHealth, decideTelemetryTransition, evaluateTelemetryHealth, runHttpHealthCheck, type TelemetryHealthAdapter } from './health.js'
 
 const DEFAULT_HTTP_BATCH_SIZE = 25
 const DEFAULT_HTTP_CONCURRENCY = 5

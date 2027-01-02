@@ -22,6 +22,7 @@ import type {
 	OperationsSpikeAlertRequestDto,
 } from '@fabrika/operations-contract/operator-api'
 import type { OperationsIssueQuery, OperationsReleaseQuery } from '@fabrika/operations-contract/rpc'
+import type { OperationsSettingsChange } from '@fabrika/operations-contract/settings'
 import {
 	alertSettings,
 	createAlertChannel,
@@ -35,6 +36,7 @@ import type { OperationsOperatorOptions } from './context.js'
 import { createHealthCheck, deleteHealthCheck, healthOverview, sourceHealth, updateHealthCheck } from './health.js'
 import { bulkIssueStatus, issueDetail, issueEvent, issueLatestEvent, issueOccurrences, listIssues, mutateIssue } from './issues.js'
 import { listReleases, releaseDetail } from './releases.js'
+import { applySettingsChange } from './settings-change.js'
 import { listAssignees, listSources, sourceDetail, sourceSummaries } from './sources.js'
 
 /** Typed operator use cases behind the RPC boundary. */
@@ -142,5 +144,9 @@ export class OperationsOperatorUseCases {
 
 	deleteAlertChannel(sourceId: string, channelId: string): Promise<null> {
 		return deleteAlertChannel(sourceId, channelId, this.options)
+	}
+
+	applySettingsChange(sourceId: string, change: OperationsSettingsChange): Promise<null> {
+		return applySettingsChange(sourceId, change, this.options)
 	}
 }

@@ -1019,6 +1019,54 @@ describe('control apps environments', () => {
 				kind: 'apps.environments.setMcp',
 				input: { appId: 'notes', env: 'prod', mcp: 'cli' },
 			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=notes-prod', '--preset=full', '--exclusive-app=notes'], {
+				kind: 'namespaces.create',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'notes-prod', preset: 'full', exclusive: true },
+			}],
+			['access', ['request-namespace', '--app=notes', '--env=prod', '--namespace=old', '--preset=mid', '--project=Old', '--resource=p-1'], {
+				kind: 'namespaces.adopt',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'old', preset: 'mid', options: { projectName: 'Old' }, resource: 'p-1' },
+			}],
+			['access', ['request-mail-rule', '--app=notes', '--env=prod', '--domain=*', '--action=hold', '--scope=*'], {
+				kind: 'mail.rules.set',
+				input: { appId: 'notes', env: 'prod', domain: '*', everyApplication: true, action: 'hold' },
+			}],
+			['access', ['request-mail-rule', '--app=notes', '--env=prod', '--domain=example.com', '--action=remove'], {
+				kind: 'mail.rules.remove',
+				input: { appId: 'notes', env: 'prod', domain: 'example.com' },
+			}],
+			['access', ['request-mail', '--app=notes', '--env=prod', '--message=m-1', '--action=release'], {
+				kind: 'mail.messages.release',
+				input: { appId: 'notes', env: 'prod', messageId: 'm-1' },
+			}],
+			['access', ['request-alert', '--app=notes', '--env=prod', '--alert=spike', '--action=on', '--threshold=50'], {
+				kind: 'operations.alerts.set',
+				input: { appId: 'notes', env: 'prod', alert: 'spike', enabled: true, threshold: 50 },
+			}],
+			['access', ['request-webhook', '--app=notes', '--env=prod', '--webhook=w-1', '--action=off'], {
+				kind: 'operations.channels.set',
+				input: { appId: 'notes', env: 'prod', channelId: 'w-1', enabled: false },
+			}],
+			['access', ['request-webhook', '--app=notes', '--env=prod', '--webhook=w-1', '--action=remove'], {
+				kind: 'operations.channels.remove',
+				input: { appId: 'notes', env: 'prod', channelId: 'w-1' },
+			}],
+			['access', ['request-health-check', '--app=notes', '--env=prod', '--path=/healthz', '--interval=120', '--status=204', '--failures=5'], {
+				kind: 'operations.healthChecks.set',
+				input: { appId: 'notes', env: 'prod', path: '/healthz', intervalSeconds: 120, expectedStatus: 204, failureThreshold: 5 },
+			}],
+			['access', ['request-health-check', '--app=notes', '--env=prod', '--check=c-1', '--action=on'], {
+				kind: 'operations.healthChecks.set',
+				input: { appId: 'notes', env: 'prod', checkId: 'c-1', enabled: true },
+			}],
+			['access', ['request-health-check', '--app=notes', '--env=prod', '--check=c-1', '--action=remove'], {
+				kind: 'operations.healthChecks.remove',
+				input: { appId: 'notes', env: 'prod', checkId: 'c-1' },
+			}],
+			['access', ['request-namespace-update', '--app=notes', '--env=prod', '--namespace=apps', '--proxy-source=current'], {
+				kind: 'namespaces.update',
+				input: { appId: 'notes', env: 'prod', namespaceId: 'apps', change: { proxySource: 'current' } },
+			}],
 			['access', ['request-policy-deletion', '--app=notes', '--env=prod', '--key=ops'], {
 				kind: 'policy.delete',
 				input: { appId: 'notes', env: 'prod', key: 'ops' },
@@ -1036,6 +1084,55 @@ describe('control apps environments', () => {
 		const asked = captureFetch({ result: {} })
 		await expect(runControlCli('apps', ['delete', '--app=notes'], undefined, CONTROL_ENV)).rejects.toThrow('add --request')
 		expect(asked.calls).toEqual([])
+	})
+
+	test("a webhook's address comes in on stdin only, and is never printed", async () => {
+		const address = 'https://hooks.example.com/t0ken-for-no-log'
+		const url = 'https://console.example.test/approvals/requests/w1'
+		const fingerprint = createHash('sha256').update(address).digest('hex').slice(0, 8)
+		const piped = (text: string): SecretValueInput => ({ isTerminal: () => false, text: () => Promise.resolve(text) })
+		const terminal: SecretValueInput = { isTerminal: () => true, text: () => Promise.reject(new Error('a terminal is never read')) }
+		const argv = ['request-webhook', '--app=notes', '--env=prod', '--alert=new_issue', '--address-stdin']
+		const asked = captureFetch({ result: { id: 'w1', url, state: 'pending', fingerprint } })
+		let out = ''
+		const err = await captureStderr(async () => {
+			out = await captureStdout(() => runControlCli('access', argv, undefined, CONTROL_ENV, piped(`${address}\n`)))
+		})
+		expect(asked.calls.map((call) => call.body)).toEqual([{
+			method: 'approvals.requests.create',
+			input: { kind: 'operations.channels.set', input: { appId: 'notes', env: 'prod', alert: 'new_issue', target: address } },
+		}])
+		expect(err).toContain(`fingerprint is ${fingerprint}`)
+		expect(`${out}\n${err}`).not.toContain(address)
+
+		captureFetch({ error: { type: 'bad_request', message: `refused ${address}` } })
+		const message = await runControlCli('access', argv, undefined, CONTROL_ENV, piped(address))
+			.then(() => 'resolved', (error: unknown) => (error instanceof Error ? error.message : String(error)))
+		expect(message).toBe('bad_request: refused [secret value]')
+
+		const refused = captureFetch({ result: {} })
+		const refusals: readonly [string, string[], SecretValueInput, string][] = [
+			['a terminal', argv, terminal, 'stdin is a terminal'],
+			['nothing piped in', argv, piped('\n'), 'read an empty address'],
+			['the address as a flag', [...argv, `--address=${address}`], piped(address), 'takes no --address'],
+			['a new webhook without its address', argv.slice(0, -1), piped(address), 'a new webhook needs'],
+			['a change of nothing', [...argv.slice(0, 3), '--webhook=w-1'], piped(address), 'name what to change'],
+			['an unset id', [...argv, '--webhook='], piped(address), '--webhook is required'],
+			['a removal with an address', [...argv, '--webhook=w-1', '--action=remove'], piped(address), 'removes the whole webhook'],
+			[
+				'another command',
+				['request-alert', '--app=notes', '--env=prod', '--alert=spike', '--action=on', '--address-stdin'],
+				piped(address),
+				'taken only by',
+			],
+		]
+		for (const [name, args, input, says] of refusals) {
+			const failure = await runControlCli('access', args, undefined, CONTROL_ENV, input)
+				.then(() => 'resolved', (error: unknown) => (error instanceof Error ? error.message : String(error)))
+			expect(failure, name).toContain(says)
+			expect(failure, name).not.toContain(address)
+		}
+		expect(refused.calls).toEqual([])
 	})
 
 	test('list reaches the nested procedure and put still refuses to invent the provider', async () => {

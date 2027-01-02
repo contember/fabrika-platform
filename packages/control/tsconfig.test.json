@@ -34,6 +34,8 @@
 		{ "path": "../iam/tsconfig.lib.json" },
 		{ "path": "../iam/tsconfig.test.json" },
 		{ "path": "../operations-contract/tsconfig.lib.json" },
+		{ "path": "../operations/tsconfig.lib.json" },
+		{ "path": "../operations/tsconfig.test.json" },
 		{ "path": "../platform-node/tsconfig.lib.json" },
 		{ "path": "../platform/tsconfig.lib.json" },
 		{ "path": "../provider-aws/tsconfig.lib.json" },

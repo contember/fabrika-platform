@@ -4,7 +4,9 @@
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { type ControlRepositories, createControlRepositories, type MailMessageInput } from '../db'
+import { changingMailRules } from '../mail-relay/rules'
 import { createHarness } from './helpers/harness'
+import { writeMailRule } from './helpers/mail-rules'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) console.warn(`mail-relay-repositories.test.ts Postgres half ${skipReason}`)
@@ -315,13 +317,13 @@ for (const backend of backends) {
 				const repositories = await open()
 				const rules = repositories.mailRules
 				expect(await rules.resolve('notes@prod', 'example.com')).toBeNull()
-				const anyAny = await rules.upsert({ id: uuidv7(), scope: '*', domain: '*', action: 'hold' }, T0)
+				const anyAny = await writeMailRule(repositories, { id: uuidv7(), scope: '*', domain: '*', action: 'hold' }, T0)
 				expect(await rules.resolve('notes@prod', 'example.com')).toEqual(anyAny)
-				const anyDomain = await rules.upsert({ id: uuidv7(), scope: '*', domain: 'example.com', action: 'pass' }, T0)
+				const anyDomain = await writeMailRule(repositories, { id: uuidv7(), scope: '*', domain: 'example.com', action: 'pass' }, T0)
 				expect(await rules.resolve('notes@prod', 'example.com')).toEqual(anyDomain)
-				const scopeAny = await rules.upsert({ id: uuidv7(), scope: 'notes@prod', domain: '*', action: 'drop' }, T0)
+				const scopeAny = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: '*', action: 'drop' }, T0)
 				expect(await rules.resolve('notes@prod', 'example.com')).toEqual(scopeAny)
-				const exact = await rules.upsert({ id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'pass' }, T0)
+				const exact = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'pass' }, T0)
 				expect(await rules.resolve('notes@prod', 'example.com')).toEqual(exact)
 				expect(await rules.resolve('notes@prod', 'other.com')).toEqual(scopeAny)
 				expect(await rules.resolve('notes@stage', 'example.com')).toEqual(anyDomain)
@@ -331,9 +333,9 @@ for (const backend of backends) {
 			test('setting a rule of an existing scope and domain changes its action and keeps its id', async () => {
 				const repositories = await open()
 				const rules = repositories.mailRules
-				const created = await rules.upsert({ id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'hold' }, T0)
+				const created = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'hold' }, T0)
 				expect(created).toMatchObject({ action: 'hold', created_at: T0, updated_at: T0 })
-				const changed = await rules.upsert({ id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'pass' }, T0 + 5)
+				const changed = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: 'example.com', action: 'pass' }, T0 + 5)
 				expect(changed).toEqual({ ...created, action: 'pass', updated_at: T0 + 5 })
 				expect(await rules.list()).toEqual([changed])
 			})
@@ -341,12 +343,35 @@ for (const backend of backends) {
 			test('lists by scope and domain; a removed rule decides nothing', async () => {
 				const repositories = await open()
 				const rules = repositories.mailRules
-				const notes = await rules.upsert({ id: uuidv7(), scope: 'notes@prod', domain: '*', action: 'hold' }, T0)
-				const any = await rules.upsert({ id: uuidv7(), scope: '*', domain: 'example.com', action: 'drop' }, T0)
+				const notes = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: '*', action: 'hold' }, T0)
+				const any = await writeMailRule(repositories, { id: uuidv7(), scope: '*', domain: 'example.com', action: 'drop' }, T0)
 				expect(await rules.list()).toEqual([any, notes])
-				expect(await rules.remove(notes.id)).toBe(true)
-				expect(await rules.remove(notes.id)).toBe(false)
+				const remove = (id: string) =>
+					changingMailRules(repositories.registry.namespaceLocks(), new AbortController().signal, (held) => rules.remove(id, held()))
+				expect(await remove(notes.id)).toBe(true)
+				expect(await remove(notes.id)).toBe(false)
 				expect(await rules.resolve('notes@prod', 'other.com')).toBeNull()
+			})
+
+			test('no write lands once its lease is lost', async () => {
+				const repositories = await open()
+				const rules = repositories.mailRules
+				const kept = await writeMailRule(repositories, { id: uuidv7(), scope: 'notes@prod', domain: '*', action: 'hold' }, T0)
+				const input = { id: uuidv7(), scope: '*', domain: '*', action: 'drop' } as const
+				await changingMailRules(repositories.registry.namespaceLocks(), new AbortController().signal, async (held) => {
+					const lost = { ...held(), fence: { ...held().fence, holder: 'another' } }
+					expect(await rules.upsert(input, T0, lost)).toBeNull()
+					expect(await rules.replace(input, null, T0, lost)).toBe(false)
+					expect(await rules.replace({ ...input, scope: 'notes@prod' }, 'hold', T0, lost)).toBe(false)
+					expect(await rules.remove(kept.id, lost)).toBe(false)
+					expect(await rules.remove(kept.id, lost, 'hold')).toBe(false)
+					expect(await rules.list()).toEqual([kept])
+
+					expect(await rules.remove(kept.id, held(), 'drop')).toBe(false)
+					expect(await rules.replace({ ...input, scope: 'notes@prod' }, 'hold', T0, held())).toBe(true)
+					expect(await rules.replace(input, null, T0, held())).toBe(true)
+					expect(await rules.replace(input, null, T0, held())).toBe(false)
+				})
 			})
 		})
 	})

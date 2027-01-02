@@ -110,6 +110,17 @@ Every producer writes the durable notification outbox. It never sends inline. Th
 
 Alert settings expose only redacted channel destinations. Operators can inspect source-scoped delivery state and individual attempt timestamps/error codes; payloads and full targets never enter the response. Every notification stays in that history and names its channel, so a channel that has one cannot be deleted: the delete answers 409 and the operator disables the channel instead, which stops new notifications.
 
+### Settings changed by an approval request
+
+An agent asks for an alert, a channel or a health check through Control ([ADR-0083 §8](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)), which uses two calls that exist for it:
+
+- `POST /private/settings/read`, under `OPERATIONS_SYNC_KEY` beside the catalog reconcile, answers the settings of one source by app, environment and service key, or null where there is no such source. A channel carries its host, whether the delivery history names it, and the SHA-256 of its target in normal form, never the target. A health check carries when it was created, so a check created again under the same id is not taken for the one a person was shown. It reads; nothing is changed under this key. The installation source is never answered.
+- `applySettingsChange` on the operator RPC applies one change as the signed-in person, with the same `operations.manage`, validation and audit as the console's procedures. The caller sends the setting it expects, and the write holds only over exactly that; otherwise it answers 409 and nothing changed.
+
+A message goes only to a channel that is on and serves the alert it was queued for. The claim of the outbox abandons one whose channel serves another alert now, whoever changed it: a change of a channel's alert in the console therefore drops what waits for it, messages queued before an upgrade included, while a change of its target there sends them to the new target. `applySettingsChange` also abandons, in the transaction of the change, whatever waits for a channel whose target or alert it changes; on Postgres a message being queued and that change wait for each other, so it is dropped with the rest or queued after. A channel that is off keeps its messages until it is on again, save one a delivery has already claimed, which still goes out, and a rule that is off does not hold back a message already queued.
+
+The console's procedures keep their rule: the last write wins. The page of a source shows the ids of its channels and checks, by which a request names them.
+
 ### Security alerts on the installation source
 
 Every source but one is Control's projection of an application environment (`origin = 'control'`). The installation source (`origin = 'installation'`, IAM's app id `propustka`, environment `_installation`, service `default`) carries signals that belong to no application. The maintenance pass creates it, so an existing installation gains it on upgrade; Control's catalog reconcile never touches it, and no catalog coordinate can name it. Only an app-scoped grant at `propustka` or a global grant reads or manages it; an environment-scoped grant never does.

@@ -1,15 +1,17 @@
+import {
+	DEFAULT_FAILURE_THRESHOLD,
+	DEFAULT_HEALTH_TIMEOUT_MS,
+	DEFAULT_RECOVERY_THRESHOLD,
+	resolveHealthCheckUrl,
+} from '@fabrika/operations-contract/settings'
 import { describe, expect, test } from 'bun:test'
 import {
 	decideHttpHealth,
 	decideTelemetryTransition,
-	DEFAULT_FAILURE_THRESHOLD,
-	DEFAULT_HEALTH_TIMEOUT_MS,
-	DEFAULT_RECOVERY_THRESHOLD,
 	evaluateTelemetryHealth,
 	healthAlertDedupKey,
 	type HealthState,
 	type HttpCheckAttempt,
-	resolveHealthCheckUrl,
 	runHttpHealthCheck,
 	visibleHealthState,
 } from '../health.js'

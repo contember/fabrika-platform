@@ -20,6 +20,7 @@ import type {
 	RequestOutcome,
 } from './kind'
 import { REQUEST_SECRET_LABEL_PREFIX } from './kinds/secrets'
+import type { OperationsReader } from './operations'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { decidersOf, jsonDigest, type JudgedCategories, judging, refusingEnvironment, requestCategory, requesterOf, requestReachOf } from './rules'
 
@@ -35,14 +36,17 @@ async function stricterPolicy(
 	repositories: Pick<ControlRepositories, 'registry'>,
 	row: ApprovalRequestRow,
 	kind: RequestKind,
+	action: RequestAction,
 ): Promise<string | null> {
-	const reach = await requestReachOf(repositories.registry, { appId: row.app_id, env: row.env }, kind)
-	if (reach === null) {
+	const own = await requestReachOf(repositories.registry, { appId: row.app_id, env: row.env }, kind)
+	if (own === null) {
 		if (row.env === ALL_ENVIRONMENTS) return `application \`${row.app_id}\` no longer exists`
 		return kind.createsEnvironment === true
 			? `environment \`${row.env}\` of \`${row.app_id}\` does not exist and no longer starts protected, or its application is gone`
 			: `environment \`${row.env}\` of \`${row.app_id}\` no longer exists`
 	}
+	const also = await action.alsoReaches(repositories.registry)
+	const reach = [...own, ...also]
 	// A kind that always takes a passkey takes one where nothing is protected, too.
 	if (judging(reach).length === 0 && kind.alwaysPasskey !== true) return null
 	const category = requestCategory(row)
@@ -51,7 +55,11 @@ async function stricterPolicy(
 	if (categories === null) return 'this Control cannot tell which approval categories judge it'
 	const refusing = refusingEnvironment(reach, categories)
 	// Never which of several: who asked reads this too.
-	const where = row.env === ALL_ENVIRONMENTS ? `an environment of \`${row.app_id}\`` : `environment \`${row.env}\``
+	const where = row.env === ALL_ENVIRONMENTS
+		? `an environment of \`${row.app_id}\``
+		: also.length > 0
+		? 'an environment it reaches'
+		: `environment \`${row.env}\``
 	if (refusing !== null) return `${where} now refuses this to an agent or a key (${refusing.category}: refuse)`
 	const who = decidersOf(reach, categories, kind)
 	if (who.approvers === 2 && row.partial_approver_id === null) return `${where} now takes two people to approve it`
@@ -139,7 +147,7 @@ export async function executeApprovedRequest(c: RequestExecutionContext, kind: R
 		await close('failed', action)
 		return
 	}
-	const stricter = await stricterPolicy(c.repositories, row, kind)
+	const stricter = await stricterPolicy(c.repositories, row, kind, action)
 	if (stricter !== null) {
 		await close('stale', `${stricter} since it was approved, so it was not executed; ask again`)
 		return
@@ -259,6 +267,8 @@ export interface ApprovalRequestSweepDeps {
 	readonly provider?: ControlProvider
 	/** The keys approval requests issued in IAM, by which a key kind's unknown execution is followed. */
 	readonly iamKeys?: IamRequestedKeys
+	/** Operations' settings, by which a change of an alert or a health check is followed. */
+	readonly operations?: OperationsReader
 	readonly lock: DeployLocks
 	readonly leaseClock?: LeaseClock
 	readonly kinds?: RequestKindRegistry

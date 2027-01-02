@@ -80,6 +80,34 @@ export async function acquireEachLease(store: DeployLocks, keys: readonly string
 	return held
 }
 
+const BRIEF_TRIES = 60
+const BRIEF_WAIT_MS = 250
+
+/**
+ * Runs `run` as the only holder of `key`, for a check and the write that depends on it, which take milliseconds. It waits
+ * about 15 s for another holder; `busy` names the refusal after that. `run` asserts the lease right before it writes.
+ */
+export async function exclusively<T>(
+	store: DeployLocks,
+	key: string,
+	signal: AbortSignal,
+	busy: () => Error,
+	run: (lease: Lease) => Promise<T>,
+): Promise<T> {
+	let lease = await acquireLease(store, key)
+	for (let tries = 1; lease === null && tries < BRIEF_TRIES; tries++) {
+		await abortableWait(BRIEF_WAIT_MS, signal)
+		lease = await acquireLease(store, key)
+	}
+	if (lease === null) throw busy()
+	try {
+		return await run(lease)
+	} finally {
+		// What `run` wrote stands: a release that fails only leaves the lease to expire.
+		await lease.release().catch(() => console.warn(`the lease ${key} could not be released; it expires`))
+	}
+}
+
 class LeaseSet implements Lease {
 	readonly signal: AbortSignal
 

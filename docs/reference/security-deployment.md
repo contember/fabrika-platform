@@ -399,6 +399,33 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   seen and decided by an installation administrator only; its write, like a replaced policy's, is an IAM procedure of its
   own (`policies.deleteRequested`, `policies.updateRequested`), which refuses it when the policy changed since (409) and
   which an IAM that does not know it refuses whole.
+- **A deployment namespace** (`namespaces.create`, `namespaces.adopt`, `namespaces.update`; `fabrika control access
+  request-namespace` and `request-namespace-update`,
+  [`kinds/namespaces.ts`](../../packages/control/src/approval/requests/kinds/namespaces.ts)) is asked with `access.request`
+  at one application and decided by a person who holds `access.approve` there and a global `namespace.manage`. The input is a plan's options; a raw target
+  or another proxy source is 400. A new one is judged by the environment it is for, at its starting protection while it does
+  not exist. An update is judged by every environment in the namespace: one of another application that refuses registry
+  changes is 403 without its name. Whoever may only ask reads the request and its state, never the other applications; the number of approvers and the deadline it reads are the strictest of theirs. An
+  interrupted creation is settled by whether the namespace exists as asked, an update by whether the change holds.
+- **The mail gate** (`mail.rules.set`, `mail.rules.remove`, `mail.messages.release`, `mail.messages.requeue`; `fabrika control
+  access request-mail-rule` and `request-mail`, [`kinds/mail.ts`](../../packages/control/src/approval/requests/kinds/mail.ts))
+  is asked with `access.request` at one application and decided by a person who holds `access.approve` there and a global
+  `mail.manage`, and for a message `mail.read` at the application. A rule of every application takes a global
+  `access.request` or `mail.manage` and is judged by every environment of the installation, a deleted one that left its protection on
+  included. Without a mail transport a request about a message is 409. A message of another sender, an installation service included, is 404. Neither the page nor the requester is
+  given a recipient, a subject or a text. A rule is written only while the ones around it are as the page said. Without a mail relay both are 503.
+- **Alerts and health checks** (`operations.alerts.set`, `operations.channels.set`, `operations.channels.remove`,
+  `operations.healthChecks.set`, `operations.healthChecks.remove`; `fabrika control access request-alert`, `request-webhook` and
+  `request-health-check`, [`kinds/operations.ts`](../../packages/control/src/approval/requests/kinds/operations.ts)) are asked
+  with `access.request` at the application and decided by a person who holds `access.approve` and `operations.manage` there.
+  Control reads Operations under the sync key and never receives a webhook's address, only its host and SHA-256. The
+  change is made with the approver's console token, which Operations verifies as for the console, and only over what the page
+  showed (409 otherwise). A webhook's address is a secret of the request: sealed, released only to make the change, shown as host, length
+  and fingerprint. Whoever holds `access.request` alone reads back the id and the fields they
+  named, never another setting; after an interruption also that the fate of waiting messages is not known. A refusal tells them little more: that the setting is so already, which confirms a value they
+  guessed, that the id names nothing, or that a webhook has a delivery history. Every
+  message goes to a host the approver saw, and Fabrika does not check whose it is. An interrupted change is settled by what
+  Operations holds, and is `failed` once Operations no longer knows the environment. A webhook whose address or alert changes never sends what was queued before. Operations unreachable is 503; one older than these requests is 409, before anything is stored.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days

@@ -868,7 +868,8 @@ filter by state and sender. A message's detail shows its metadata and, with
 text, the HTML body in a sandboxed frame that runs no script, and each attachment's
 name, type and size. A held message has
 **Release** and **Drop**, each with a confirmation. A message the relay would send again
-has **Requeue**, with a confirmation. The rules section sets and removes rules.
+has **Requeue**, with a confirmation. The rules section sets and removes rules,
+one change at a time: a change that waits about 15 seconds for another one answers 409.
 
 | action              | grants                                              | scope                                                                |
 | ------------------- | --------------------------------------------------- | -------------------------------------------------------------------- |

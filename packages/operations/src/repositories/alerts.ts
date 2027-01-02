@@ -1,3 +1,4 @@
+import { canonicalWebhookTarget } from '@fabrika/operations-contract/settings'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { HEALTH_ALERT_KINDS } from '../health.js'
 import { parseObject } from './values.js'
@@ -28,6 +29,10 @@ export interface AlertRuleRow {
 	enabled: number
 }
 
+/** A channel still is what was read of it. */
+const CHANNEL_HOLDS = 'scope = ? AND type = ? AND target = ? AND enabled = ?'
+const channelValues = (row: NotificationChannelRow) => [row.scope, row.type, row.target, row.enabled]
+
 export interface ClaimedNotification {
 	id: string
 	dedupKey: string
@@ -44,6 +49,12 @@ export abstract class AlertsRepository {
 
 	protected abstract claimSql(): string
 
+	/** Ends a read of a channel that a change of it waits for, and that waits for a change; empty where writes are serial. */
+	protected abstract shareLock(): string
+
+	/** Ends a read of outbox rows to write: it passes over the ones another holds, so a claim never waits for a change. */
+	protected abstract skipLocked(): string
+
 	async setConfig(sourceId: string, input: { threshold: number; enabled: boolean }): Promise<void> {
 		if (!Number.isInteger(input.threshold) || input.threshold <= 0) throw new RangeError('Alert threshold must be a positive integer.')
 		await this.db
@@ -51,6 +62,20 @@ export abstract class AlertsRepository {
 				ON CONFLICT (source_id) DO UPDATE SET threshold = excluded.threshold, enabled = excluded.enabled`)
 			.bind(sourceId, input.threshold, input.enabled ? 1 : 0)
 			.run()
+	}
+
+	/** Write the spike setting only over `expected` (null for none yet); false when it is something else now. */
+	async replaceConfig(
+		sourceId: string,
+		expected: { threshold: number; enabled: boolean } | null,
+		next: { threshold: number; enabled: boolean },
+	): Promise<boolean> {
+		const statement = expected === null
+			? this.db.prepare('INSERT INTO alert_config (source_id, threshold, enabled) VALUES (?, ?, ?) ON CONFLICT (source_id) DO NOTHING')
+				.bind(sourceId, next.threshold, next.enabled ? 1 : 0)
+			: this.db.prepare('UPDATE alert_config SET threshold = ?, enabled = ? WHERE source_id = ? AND threshold = ? AND enabled = ?')
+				.bind(next.threshold, next.enabled ? 1 : 0, sourceId, expected.threshold, expected.enabled ? 1 : 0)
+		return (await statement.run()).meta.changes === 1
 	}
 
 	getConfig(sourceId: string): Promise<AlertConfigRow | null> {
@@ -73,6 +98,16 @@ export abstract class AlertsRepository {
 				ON CONFLICT (source_id, type) DO UPDATE SET enabled = excluded.enabled`)
 			.bind(sourceId, type, enabled ? 1 : 0)
 			.run()
+	}
+
+	/** As `replaceConfig`, for one rule. */
+	async replaceRule(sourceId: string, type: string, expected: boolean | null, next: boolean): Promise<boolean> {
+		const statement = expected === null
+			? this.db.prepare('INSERT INTO alert_rules (source_id, type, enabled) VALUES (?, ?, ?) ON CONFLICT (source_id, type) DO NOTHING')
+				.bind(sourceId, type, next ? 1 : 0)
+			: this.db.prepare('UPDATE alert_rules SET enabled = ? WHERE source_id = ? AND type = ? AND enabled = ?')
+				.bind(next ? 1 : 0, sourceId, type, expected ? 1 : 0)
+		return (await statement.run()).meta.changes === 1
 	}
 
 	async listRules(sourceId: string): Promise<AlertRuleRow[]> {
@@ -105,6 +140,62 @@ export abstract class AlertsRepository {
 			.run()
 	}
 
+	/** Create a channel under an id the caller names; false when a channel has it already. */
+	async createChannel(input: {
+		id: string
+		sourceId: string
+		scope: string
+		type: string
+		target: string
+		enabled: boolean
+	}): Promise<boolean> {
+		const result = await this.db
+			.prepare(`INSERT INTO notification_channels (id, source_id, scope, type, target, enabled)
+				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`)
+			.bind(input.id, input.sourceId, input.scope, input.type, input.target, input.enabled ? 1 : 0)
+			.run()
+		return result.meta.changes === 1
+	}
+
+	/**
+	 * Change a channel only while it is `current`; false when it is something else now. With its target or its alert
+	 * changed, what still waits for it is abandoned in the same transaction: it was meant for another receiver.
+	 */
+	async replaceChannel(current: NotificationChannelRow, next: { scope: string; target: string; enabled: boolean }): Promise<boolean> {
+		const key = [current.id, current.source_id]
+		const held = [...key, ...channelValues(current)]
+		const moved = next.scope !== current.scope || canonicalWebhookTarget(next.target) !== canonicalWebhookTarget(current.target)
+		const results = await this.db.batch<{ id: string }>([
+			// Locks the row on Postgres, so the two statements below judge the same channel.
+			this.db.prepare('UPDATE notification_channels SET enabled = enabled WHERE id = ? AND source_id = ?').bind(...key),
+			...(moved
+				? [
+					// The claim stays, so a delivery under way still records how it ended.
+					this.db
+						.prepare(`UPDATE notification_outbox SET abandoned_at = ?
+							WHERE channel_id = ? AND delivered_at IS NULL AND abandoned_at IS NULL
+								AND EXISTS (SELECT 1 FROM notification_channels WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS})`)
+						.bind(this.now(), current.id, ...held),
+				]
+				: []),
+			this.db
+				.prepare(`UPDATE notification_channels SET scope = ?, target = ?, enabled = ?
+					WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS} RETURNING id`)
+				.bind(next.scope, next.target, next.enabled ? 1 : 0, ...held),
+		])
+		return results.at(-1)?.results.length === 1
+	}
+
+	/** The channels of a source the delivery history names, which `deleteChannel` keeps. */
+	async notifiedChannels(sourceId: string): Promise<ReadonlySet<string>> {
+		const { results } = await this.db
+			.prepare(`SELECT id FROM notification_channels WHERE source_id = ?
+				AND EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.channel_id = notification_channels.id)`)
+			.bind(sourceId)
+			.all<{ id: string }>()
+		return new Set(results.map((row) => row.id))
+	}
+
 	async listChannels(sourceId: string): Promise<NotificationChannelRow[]> {
 		const { results } = await this.db.prepare('SELECT * FROM notification_channels WHERE source_id = ? ORDER BY id')
 			.bind(sourceId)
@@ -114,15 +205,21 @@ export abstract class AlertsRepository {
 
 	/**
 	 * Delete a channel no notification names. The outbox keeps every notification as the source's delivery history, and
-	 * each names its channel, so a channel that has one stays (`notified`); disabling it stops new ones.
+	 * each names its channel, so a channel that has one stays (`notified`); disabling it stops new ones. With `current`,
+	 * only while the channel still is that (`changed`).
 	 */
-	async deleteChannel(sourceId: string, id: string): Promise<'deleted' | 'not_found' | 'notified'> {
+	async deleteChannel(
+		sourceId: string,
+		id: string,
+		current?: NotificationChannelRow,
+	): Promise<'deleted' | 'not_found' | 'notified' | 'changed'> {
 		let deleted: boolean
 		try {
 			const result = await this.db
 				.prepare(`DELETE FROM notification_channels WHERE source_id = ? AND id = ?
+					${current === undefined ? '' : `AND ${CHANNEL_HOLDS}`}
 					AND NOT EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.channel_id = notification_channels.id)`)
-				.bind(sourceId, id)
+				.bind(sourceId, id, ...(current === undefined ? [] : channelValues(current)))
 				.run()
 			deleted = result.meta.changes === 1
 		} catch (cause) {
@@ -134,7 +231,8 @@ export abstract class AlertsRepository {
 		const channel = await this.db.prepare('SELECT 1 AS found FROM notification_channels WHERE source_id = ? AND id = ?')
 			.bind(sourceId, id)
 			.first<{ found: number }>()
-		return channel === null ? 'not_found' : 'notified'
+		if (channel === null) return 'not_found'
+		return current === undefined || (await this.channelNotified(sourceId, id)) ? 'notified' : 'changed'
 	}
 
 	private async channelNotified(sourceId: string, id: string): Promise<boolean> {
@@ -178,6 +276,7 @@ export abstract class AlertsRepository {
 		return row !== null
 	}
 
+	/** Queue a message for a channel that is on and serves its alert; false when it does not, or has the message already. */
 	async enqueueNotification(input: {
 		dedupKey: string
 		sourceId: string
@@ -191,7 +290,7 @@ export abstract class AlertsRepository {
 					claimed_until, claim_token, delivered_at, abandoned_at)
 				SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 				FROM notification_channels
-				WHERE id = ? AND source_id = ? AND enabled = 1
+				WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1 ${this.shareLock()}
 				ON CONFLICT (dedup_key) DO NOTHING`)
 			.bind(
 				uuidv7(this.now()),
@@ -204,6 +303,7 @@ export abstract class AlertsRepository {
 				this.now(),
 				input.channelId,
 				input.sourceId,
+				input.kind,
 			)
 			.run()
 		return result.meta.changes === 1
@@ -223,19 +323,34 @@ export abstract class AlertsRepository {
 		}>([
 			this.db
 				.prepare(`UPDATE notification_outbox SET abandoned_at = ?, claimed_until = NULL, claim_token = NULL
-						WHERE delivered_at IS NULL AND abandoned_at IS NULL
-							AND attempts >= max_attempts AND claimed_until IS NOT NULL AND claimed_until <= ?`)
+						WHERE id IN (SELECT id FROM notification_outbox
+							WHERE delivered_at IS NULL AND abandoned_at IS NULL
+								AND attempts >= max_attempts AND claimed_until IS NOT NULL AND claimed_until <= ? ${this.skipLocked()})`)
+				.bind(now, now),
+			// Queued for an alert the channel no longer serves, by a change or beside one: it waits for no one.
+			this.db
+				.prepare(`UPDATE notification_outbox SET abandoned_at = ?
+						WHERE id IN (SELECT id FROM notification_outbox
+							WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (claimed_until IS NULL OR claimed_until <= ?)
+								AND EXISTS (SELECT 1 FROM notification_channels
+									WHERE notification_channels.id = notification_outbox.channel_id AND scope <> notification_outbox.kind)
+							${this.skipLocked()})`)
 				.bind(now, now),
 			this.db.prepare(this.claimSql())
 				.bind(now + input.leaseMs, claimToken, now, now, input.limit),
 		])
-		const results = claimed[1]?.results ?? []
+		const results = claimed[2]?.results ?? []
 		const notifications: ClaimedNotification[] = []
 		for (const row of results) {
-			const channel = await this.db.prepare('SELECT type, target FROM notification_channels WHERE id = ?')
-				.bind(row.channel_id)
+			// The channel may have changed since the claim: read with the message's own state, its address is never another's.
+			// One only turned off since still gets this message, which has used an attempt.
+			const channel = await this.db
+				.prepare(`SELECT channel.type, channel.target FROM notification_outbox message
+					JOIN notification_channels channel ON channel.id = message.channel_id AND channel.scope = message.kind
+					WHERE message.id = ? AND message.claim_token = ? AND message.abandoned_at IS NULL`)
+				.bind(row.id, row.claim_token)
 				.first<{ type: string; target: string }>()
-			if (!channel) throw new Error('notification channel disappeared')
+			if (!channel) continue
 			notifications.push({
 				id: row.id,
 				dedupKey: row.dedup_key,
@@ -287,6 +402,14 @@ export abstract class AlertsRepository {
 }
 
 export class SqliteAlertsRepository extends AlertsRepository {
+	protected shareLock(): string {
+		return ''
+	}
+
+	protected skipLocked(): string {
+		return ''
+	}
+
 	protected claimSql(): string {
 		return `UPDATE notification_outbox SET claimed_until = ?, claim_token = ?, attempts = attempts + 1
 			WHERE id IN (
@@ -296,7 +419,7 @@ export class SqliteAlertsRepository extends AlertsRepository {
 					AND attempts < max_attempts
 					AND EXISTS (
 						SELECT 1 FROM notification_channels
-						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1
+						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1 AND scope = notification_outbox.kind
 					)
 				ORDER BY ${CLAIM_ORDER} LIMIT ?
 			)
@@ -305,6 +428,14 @@ export class SqliteAlertsRepository extends AlertsRepository {
 }
 
 export class PostgresAlertsRepository extends AlertsRepository {
+	protected shareLock(): string {
+		return 'FOR SHARE'
+	}
+
+	protected skipLocked(): string {
+		return 'FOR UPDATE SKIP LOCKED'
+	}
+
 	protected claimSql(): string {
 		return `UPDATE notification_outbox SET claimed_until = ?, claim_token = ?, attempts = attempts + 1
 			WHERE id IN (
@@ -314,7 +445,7 @@ export class PostgresAlertsRepository extends AlertsRepository {
 					AND attempts < max_attempts
 					AND EXISTS (
 						SELECT 1 FROM notification_channels
-						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1
+						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1 AND scope = notification_outbox.kind
 					)
 				ORDER BY ${CLAIM_ORDER} LIMIT ?
 				FOR UPDATE SKIP LOCKED

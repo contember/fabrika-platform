@@ -742,12 +742,24 @@ export interface ProviderNamespacePlan {
 	readonly presentation: ProviderNamespacePresentation
 }
 
+/** How a provider takes over an existing resource as a namespace. */
+export interface ProviderNamespaceAdoption {
+	/** What the takeover does to what the resource holds already, in words for the person who approves it. */
+	effect(input: ProviderNamespacePlanInput): string
+	/** The plan of a namespace over `resource`, by the provider's own id of it, with the same pinned proxy source as `plan`. Pure. */
+	plan(input: ProviderNamespacePlanInput, resource: string): ProviderNamespacePlan
+	/** The id of the resource a stored namespace or environment target lives in; absent while it is not known. */
+	resourceOf(target: ProviderEnvelope): string | undefined
+}
+
 /** Optional operator surface for providers that offer opinionated namespace presets. */
 export interface ProviderNamespaceOperator {
 	readonly presets: readonly ProviderNamespacePreset[]
 	/** Absent means the provider offers no choice of public access. */
 	readonly publicAccess?: ProviderNamespacePublicAccess
 	plan(input: ProviderNamespacePlanInput): ProviderNamespacePlan
+	/** Absent means the provider takes over nothing that exists. */
+	readonly adoption?: ProviderNamespaceAdoption
 	present(namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation
 }
 

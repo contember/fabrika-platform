@@ -128,6 +128,7 @@ import {
 } from './approval/requests/api'
 import { consoleIamApprover, type IamApprover } from './approval/requests/iam'
 import { layerCoordinates } from './approval/requests/kinds/shared'
+import { type OperationsApprover, operationsApprover } from './approval/requests/operations'
 import { type DirectWrite, gateDirectWrite } from './approval/requests/route'
 import { iamPasskeyStepUp, type PasskeyStepUpPort, stepUpAssertionSchema } from './approval/step-up'
 import { listBackups, toBackupScheduleDto } from './backups'
@@ -158,9 +159,18 @@ import { sourceConnectionList } from './github/connections/status'
 import { appScope, controlPublicOrigin } from './iam'
 import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
+import { changingMailRules } from './mail-relay/rules'
 import { operationDeploys } from './run-lifecycle'
 import { secretValuesKeptBy } from './secret-resolver'
-import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, iamSchemaDeps, vault } from './services'
+import {
+	buildControlRpcDeps,
+	type ControlRpcDeps,
+	githubAccountLinksDeps,
+	iamGrantsDeps,
+	iamSchemaDeps,
+	operationsReaderDeps,
+	vault,
+} from './services'
 
 export interface ControlRpcContext {
 	readonly env: Env
@@ -755,7 +765,12 @@ export function createControlRpcRouter(
 				),
 				remove: rpc.procedure.input(mailId).require(CONTROL_ACTIONS.MAIL_MANAGE).mutation(({ ctx, input }) =>
 					controlCall(async () => {
-						if (!(await mailContext(ctx).repositories.mailRules.remove(input.id))) fail(404, 'mail rule not found')
+						const { mailRules, registry } = mailContext(ctx).repositories
+						const removed = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (held) => mailRules.remove(input.id, held()))
+						if (!removed) {
+							const there = (await mailRules.list()).some((rule) => rule.id === input.id)
+							fail(there ? 409 : 404, there ? 'another mail rule is being changed; try again' : 'mail rule not found')
+						}
 						return { ok: true }
 					})
 				),
@@ -1015,11 +1030,14 @@ export function controlApprovalRequestContext(
 		...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
 		...(deps.commits === undefined ? {} : { commits: deps.commits }),
 		queue: deps.queue,
+		...(deps.mailRelay === undefined ? {} : { mailRelay: deps.mailRelay }),
 		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		...passkeyStepUp(ctx),
 		...iamGrantsDeps(ctx.env),
 		...(iamSchema === undefined ? {} : { iamSchema }),
 		...approverIam(ctx),
+		...operationsReaderDeps(ctx.env),
+		...approverOperations(ctx),
 	}
 }
 
@@ -1033,6 +1051,12 @@ function passkeyStepUp(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { stepU
 function approverIam(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { iamApprover?: IamApprover } {
 	const approver = ctx.env.IAM_ADMIN === undefined ? null : consoleIamApprover(ctx.env.IAM_ADMIN, ctx.request)
 	return approver === null ? {} : { iamApprover: approver }
+}
+
+/** Operations as the person in the console, over the transport of the console's Operations gateway. */
+function approverOperations(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { operationsApprover?: OperationsApprover } {
+	const approver = ctx.env.OPERATIONS === undefined ? null : operationsApprover(ctx.env.OPERATIONS, ctx.request)
+	return approver === null ? {} : { operationsApprover: approver }
 }
 
 function sourceConnectionContext(ctx: ControlRpcContext) {
@@ -1180,7 +1204,10 @@ async function setMailRule(c: MailUseCaseContext, input: z.infer<typeof setMailR
 	if (coordinates !== null && (await c.repositories.registry.getAppEnv(coordinates.app, coordinates.env)) === null) {
 		fail(400, `no application environment ${input.scope}`)
 	}
-	return toMailRuleDto(await c.repositories.mailRules.upsert({ id: uuidv7(), ...input }, nowSeconds()))
+	const { mailRules, registry } = c.repositories
+	const rule = { id: uuidv7(), ...input }
+	const row = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (held) => mailRules.upsert(rule, nowSeconds(), held()))
+	return toMailRuleDto(row ?? fail(409, 'another mail rule is being changed; try again'))
 }
 
 async function listDataOperationsUseCase(c: DataUseCaseContext, input: DataOperationListInput): Promise<CursorList<DataOperationDto>> {

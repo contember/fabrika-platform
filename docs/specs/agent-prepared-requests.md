@@ -36,12 +36,15 @@ deploy (an approval plan).
 
 ### Only a person today, proposed as a request
 
-| Action                                                                           | Today                                                                                                                                | Proposed                                                   |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once** | a request, always                                          |
-| Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                       | one request with steps                                     |
-| `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                               | a request of its own, never a step, always with a passkey  |
-| `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                        | a request of its own, approved by the same person as today |
+| Action                                                                           | Today                                                                                                                                                                                           | Proposed                                                   |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once**                                                            | a request, always                                          |
+| Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                                                                                  | one request with steps                                     |
+| `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                                                                                          | a request of its own, never a step, always with a passkey  |
+| `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                                                                                   | a request of its own, approved by the same person as today |
+| `namespaces.create`, `adopt`, `update`                                           | global `namespace.manage`, in no preset; or the request of the same name, which one who holds it confirms                                                                                       | a request ("Deployment namespaces")                        |
+| `mail.rules.set` and `remove`, `mail.messages.release` and `requeue`             | global `mail.manage`, in no preset; or the request of the same name, which one who holds it confirms                                                                                            | a request ("The mail gate")                                |
+| Operations: alert rules and the spike threshold, webhooks, health checks         | `operations.manage`, in no preset; or the requests `operations.alerts.set`, `operations.channels.set` and `remove`, `operations.healthChecks.set` and `remove`, which one who holds it confirms | a request ("Alerts and health checks")                     |
 
 ### Administration without a request
 
@@ -53,9 +56,6 @@ applies at once. Nobody can prepare them for a confirmation.
 | A grant to another person, edit or removal of a grant, `appPeople.*`                             | console session, or `iam.admin`                    | a request; for a grant without an expiry the page says so |
 | Invite, enable or promote a person, links by mail                                                | `iam.admin`; partly a user administrator's session | a request, later                                          |
 | Named policies, return origins, external applications, terminal profiles, brand, password policy | `iam.admin`                                        | a request, later                                          |
-| `namespaces.create`, `adopt`, `update`                                                           | global `namespace.manage`, in no preset            | a request, later                                          |
-| Mail rules, release and requeue                                                                  | global `mail.manage`, in no preset                 | a request, later                                          |
-| Operations: health checks, alert rules and channels                                              | `operations.manage`, in no preset                  | a request, later                                          |
 
 ### Stays a person's direct act
 
@@ -259,6 +259,56 @@ application's executes as the console's delete does, as the approver, who needs 
   in the last 10 seconds can be asked for: a creation time then tells it from whatever takes its name later.
 - The leases of the environments are held through the delete, and the outcome is recorded under them. A deletion cut off is
   settled by whether the same environment is still registered.
+
+### Deployment namespaces
+
+`namespaces.create` and `namespaces.adopt` carry what `namespaces.plan` takes: the id, the preset, the provider's options
+and, for a takeover, the provider's id of what exists. Never a target: one could name another proxy source, and the
+proxy is the only enforcement point. Control plans the target when it is asked and again at execution, and a different
+plan closes the request. Both are asked for an application and its environment, which need not exist yet, so an agent
+prepares the place first and the registration after it. The page says what the provider creates and charges for, that the
+id of a removed namespace takes over what it left, and, of a takeover, what it does to what the resource holds (on Zerops
+the running `proxy` is replaced) and that Control looked at nothing in it. A resource a namespace or an environment here
+already lives in is refused.
+
+`namespaces.update` carries only the fields that change, and is asked by an application that has its environment in the
+namespace. Everyone there is reached, so the page names every application and the strictest settings among them decide.
+An unconfirmed earlier update is finished by a person first.
+
+### The mail gate
+
+A rule is asked for one environment and one recipient domain, or any. The rule of every application reaches them all, so
+asking for it takes a global `access.request` or `mail.manage`, and the strictest settings of every environment decide, a deleted protected
+one's included. The page lists the narrower rules, which decide first, and the wider ones, which decide where this one is
+not, and says so where the installation has no mail transport and every message waits for a person. The write holds only
+over the rules the person saw: every change of a rule, a direct one too, runs under one lease. Without a mail relay a
+rule decides nothing, so the request is refused.
+
+Releasing a held message and sending again a failed one, or one whose outcome is unknown over a transport that recognises
+a repeat, name one message the environment itself sent; another's answers as an absent one. Without a transport both are
+refused, since nothing would send it. The approver holds `mail.read` at the application too. The page shows its domain, time and state and never the recipient, the subject or the text, which
+`mail.content.read` guards. Dropping a message and the mail of an installation service stay a person's direct act.
+
+### Alerts and health checks
+
+Operations keeps these, so the person's own right there makes the change: the approver holds `operations.manage` beside
+`access.approve`, and Control, which only reads, gains no way to write. Five requests cover one environment: an alert switched or the spike
+threshold set, a webhook added or changed, one removed, a health check added or changed, one removed. What a change does not name
+stays as it is, and the page shows the whole setting it leaves.
+
+- A webhook's address is a secret of the request. The page shows its host, its length and its fingerprint, says what a message
+  holds, and that nobody checked whose host it is. One webhook serves one alert.
+- Where a change or a removal leaves nobody told of an alert, or a path uncalled, the page says so first.
+- A webhook a message was queued for cannot be removed, since the delivery history names it. The request is refused and says to
+  turn it off.
+- A webhook whose address or alert changes drops what still waits for it. One turned off keeps it, and sends it when turned on
+  again. An alert turned off still sends what waits. The page says which.
+- The requester reads back the id and what it named, never another setting. A refusal that the setting "is so already"
+  confirms a value it guessed.
+- Operations makes the change only while the setting is as the page showed it. Otherwise nothing changes and the agent
+  asks again.
+- An Operations that does not answer, or is older than these requests, refuses them when they are asked.
+- The sign-in alerts of the installation stay a person's direct act.
 
 ### Execution and its outcome
 

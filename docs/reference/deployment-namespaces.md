@@ -548,6 +548,19 @@ All namespace RPC procedures at `/api/rpc` require the global `namespace.manage`
 | `namespaces.update`    | Change a ready placement's target in place         |
 | `namespaces.remove`    | Remove an unused placement and free its id         |
 
+Creating, adopting and updating can also be asked for by an agent that holds only
+`access.request` at an application: `fabrika control access request-namespace`
+and `request-namespace-update` store a request, and a person with
+`access.approve` and `namespace.manage` confirms it (ADR-0083 §8). It carries the plan's options,
+never a target.
+
+One provider resource serves one namespace. A provisioning job that finds its
+resource (on Zerops the project) held by another namespace fails with
+`resourceClaimConflict` before it touches it, and of two that both recorded it
+the later one stops: a creation under the id of a
+removed namespace finds that namespace's project again, and another namespace
+may have adopted it since.
+
 Update is synchronous and accepts only what the provider can change in place. Its
 payload may name only what changes; the provider merges it over the stored
 target and refuses a field the target does not have — a misspelt `corePakage`

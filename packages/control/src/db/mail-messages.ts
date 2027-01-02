@@ -70,6 +70,15 @@ export interface MailMessageListFilter {
 	limit: number
 }
 
+/** A message as a person saw it when they decided to send it again. */
+export interface MailMessageSeen {
+	readonly state: MailMessageState
+	readonly attempts: number
+	readonly updatedAt: number
+	readonly errorCode: string | null
+	readonly decidedBy: string | null
+}
+
 /**
  * The relay's messages. With `objects` (the Worker, whose D1 row holds at most 2,000,000 bytes) every message keeps
  * its content in an object its row names; without (Postgres) in the row. The object is written before its row and
@@ -206,15 +215,31 @@ export class MailMessageRepository {
 
 	/**
 	 * A person sends a final message again: one of `states` → `queued`, its attempts spent anew. Only while its content is
-	 * kept, because the dispatcher sends from it. `false`: it is in no such state, or its content is gone.
+	 * kept, because the dispatcher sends from it, and with `seen` only while it is as it was seen. `false`: it is in no
+	 * such state, or its content is gone.
 	 */
-	async requeue(id: string, states: readonly ('failed' | 'unknown')[], decidedBy: string, now: number): Promise<boolean> {
+	async requeue(
+		id: string,
+		states: readonly ('failed' | 'unknown')[],
+		decidedBy: string,
+		now: number,
+		seen?: MailMessageSeen,
+	): Promise<boolean> {
 		const result = await this.d1
 			.prepare(
 				`UPDATE mail_messages SET state = 'queued', attempts = 0, next_attempt_at = NULL, decided_by = ?, updated_at = ?
-				WHERE id = ? AND ${CONTENT_KEPT} AND state IN (${states.map(() => '?').join(', ')})`,
+				WHERE id = ? AND ${CONTENT_KEPT} AND state IN (${states.map(() => '?').join(', ')})
+				${
+					seen === undefined ? '' : `AND state = ? AND attempts = ? AND updated_at = ? AND COALESCE(error_code, '') = ? AND COALESCE(decided_by, '') = ?`
+				}`,
 			)
-			.bind(decidedBy, now, id, ...states)
+			.bind(
+				decidedBy,
+				now,
+				id,
+				...states,
+				...(seen === undefined ? [] : [seen.state, seen.attempts, seen.updatedAt, seen.errorCode ?? '', seen.decidedBy ?? '']),
+			)
 			.run()
 		return result.meta.changes > 0
 	}

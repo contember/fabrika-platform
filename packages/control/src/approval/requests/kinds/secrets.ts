@@ -108,7 +108,13 @@ interface SecretValue extends SecretName {
 	readonly value: string
 }
 
-const sealedField = z.object({ ref: z.string().min(1), length: z.number().int().nonnegative(), fingerprint: z.string().regex(/^[0-9a-f]{8}$/) })
+/** A secret value a request holds, as its row stores it. */
+export const sealedField = z.object({
+	ref: z.string().min(1),
+	length: z.number().int().nonnegative(),
+	fingerprint: z.string().regex(/^[0-9a-f]{8}$/),
+})
+export type SealedValue = z.infer<typeof sealedField>
 
 /** The stored input of a value write: the secret and its sealed value, never the value itself. */
 const sealedSecretInput = z.object({ appId: appIdField, env: envField.nullable(), name: z.string().min(1), sealed: sealedField })
@@ -158,10 +164,18 @@ export async function holdsNewSecret(c: RequestKindContext, secret: SecretValue)
 	return version !== null && (await findAppSecretRef(c.repositories, secret.appId, secret.env, secret.name)) !== null
 }
 
+/** Seal a value a request carries under the request's own purpose. */
+export async function sealValue(c: RequestActionContext, requestId: string, value: string): Promise<SealedValue> {
+	const vault = await requireVault(c)
+	const purpose = requestSecretPurpose(requestId)
+	const ref = await vault.putSecret(purpose.scope, purpose.label, value)
+	return { ref, length: [...value].length, fingerprint: secretFingerprint(value) }
+}
+
 /** The sealed value, or null once it is gone. */
-async function sealedValue(vault: Vault, input: SealedSecretInput, requestId: string): Promise<string | null> {
+export async function sealedValue(vault: Vault, sealed: SealedValue, requestId: string): Promise<string | null> {
 	try {
-		return await vault.getSecretForPurpose(input.sealed.ref, requestSecretPurpose(requestId))
+		return await vault.getSecretForPurpose(sealed.ref, requestSecretPurpose(requestId))
 	} catch (cause) {
 		if (cause instanceof VaultSecretNotFoundError) return null
 		throw cause
@@ -179,14 +193,8 @@ async function holdSecret(
 	assertNoFrameworkReference('secret', secret.value)
 	await requireFollowableSecret(c, secret.appId, secret.env)
 	if (mustExist && (await findAppSecretRef(c.repositories, secret.appId, secret.env, secret.name)) === null) fail(404, 'secret not found')
-	const vault = await requireVault(c)
-	const purpose = requestSecretPurpose(requestId)
-	const ref = await vault.putSecret(purpose.scope, purpose.label, secret.value)
-	const fingerprint = secretFingerprint(secret.value)
-	return {
-		input: { appId: secret.appId, env: secret.env, name: secret.name, sealed: { ref, length: [...secret.value].length, fingerprint } },
-		fingerprint,
-	}
+	const sealed = await sealValue(c, requestId, secret.value)
+	return { input: { appId: secret.appId, env: secret.env, name: secret.name, sealed }, fingerprint: sealed.fingerprint }
 }
 
 /**
@@ -214,14 +222,14 @@ async function followProviderPut(
 }
 
 /** Delete the sealed copy once the request is closed; one already gone is not an error. */
-async function discardSealed(c: RequestKindContext, input: SealedSecretInput): Promise<void> {
+export async function discardSealed(c: RequestKindContext, sealed: SealedValue): Promise<void> {
 	const vault = await requireVault(c)
-	await vault.delete(input.sealed.ref)
+	await vault.delete(sealed.ref)
 }
 
 /** The value as the page shows it: never the value; its length, and its fingerprint to a reader who may see it. */
-function valueText(input: SealedSecretInput, fingerprint: boolean): string {
-	return fingerprint ? `${input.sealed.length} characters, fingerprint ${input.sealed.fingerprint}` : `${input.sealed.length} characters`
+export function valueText(sealed: SealedValue, fingerprint: boolean): string {
+	return fingerprint ? `${sealed.length} characters, fingerprint ${sealed.fingerprint}` : `${sealed.length} characters`
 }
 
 interface ValueKindOptions<Asked> {
@@ -254,7 +262,7 @@ function secretValueKind<Asked>(options: ValueKindOptions<Asked>): RequestKind {
 		captureBefore: (c, input) => secretBeforeOf(c, input),
 		execute: async (c: RequestExecutionContext, input, execution): Promise<RequestOutcome> => {
 			const vault = await requireVault(c)
-			const value = await sealedValue(vault, input, execution.requestId)
+			const value = await sealedValue(vault, input.sealed, execution.requestId)
 			if (value === null) return { state: 'failed', error: 'the sealed value is gone, so nothing changed; ask again' }
 			return outcomeOf(async () => {
 				await options.write(c, input, value)
@@ -263,24 +271,24 @@ function secretValueKind<Asked>(options: ValueKindOptions<Asked>): RequestKind {
 		},
 		follow: async (c, input, execution, before) => {
 			const vault = await requireVault(c)
-			const value = await sealedValue(vault, input, execution.requestId)
+			const value = await sealedValue(vault, input.sealed, execution.requestId)
 			// The sealed copy is deleted only once the request is closed, so a lost one leaves nothing to compare.
 			if (value === null) return { state: 'unknown' }
 			const result = { name: input.name, env: input.env, fingerprint: input.sealed.fingerprint }
 			if (before.keptBy !== 'provider') return observed((await storedValue(c, vault, input)) === value, result)
 			return await followProviderPut(c, input, before, result)
 		},
-		discard: (c, input) => discardSealed(c, input),
+		discard: (c, input) => discardSealed(c, input.sealed),
 		target: (input) => ({ type: 'secret', name: input.name }),
 		describe: (input, before) => ({
 			summary: [
 				ownText(`${options.verb} secret `),
 				agentText(input.name),
-				ownText(` of ${layerName(input.appId, input.env)}, ${valueText(input, before !== null)}`),
+				ownText(` of ${layerName(input.appId, input.env)}, ${valueText(input.sealed, before !== null)}`),
 			],
 			facts: [
 				{ label: 'Secret', value: agentText(input.name) },
-				{ label: 'New value', value: ownText(valueText(input, before !== null)) },
+				{ label: 'New value', value: ownText(valueText(input.sealed, before !== null)) },
 				...(before === null ? [] : [{ label: 'Now', value: ownText(before.ref === null ? 'not set' : 'set; approving replaces its value') }]),
 			],
 		}),
