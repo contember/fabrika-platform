@@ -5,31 +5,32 @@
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, type PlanDeploymentNamespaceResponse } from '@fabrika/control-contract'
-import type {
-	JsonValue,
-	ProviderDeploymentNamespace,
-	ProviderEnvelope,
-	ProviderNamespaceFact,
-	ProviderNamespacePlanInput,
+import {
+	type JsonValue,
+	type ProviderDeploymentNamespace,
+	type ProviderEnvelope,
+	ProviderNamespaceError,
+	type ProviderNamespaceFact,
+	type ProviderNamespacePlanInput,
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import {
 	adoptNamespaceUseCase,
+	claimingResource,
 	createNamespaceUseCase,
 	holdsResource,
-	NAMESPACE_RESOURCE_LEASE,
 	namespaceAppIds,
 	type NamespaceUseCaseContext,
 	planNamespaceUseCase,
 	plannedNamespaceUpdate,
+	RESOURCE_CLAIM_BUSY,
 	toProviderNamespace,
 	updateNamespaceUseCase,
 } from '../../../api/namespaces'
 import { parseStoredEnvelope } from '../../../api/provider-envelope'
 import { type DeploymentNamespaceRow, isUnconfirmedNamespaceUpdate } from '../../../db'
 import { jsonValueSchema } from '../../../json-value'
-import { acquireLease } from '../../../lease'
 import { type RequestActionContext, type RequestExecution, type RequestExecutionContext, requestKind, type RequestKindContext } from '../kind'
 import { jsonDigest } from '../rules'
 import { agentText, appIdField, envField, newName, outcomeOf, ownText } from './shared'
@@ -134,7 +135,7 @@ const started = (row: { readonly id: string; readonly env: string }): { [key: st
 
 /** Whether a fact still says what the page said, the id or state that a live resource adds in brackets at its end aside. */
 const stillSays = (fact: ProviderNamespaceFact, said: string) =>
-	fact.value === said || (fact.resource === true && fact.value.slice(0, Math.max(0, fact.value.lastIndexOf(' ('))) === said)
+	(fact.resource === true ? fact.value.replace(/ \([^()]*\)$/, '') : fact.value) === said
 
 /** The id is unique, so what stands under it is this request's namespace, or one somebody created in the same moment. */
 async function followNew(c: RequestKindContext, input: CreateInput, before: PlannedBefore, resource?: string) {
@@ -264,14 +265,16 @@ export const adoptNamespaceKind = requestKind<z.infer<typeof adoptInput>, Planne
 		outcomeOf(async () => {
 			const { namespace } = await planOf(c, input, input.resource)
 			// Two takeovers approved together hold different environments' leases, so this one decides between them.
-			const lease = await acquireLease(c.repositories.registry.namespaceLocks(), NAMESPACE_RESOURCE_LEASE)
-			if (lease === null) fail(409, 'another takeover is being carried out; ask again')
-			try {
+			return claimingResource(c.repositories.registry.namespaceLocks(), execution.signal, async (lease) => {
 				if (await isTaken(c, input.resource)) fail(409, 'the resource is in use here already, so it was not taken over')
+				lease.assertHeld()
 				return started(await adoptNamespaceUseCase(useCaseContext(c, execution), namespace.id, namespace))
-			} finally {
-				await lease.release()
-			}
+			}).catch((cause: unknown) => {
+				if (cause instanceof ProviderNamespaceError && cause.code === RESOURCE_CLAIM_BUSY) {
+					fail(409, `${cause.message}, so nothing was taken over; ask again`)
+				}
+				throw cause
+			})
 		}),
 	follow: (c, input, _execution, before) => followNew(c, input, before, input.resource),
 	describe: (input, before) => describeNew(input, before, input.resource),

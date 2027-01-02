@@ -19,7 +19,6 @@ import type {
 } from '@fabrika/control-contract'
 import type { DeployLocks, JobQueue } from '@fabrika/platform'
 import {
-	abortableWait,
 	type ControlProvider,
 	isLeaseLoss,
 	PROVIDER_NAMESPACE_IMMUTABLE,
@@ -59,7 +58,7 @@ import {
 } from '../db'
 import { devSandboxHost, openDevSandboxProxySecret, requireVault, sandboxHostKey, workspacePublication } from '../dev/sandbox-keys'
 import type { InstallationBrandSource } from '../installation-brand'
-import { acquireEachLease, acquireLease, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
+import { acquireEachLease, acquireLease, exclusively, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
 import { ingestOrigin } from '../operations-catalog'
 import type { ProxySecrets } from '../proxy-secret'
 import type { ControlJobMessage, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
@@ -663,13 +662,22 @@ async function assertResourceNotHeld(
 	)
 }
 
-/** Held from the check of who holds a provider resource to the write that records it, over every namespace. */
-export const NAMESPACE_RESOURCE_LEASE = 'namespace-resource'
-const RESOURCE_LEASE_TRIES = 60
-const RESOURCE_LEASE_WAIT_MS = 250
+/**
+ * Runs `claim`, from the check of who holds a provider resource to the write that records it, as the only one of every
+ * namespace. A holder that died frees it after `LEASE_TTL_MS`, so the refusal is retryable.
+ */
+export const claimingResource = <T>(locks: DeployLocks, signal: AbortSignal, claim: (lease: Lease) => Promise<T>): Promise<T> =>
+	exclusively(
+		locks,
+		'namespace-resource',
+		signal,
+		() => new ProviderNamespaceError('another deployment namespace is recording its resource', RESOURCE_CLAIM_BUSY, true),
+		claim,
+	)
+export const RESOURCE_CLAIM_BUSY = 'resourceClaimBusy'
 
 /** Checks that no other namespace holds the resource `next` names, and runs `write` before another one can record it. */
-async function claimingResource(
+async function recordResource(
 	deps: NamespaceJobDeps,
 	row: DeploymentNamespaceRow,
 	stored: ProviderDeploymentNamespace,
@@ -678,22 +686,11 @@ async function claimingResource(
 	write: () => Promise<void>,
 ): Promise<void> {
 	if (deps.provider.namespaces?.operator?.adoption?.resourceOf(next.target) === undefined) return write()
-	const locks = deps.repositories.registry.namespaceLocks()
-	let lease = await acquireLease(locks, NAMESPACE_RESOURCE_LEASE)
-	for (let tries = 1; lease === null && tries < RESOURCE_LEASE_TRIES; tries++) {
-		await abortableWait(RESOURCE_LEASE_WAIT_MS, signal)
-		lease = await acquireLease(locks, NAMESPACE_RESOURCE_LEASE)
-	}
-	if (lease === null) {
-		throw new ProviderNamespaceError('another deployment namespace is recording its resource; reconcile this one', 'resourceClaimBusy', false)
-	}
-	try {
+	await claimingResource(deps.repositories.registry.namespaceLocks(), signal, async (lease) => {
 		await assertResourceNotHeld(deps, row, stored, next)
 		lease.assertHeld()
 		await write()
-	} finally {
-		await lease.release()
-	}
+	})
 }
 
 type NamespaceMutationStatus = 'ready' | 'failed' | 'skipped'
@@ -726,7 +723,7 @@ async function mutateNamespace(
 					throw namespaceCheckpointInvariant('provider checkpoint changed namespace coordinates')
 				}
 				// `current` is always the stored target: the failure write below records it again.
-				await claimingResource(
+				await recordResource(
 					deps,
 					row,
 					current,
@@ -740,11 +737,11 @@ async function mutateNamespace(
 		},
 	}
 	try {
-		await claimingResource(deps, row, current, current, lease.signal, async () => {})
+		await recordResource(deps, row, current, current, lease.signal, async () => {})
 		const input = { ...providerInput, brand: await installationBrand(deps, row.id) }
 		const result = mutation === 'provision' ? await capabilities.provision(input) : await capabilities.reconcile(input)
 		if (!sameCoordinates(result, current, deps.provider.id)) throw new Error('provider result changed namespace coordinates')
-		await claimingResource(
+		await recordResource(
 			deps,
 			row,
 			current,

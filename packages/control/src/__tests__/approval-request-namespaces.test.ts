@@ -418,7 +418,15 @@ describe('a creation that lost its id to another', () => {
 			version: 1,
 			payload: { proxySource: w.state.pin, name: 'notes (green)', projectId: 'project-99' },
 		})
+		// Its project is named `notes` and has the id the asked name ends with.
+		const fourth = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-four', options: { name: 'notes (project-99)' } })
+		const collides = JSON.stringify({
+			provider: TEST_PROVIDER_ID,
+			version: 1,
+			payload: { proxySource: w.state.pin, name: 'notes', projectId: 'project-99' },
+		})
 		const rivals = [
+			[fourth.id, { providerTargetJson: collides }],
 			[id, { env: 'stage', exclusiveAppId: 'billing' }],
 			[second.id, { providerTargetJson: target }],
 			[third.id, { providerTargetJson: adopted }],
