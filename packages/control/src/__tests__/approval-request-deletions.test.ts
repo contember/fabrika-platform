@@ -203,6 +203,7 @@ for (const backend of backends) {
 			}
 			await w.db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', defaultBranch: 'main' })
 			for (const env of envs) await register(w, env)
+			await w.run('UPDATE apps SET created_at = created_at - 60')
 			return w
 		}
 
@@ -228,6 +229,8 @@ for (const backend of backends) {
 				providerArtifactJson: envelope({ build: '1' }),
 			})
 			await w.db.registry.createNamespaceResourceClaim({ namespaceId, resourceKey: `service:notes-${env}`, ownerAppId: 'notes', ownerEnv: env })
+			// Registered a while ago: a deletion is not asked for right after.
+			await w.run('UPDATE app_envs SET created_at = created_at - 60 WHERE env = ?', env)
 		}
 
 		const protect = (w: World, env: string, settings: ApprovalSettings = STRICT_SETTINGS) =>
@@ -517,6 +520,18 @@ for (const backend of backends) {
 				expect(await envs(w)).toEqual(['dev', 'prod', 'stage'])
 			})
 
+			test('what was registered a moment ago cannot be asked for, so nothing that takes its name later passes for it', async () => {
+				const w = await world()
+				await w.run(`UPDATE app_envs SET created_at = ? WHERE env = 'prod'`, Math.floor(Date.now() / 1000))
+				expect(await status(ask(w, ENV, prod))).toMatchObject({ status: 409, message: expect.stringContaining('registered a moment ago') })
+				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(409)
+				expect((await status(ask(w, ENV, { appId: 'notes', env: 'stage' }))).status).toBe(200)
+				await w.run('UPDATE app_envs SET created_at = created_at - 60')
+				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(200)
+				await w.run('UPDATE apps SET created_at = ?', Math.floor(Date.now() / 1000))
+				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(409)
+			})
+
 			test('another application that took the name right before the delete stays', async () => {
 				for (const has of [[], ['prod']]) {
 					const w = await world(has)
@@ -661,7 +676,7 @@ for (const backend of backends) {
 					expect(await envs(w)).toEqual(['stage'])
 					if (recreated) {
 						await register(w, 'prod')
-						await w.run(`UPDATE app_envs SET created_at = created_at + 60 WHERE env = 'prod'`)
+						await w.run(`UPDATE app_envs SET created_at = created_at + 30 WHERE env = 'prod'`)
 					}
 					await sweep(w)
 					const settled = await read(w, one.id)

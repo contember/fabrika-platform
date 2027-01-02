@@ -12,6 +12,7 @@ import { assertRemovable } from '../../../api/registry/provider-removal'
 import type { AppEnvRow } from '../../../db'
 import { appScope } from '../../../iam'
 import { requestKind, type RequestKindContext, type RequestKindDefinition } from '../kind'
+import { nowSeconds } from './access'
 import { appIdField, envField, outcomeOf, ownText, registryContext } from './shared'
 
 /** What goes with one environment, and what Control can no longer do about what stays. */
@@ -168,6 +169,17 @@ async function admitDeletion(requester: AuthContext, appId: string, refuse: () =
 	}
 }
 
+/** Seconds: more than the clocks of Control and its database differ by. */
+const SETTLED_AFTER = 10
+
+/**
+ * A creation time, in whole seconds, tells what was there when a deletion was asked for from what took its name since:
+ * only once that second is past, so nothing registered just now is deleted by request.
+ */
+function assertSettled(what: string, createdAt: number): void {
+	if (createdAt > nowSeconds() - SETTLED_AFTER) fail(409, `${what} was registered a moment ago; ask again in ${SETTLED_AFTER} seconds`)
+}
+
 const generationsOf = (environments: readonly EnvironmentBefore[]): Record<string, number> =>
 	Object.fromEntries(environments.map(({ env, generation }) => [env, generation]))
 
@@ -183,6 +195,7 @@ export const deleteAppEnvKind = requestKind<z.infer<typeof deleteEnvInput>, Envi
 	coordinates: (input) => input,
 	admit: async (c, { appId, env }, requester) => {
 		const row = await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')
+		assertSettled('the environment', row.created_at)
 		await admitDeletion(requester, appId, async () => {
 			await assertNoDevSandboxes(c, [row])
 			await assertRemovable(c, [row])
@@ -244,7 +257,9 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 	before: applicationBefore,
 	coordinates: ({ appId }) => ({ appId, env: ALL_ENVIRONMENTS }),
 	admit: async (c, { appId }, requester) => {
+		const app = await c.repositories.registry.getApp(appId) ?? fail(404, 'app not found')
 		const rows = await c.repositories.registry.listAppEnvs(appId)
+		for (const { created_at: createdAt } of [app, ...rows]) assertSettled('the application, or an environment of it,', createdAt)
 		await admitDeletion(requester, appId, async () => {
 			await assertNoExclusiveNamespace(c, appId)
 			await assertNoDevSandboxes(c, rows)

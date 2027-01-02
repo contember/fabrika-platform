@@ -1,5 +1,6 @@
 // A named policy of an application environment as a request (ADR-0083 §8): IAM's own role of chosen actions, created, or
-// changed for everyone who holds it. Whoever asks is not told whether one of that key is there, or who holds it.
+// changed for everyone who holds it. Asking tells nobody whether one of that key is there or who holds it; how an
+// approved request ended may.
 
 import { appEnvironmentId, declaredActions } from '@fabrika/auth-core'
 import { type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
