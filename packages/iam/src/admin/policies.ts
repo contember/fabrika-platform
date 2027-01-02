@@ -112,7 +112,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 	}
 	const existing = await c.services.repositories.appSchema.getRole(app, key)
 	if (existing?.origin !== 'custom') {
-		return fail(404, 'custom policy not found')
+		return input.expected === undefined ? fail(404, 'custom policy not found') : fail(409, CHANGED_POLICY)
 	}
 	if (
 		input.expected !== undefined && !(existing.name === input.expected.name && (existing.description ?? '') === (input.expected.description ?? '')

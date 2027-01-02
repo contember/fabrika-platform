@@ -1,14 +1,14 @@
 // A named policy of an application environment as a request (ADR-0083 §8): IAM's own role of chosen actions, created, or
 // changed for everyone who holds it. Whoever asks is not told whether one of that key is there, or who holds it.
 
-import { appEnvironmentId, declaredActions } from '@fabrika/auth-core'
+import { appEnvironmentId, canonicalJson, declaredActions } from '@fabrika/auth-core'
 import { type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { approvedAccess, approvedSnapshot } from '../../snapshot'
 import { type AppGrant, appGrantSchema, type IamAppAccess, type IamGrantsReader, type IamPolicy, iamPolicySchema, type IamRole } from '../iam'
 import { type RequestApprover, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
-import { counts, givesByGrants, givesFacts, heldGives, nowSeconds, refusedByIam } from './access'
+import { ADMIN_ROLE, counts, givesByGrants, givesFacts, heldGives, nowSeconds, refusedByIam } from './access'
 import { heldText } from './grants'
 import { agentText, appIdField, approvalRequestOf, envField, newName, outcomeOf, ownText } from './shared'
 import { type CountedGrant, givenRole, newlyGivable } from './unlocked'
@@ -66,18 +66,36 @@ async function grantableOf(c: RequestKindContext, { appId, env }: PolicyInput): 
 	return access === undefined ? null : declaredActions(access.schema).filter(({ held }) => held !== 'relation').map(({ action }) => action)
 }
 
-/** What counts of `grants` now, the policy `key` giving `policy`; nothing for null. */
-function countedGrants(grants: readonly AppGrant[], roles: readonly IamRole[], key: string, policy: readonly string[] | null): CountedGrant[] {
+/**
+ * What counts of `grants` now, the policy `key` giving `policy`; nothing for null. At an application with a contract IAM
+ * counts no wildcard of a stored grant (`exactActions`), the built-in administrator's apart; `wildcards` counts them, as
+ * IAM does until it takes the application's first contract.
+ */
+function countedGrants(
+	grants: readonly AppGrant[],
+	roles: readonly IamRole[],
+	{ key, policy, wildcards }: { key: string; policy: readonly string[] | null; wildcards: boolean },
+): CountedGrant[] {
 	const now = nowSeconds()
-	return grants.filter(counts).flatMap(({ roleKey, permissions, scopeType, scopeValues, valueExpiresAt }) => {
+	return grants.flatMap(({ roleKey, permissions, scopeType, scopeValues, expiresAt, valueExpiresAt }) => {
 		const given = roleKey === key ? policy : permissions ?? roles.find((role) => role.key === roleKey)?.permissions ?? null
 		if (given === null) return []
-		const values = (scopeValues ?? []).filter((_, index) => (valueExpiresAt?.[index] ?? null) === null || (valueExpiresAt?.[index] ?? 0) > now)
-		return [{ roleKey, permissions: given, scopeType, scopeValues: values }]
+		const counted = { roleKey, permissions: given.filter((action) => wildcards || roleKey === ADMIN_ROLE || !action.includes('*')) }
+		const places = scopeType === null
+			? [{ ...counted, place: null, until: expiresAt }]
+			: (scopeValues ?? []).map((value, index) => ({
+				...counted,
+				place: { type: scopeType, value },
+				until: valueExpiresAt === undefined ? expiresAt : valueExpiresAt[index] ?? null,
+			}))
+		return places.filter(({ until }) => until === null || until > now)
 	})
 }
 
-/** What the change lets each holder newly give: an action gained can be the one their other roles lacked. */
+/**
+ * What the change lets each person newly give: an action gained can be the one their other roles lacked. A key gives
+ * nobody anything, whatever it holds.
+ */
 function unlocksOf(
 	input: PolicyInput,
 	policy: IamPolicy | null,
@@ -85,16 +103,20 @@ function unlocksOf(
 	{ grants, roles }: { grants: readonly AppGrant[]; roles: readonly IamRole[] },
 ): PolicyBefore['unlocks'] {
 	const holders = new Map(
-		grants.filter((grant) => grant.roleKey === input.key && counts(grant)).map(({ principal }) => [principal.id, principal.label]),
+		grants.filter((grant) => grant.roleKey === input.key && grant.principal.type === 'user' && counts(grant))
+			.map(({ principal }) => [principal.id, principal.label]),
 	)
 	return [...holders].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([principalId, label]) => {
 		const theirs = grants.filter(({ principal }) => principal.id === principalId)
-		const gives = newlyGivable(
-			access,
-			countedGrants(theirs, roles, input.key, policy?.permissions ?? null),
-			countedGrants(theirs, roles, input.key, input.permissions),
+		const gives = [false, true].flatMap((wildcards) =>
+			newlyGivable(
+				access,
+				countedGrants(theirs, roles, { key: input.key, policy: policy?.permissions ?? null, wildcards }),
+				countedGrants(theirs, roles, { key: input.key, policy: input.permissions, wildcards }),
+			)
 		)
-		return gives.length === 0 ? [] : [{ principalId, label, gives }]
+		const distinct = [...new Map(gives.map((given) => [canonicalJson(given), given])).values()]
+		return distinct.length === 0 ? [] : [{ principalId, label, gives: distinct }]
 	})
 }
 
@@ -159,16 +181,18 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 	return [
 		...described,
 		...(policy === null
-			? [{ label: 'In IAM', value: ownText(`no policy of the key ${input.key} at ${appOf(input)}: it is new`) }]
+			? [{
+				label: 'In IAM',
+				value: ownText(
+					before.unknownApp === true ? `IAM does not know ${appOf(input)}` : `no policy of the key ${input.key} at ${appOf(input)}: it is new`,
+				),
+			}]
 			: [
-				{ label: 'In IAM', value: ownText(`a policy of the key ${input.key} is there, named ${policy.name}, and is replaced`) },
+				{ label: 'In IAM', value: ownText(`a policy of the key ${input.key} is there and is replaced`) },
+				...(policy.name === input.name ? [] : [{ label: 'Name in IAM', value: agentText(policy.name) }]),
 				...((policy.description ?? '') === (input.description ?? '') ? [] : [{
-					label: 'Description in IAM',
-					value: ownText(
-						policy.description === undefined || policy.description === ''
-							? 'none'
-							: `${policy.description}${input.description === undefined ? ' (removed)' : ''}`,
-					),
+					label: input.description === undefined ? 'Description in IAM, removed' : 'Description in IAM',
+					value: policy.description === undefined || policy.description === '' ? ownText('none') : agentText(policy.description),
 				}]),
 				{ label: 'Gains', value: ownText(gains.length === 0 ? 'no action' : gains.join(', ')) },
 				{ label: 'Loses', value: ownText(loses.length === 0 ? 'no action' : loses.join(', ')) },
@@ -177,9 +201,11 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 		...before.unlocks.map(({ label, gives }) => ({
 			label: `${label} may newly give others, with what else they hold`,
 			value: ownText(
-				gives.map(({ role, where, may, further }) =>
-					`${role} ${where} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')}${
-						further.length === 0 ? '' : `; who gets it may give ${further.join(', ')}`
+				gives.map(({ role, where, until, longer, may, further }) =>
+					`${role} ${where}${until === null ? '' : ` until ${new Date(until * 1000).toISOString()}`}${
+						longer === true ? `, longer than now${until === null ? ', without an end' : ''}` : ''
+					} (may ${may.length === 0 ? 'do nothing by itself' : may.join(', ')}${
+						further.length === 0 ? '' : `; who gets it may give ${further.join(', ')}, where they hold its actions`
 					})`
 				).join('; '),
 			),

@@ -941,6 +941,8 @@ function relationActionSuite(backend: () => Backend): void {
 			await expect(appSchema.upsertRole(policy, audit, second)).rejects.toThrow('changed or removed meanwhile')
 			expect(await appSchema.getRole(APP, 'ops')).toBeNull()
 			expect(await w.events('test.policy')).toHaveLength(2)
+			const gone = { app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] }, expected: { name: 'Ops', permissions: ['notes.read'] } }
+			expect((await consoleRpc(w.f, w.administrator.id, 'policies.update', gone)).status).toBe(409)
 		})
 
 		test('answers and records only what it took: a policy edited since the read is left alone', async () => {

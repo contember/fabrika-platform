@@ -21,24 +21,31 @@ const access: IamAppAccess = {
 	relationOnly: ['notes.own'],
 	creates: [{ action: 'workspaces.create', role: 'owner' }],
 }
-const everywhere = (permissions: readonly string[], roleKey = 'ops'): CountedGrant => ({ roleKey, permissions, scopeType: null, scopeValues: [] })
-const at = (value: string, permissions: readonly string[], roleKey = 'ops'): CountedGrant => ({
+const everywhere = (permissions: readonly string[], roleKey: string | null = 'ops', until: number | null = null): CountedGrant => ({
 	roleKey,
 	permissions,
-	scopeType: 'workspace',
-	scopeValues: [value],
+	place: null,
+	until,
+})
+const at = (value: string, permissions: readonly string[], roleKey = 'ops', until: number | null = null): CountedGrant => ({
+	roleKey,
+	permissions,
+	place: { type: 'workspace', value },
+	until,
 })
 const given = (before: readonly CountedGrant[], after: readonly CountedGrant[]) =>
-	newlyGivable(access, before, after).map(({ role, where }) => `${role} ${where}`)
+	newlyGivable(access, before, after).map(({ role, where, until, longer }) =>
+		`${role} ${where}${until === null ? '' : ` until ${until}`}${longer === true ? ' longer' : ''}`
+	)
 
 describe('what an action gained lets its holder give', () => {
 	test('a membership role counts once an assigning role, the place and every action come together, those of a relation too', () => {
 		const staff = everywhere(['notes.admin'], 'staff')
 		expect(given([staff], [staff, everywhere(['notes.read'])])).toEqual([])
 		expect(given([staff], [staff, everywhere(['notes.read', 'notes.write'])])).toEqual(['editor in any workspace'])
-		expect(given([staff], [staff, at('w1', ['notes.*'])])).toEqual(['editor in workspace w1'])
+		expect(given([staff], [staff, at('w1', ['notes.read', 'notes.write', 'notes.admin'])])).toEqual(['editor in workspace w1'])
 		// Without a role that assigns it, the actions alone give nothing.
-		expect(given([], [everywhere(['notes.*'])])).toEqual([])
+		expect(given([], [everywhere(['notes.read', 'notes.write', 'notes.admin'])])).toEqual([])
 	})
 
 	test('a role held in one place assigns there only, and what was so before is not new', () => {
@@ -61,6 +68,23 @@ describe('what an action gained lets its holder give', () => {
 		expect(given([], [everywhere(['people.manage'])])).toEqual(['viewer application-wide'])
 		expect(given([], [at('w1', ['people.manage'])])).toEqual([])
 		const [staff] = newlyGivable(access, [everywhere(['people.manage'])], [everywhere(['people.manage', 'notes.admin'])])
-		expect(staff).toEqual({ role: 'staff', where: 'application-wide', may: ['notes.admin'], further: ['editor'] })
+		expect(staff).toEqual({ role: 'staff', where: 'application-wide', until: null, may: ['notes.admin'], further: ['editor'] })
+	})
+
+	test('what is given ends with what it rests on, and one that ends later than before is named', () => {
+		const people = everywhere(['people.manage'], 'people')
+		const short = everywhere(['notes.admin'], null, 100)
+		expect(given([people], [people, short])).toEqual(['staff application-wide until 100'])
+		expect(given([people, short], [people, short, everywhere(['notes.admin'])])).toEqual(['staff application-wide longer'])
+		expect(given([people, short], [people, short, everywhere(['notes.admin'], 'ops', 200)])).toEqual(['staff application-wide until 200 longer'])
+		expect(given([people, short], [people, short, everywhere(['notes.admin'], 'ops', 50)])).toEqual([])
+		// The assigning role's own end counts as well.
+		const staff = everywhere(['notes.admin'], 'staff', 100)
+		expect(given([staff], [staff, everywhere(['notes.read', 'notes.write'])])).toEqual(['editor in any workspace until 100'])
+	})
+
+	test('a membership role counts in a place of its own dimension only', () => {
+		const owner = everywhere(['notes.read', 'notes.admin'], 'owner')
+		expect(given([owner], [owner, everywhere(['notes.write'])])).toEqual([])
 	})
 })

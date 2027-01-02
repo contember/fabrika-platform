@@ -136,8 +136,11 @@ for (const backend of iamAndControl) {
 				await opened.controlDb.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?')
 					.bind(crypto.randomUUID(), JSON.stringify({ version: 1, contract, migrations: [], checker: '0.9.0' }), 'notes', 'prod').run()
 			}
+			/** What IAM answers `who` giving the role `auditor` to somebody. */
+			const auditorBy = async (who: Person) =>
+				(await consoleRpc(fixture, who.id, 'appPeople.grant', { app: APP, email: 'uma@example.test', role: 'auditor' })).status
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
-			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, fixture, sweep }
+			return { iam, provisioning, iamGrants, ada, uma, cy, agent, person, ask, shownTo, decide, policies, factsOf, publish, auditorBy, sweep }
 		}
 
 		test('neither the agent nor one who only administers the people of the application may confirm a policy, and nobody else reads whom it reaches', async () => {
@@ -179,7 +182,7 @@ for (const backend of iamAndControl) {
 			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'people.manage', 'people.list'] })
 			const facts = await w.factsOf(request.id)
 			expect(facts).toEqual(expect.arrayContaining([
-				'In IAM: a policy of the key ops is there, named Ops, and is replaced',
+				'In IAM: a policy of the key ops is there and is replaced',
 				'Gains: people.list, people.manage',
 				'Loses: notes.share',
 				'Holds it: cy@example.test: ops',
@@ -201,15 +204,44 @@ for (const backend of iamAndControl) {
 			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'administrator' })
 			expect((await w.decide(early.id, w.ada)).state).toBe('stale')
 
-			const give = async () => (await consoleRpc(w.fixture, w.cy.id, 'appPeople.grant', { app: APP, email: 'uma@example.test', role: 'auditor' })).status
-			expect(await give()).toBe(403)
+			expect(await w.auditorBy(w.cy)).toBe(403)
 			const request = await w.ask(wider)
 			expect(await w.factsOf(request.id)).toEqual(expect.arrayContaining([
 				'cy@example.test may newly give others, with what else they hold: auditor application-wide (may notes.publish, notes.read)',
 				'Open invitations: one that they sent to a role they may newly give can be accepted',
 			]))
 			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
-			expect(await give()).toBe(200)
+			expect(await w.auditorBy(w.cy)).toBe(200)
+		})
+
+		test('a wildcard that counts for nothing at a contract application hides nothing, and a key gives nobody anything', async () => {
+			for (const stored of ['inline', 'policy'] as const) {
+				const w = await world()
+				const permissions = stored === 'policy' ? ['notes.*'] : ['notes.read']
+				await w.iam.appSchema.upsertRole({ app: APP, roleKey: 'ops', name: 'Ops', permissions, origin: 'custom' })
+				if (stored === 'inline') await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, permissions: ['notes.*'] })
+				const robot = await w.iam.principals.createService('robot')
+				for (const principalId of [w.cy.id, robot.id]) {
+					for (const roleKey of ['ops', 'administrator']) await w.iam.grants.createGrant({ principalId, app: APP, roleKey })
+				}
+				expect(await w.auditorBy(w.cy)).toBe(403)
+				const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.publish'] })
+				const facts = (await w.factsOf(request.id)).join('\n')
+				expect(facts).toContain('cy@example.test may newly give others, with what else they hold: auditor application-wide')
+				expect(facts).toContain('Holds it: robot')
+				expect(facts).not.toContain('robot may newly give')
+				await closing?.()
+				closing = null
+			}
+		})
+
+		test('what a holder could give only until sooner is named', async () => {
+			const w = await world()
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			for (const roleKey of ['ops', 'administrator']) await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, permissions: ['notes.publish'], expiresAt: Math.floor(Date.now() / 1000) + 3600 })
+			const request = await w.ask({ ...OPS, permissions: ['notes.read', 'notes.publish'] })
+			expect((await w.factsOf(request.id)).join('\n')).toContain('auditor application-wide, longer than now, without an end')
 		})
 
 		test('a holder in one place newly gives nothing application-wide', async () => {
@@ -225,8 +257,8 @@ for (const backend of iamAndControl) {
 			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, name: 'Old', description: 'On call' } })
 			const request = await w.ask(OPS)
 			expect(await w.factsOf(request.id)).toEqual(expect.arrayContaining([
-				'In IAM: a policy of the key ops is there, named Old, and is replaced',
-				'Description in IAM: On call (removed)',
+				'Name in IAM: Old',
+				'Description in IAM, removed: On call',
 			]))
 			const decided = await w.decide(request.id, w.ada)
 			expect([decided.state, decided.result]).toEqual(['executed', { key: 'ops' }])

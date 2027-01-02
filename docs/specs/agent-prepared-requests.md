@@ -208,13 +208,15 @@ reads of an entry that was not reached. Of the one entry it looks at, the outcom
 A kind of its own, `policy`, sets one named policy of an environment: its name, its description and every action it
 allows. Asking does not say whether one of that key is there; the page does, with what it gains and loses, everyone who
 holds it, and what each of them may newly give others with everything else they hold there, since an action gained can be
-the one another role of theirs lacked. What the policy gives others by itself, given application-wide, is said apart.
+the one another role of theirs lacked. A role they may give already is named when they keep that for longer. A key gives
+nobody anything, so only people are judged. What the policy gives others by itself, given application-wide, is said apart.
 
 - Only an installation administrator decides it, as in IAM. Anyone else is not shown the request.
 - It names exact actions of the approved contract, no wildcard.
 - A change of the policy, of who holds it, of what they may newly give, or a contract that stops declaring an action of it,
   before the approval closes the request `stale`. IAM writes only over the policy the page showed. A grant left from a policy
-  or role of the same key that is gone counts at once, so the page names it.
+  or role of the same key that is gone counts at once, so the page names it. A holder whose grant ends before the approval
+  does not close the request: fewer hold the policy than the page said.
 - A key that is a role's is never taken. More grants at the application than IAM answers at once refuse the approval.
 - Deleting a policy comes with the other deletions, since a deletion takes a passkey.
 
