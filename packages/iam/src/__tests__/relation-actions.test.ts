@@ -937,12 +937,23 @@ function relationActionSuite(backend: () => Backend): void {
 			const second = await appSchema.upsertRole({ ...policy, description: 'On call' }, audit, first)
 			await expect(appSchema.upsertRole({ ...policy, name: 'Late' }, audit, first)).rejects.toThrow('changed or removed meanwhile')
 			expect(await appSchema.getRole(APP, 'ops')).toMatchObject({ name: 'Ops', description: 'On call' })
+			if (first === null) throw new Error('not stored')
+			expect(await appSchema.deleteRole(APP, 'ops', audit, first)).toBe(false)
+			expect(await appSchema.getRole(APP, 'ops')).toMatchObject({ description: 'On call' })
 			await appSchema.deleteRole(APP, 'ops')
 			await expect(appSchema.upsertRole(policy, audit, second)).rejects.toThrow('changed or removed meanwhile')
 			expect(await appSchema.getRole(APP, 'ops')).toBeNull()
 			expect(await w.events('test.policy')).toHaveLength(2)
 			const gone = { app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] }, expected: { name: 'Ops', permissions: ['notes.read'] } }
-			expect((await consoleRpc(w.f, w.administrator.id, 'policies.update', gone)).status).toBe(409)
+			const approvalRequest = { id: 'r-1', requester: { id: 'p-1', label: 'agent' } }
+			// A Control older than `updateRequested` sends what it read to `update`, which still compares it.
+			expect((await consoleRpc(w.f, w.administrator.id, 'policies.update', { ...gone, approvalRequest })).status).toBe(409)
+			for (const procedure of ['policies.updateRequested', 'policies.deleteRequested']) {
+				expect((await consoleRpc(w.f, w.administrator.id, procedure, { ...gone, approvalRequest })).status).toBe(409)
+				// Neither runs without what the caller read.
+				const { expected: _expected, ...unread } = gone
+				expect((await consoleRpc(w.f, w.administrator.id, procedure, { ...unread, approvalRequest })).status).toBe(400)
+			}
 		})
 
 		test('answers and records only what it took: a policy edited since the read is left alone', async () => {

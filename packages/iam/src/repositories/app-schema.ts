@@ -425,9 +425,13 @@ export class AppSchemaRepository {
 		return row
 	}
 
-	/** Delete a role. `audit` is written exactly when this call deleted it. */
-	async deleteRole(app: string, roleKey: string, audit?: AuditEventInput): Promise<boolean> {
-		const remove = this.writer.changed([{ sql: 'DELETE FROM roles WHERE app = ? AND role_key = ? RETURNING role_key', binds: [app, roleKey] }], audit)
+	/** Delete a role, with `expected` only while it is stored so. `audit` is written exactly when this call deleted it. */
+	async deleteRole(app: string, roleKey: string, audit?: AuditEventInput, expected?: RoleRow): Promise<boolean> {
+		const stored = expected === undefined ? { sql: '1 = 1', binds: [] } : storedRoleGuard({ app, roleKey }, expected)
+		const remove = this.writer.changed([{
+			sql: `DELETE FROM roles WHERE app = ? AND role_key = ? AND ${stored.sql} RETURNING role_key`,
+			binds: [app, roleKey, ...stored.binds],
+		}], audit)
 		const results = await this.db.batch([this.bumpRevisionStatement(app), ...remove.statements])
 		return remove.rows(results, 1).length > 0
 	}

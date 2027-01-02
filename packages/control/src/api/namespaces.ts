@@ -1335,6 +1335,14 @@ interface ClaimReleaseOptions {
 	readonly runLeases?: readonly Lease[]
 }
 
+/** A run that has not ended may still create what the environment's claims name, so none is released meanwhile. */
+export async function assertNoRunInFlight(c: Pick<NamespaceUseCaseContext, 'repositories'>, { appId, env }: ResourceClaimOwner): Promise<void> {
+	const inFlight = await c.repositories.runs.listRuns({ appId, env, statuses: ['pending', 'running', 'awaiting_approval'], limit: 1 })
+	if (inFlight.length > 0) {
+		fail(409, `app env ${appId}/${env} has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims`)
+	}
+}
+
 /**
  * Under the run leases of `leased` (no run in flight) and then their namespaces' leases, ask the provider whether each
  * claim those environments hold still exists, and hand `write` the fence of the ones confirmed gone: all of them, or a
@@ -1361,16 +1369,8 @@ export async function releaseGoneResourceClaims(
 	const runLeases = given ?? await acquireEachLease(registry.namespaceLocks(), keys)
 	if (runLeases === null) fail(409, `another operation holds ${oneOf(named)}; retry when it finishes`)
 	try {
-		for (const [index, owner] of leased.entries()) {
-			const inFlight = await c.repositories.runs.listRuns({
-				appId: owner.appId,
-				env: owner.env,
-				statuses: ['pending', 'running', 'awaiting_approval'],
-				limit: 1,
-			})
-			if (inFlight.length > 0) {
-				fail(409, `${named[index]} has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims`)
-			}
+		for (const owner of leased) {
+			await assertNoRunInFlight(c, owner)
 		}
 		const namespaceIds = new Set<string>()
 		for (const owner of leased) {

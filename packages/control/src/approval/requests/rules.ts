@@ -158,15 +158,20 @@ export function refusingEnvironment<T extends JudgedEnvironment>(
 
 /**
  * Who decides a request among the environments it reaches: the most approvers any asks for, the requester's person only
- * where every one allows it, and a passkey where any asks for one. With none protected, the defaults.
+ * where every one allows it, and a passkey where any asks for one, or the kind always does. With none protected, the
+ * defaults.
  */
-export function decidersOf(reach: readonly JudgedEnvironment[], categories: JudgedCategories): RequestDeciders {
-	const each = judging(reach).map((appEnv) => deciders(settingsOf(appEnv), categories))
-	if (each.length === 0) return deciders(STRICT_SETTINGS, categories)
+export function decidersOf(
+	reach: readonly JudgedEnvironment[],
+	categories: JudgedCategories,
+	kind: Pick<RequestKind, 'alwaysPasskey'> | undefined,
+): RequestDeciders {
+	const judged = judging(reach).map((appEnv) => deciders(settingsOf(appEnv), categories))
+	const each = judged.length === 0 ? [deciders(STRICT_SETTINGS, categories)] : judged
 	return {
 		approvers: each.some((who) => who.approvers === 2) ? 2 : 1,
 		requesterMayApprove: each.every((who) => who.requesterMayApprove),
-		stepUp: each.some((who) => who.stepUp === 'webauthn') ? 'webauthn' : 'none',
+		stepUp: kind?.alwaysPasskey === true || each.some((who) => who.stepUp === 'webauthn') ? 'webauthn' : 'none',
 	}
 }
 

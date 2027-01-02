@@ -917,7 +917,7 @@ export interface UpdatePolicyInput {
 	app: string
 	key: string
 	policy: UpdatePolicyRequest
-	/** The policy as the caller read it: one that is not stored so is not overwritten (409). */
+	/** The policy as the caller read it: one that is not stored so is not overwritten (409). A Control older than `updateRequested` sends both here. */
 	expected?: UpdatePolicyRequest
 	approvalRequest?: GrantApprovalRequestRef
 }
@@ -926,6 +926,16 @@ export interface PolicyIdInput {
 	app: string
 	key: string
 }
+
+/** What a policy change of an approved request carries beside the change itself. */
+export interface RequestedPolicyChange {
+	/** The policy as Control read it: one that is not stored so is not touched (409). */
+	expected: UpdatePolicyRequest
+	approvalRequest: GrantApprovalRequestRef
+}
+
+export type UpdateRequestedPolicyInput = UpdatePolicyInput & RequestedPolicyChange
+export type DeleteRequestedPolicyInput = PolicyIdInput & RequestedPolicyChange
 
 export interface ApiKeyIdInput {
 	principalId: string
@@ -1307,6 +1317,9 @@ export interface IamAdminRpcContract {
 		create: RpcProcedure<CreatePolicyInput, PolicyDto>
 		update: RpcProcedure<UpdatePolicyInput, PolicyDto>
 		delete: RpcProcedure<PolicyIdInput, OkResponse>
+		/** The two of an approved request: procedures of their own, so an IAM that would ignore `expected` refuses them. */
+		updateRequested: RpcProcedure<UpdateRequestedPolicyInput, PolicyDto>
+		deleteRequested: RpcProcedure<DeleteRequestedPolicyInput, OkResponse>
 	}
 	apiKeys: {
 		list: RpcProcedure<ListApiKeysInput, CursorList<ApiKeyDetail>>

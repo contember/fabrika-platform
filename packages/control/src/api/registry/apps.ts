@@ -20,7 +20,7 @@ import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { type CommittedClaimRelease, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
-import { removeFromProvider, runLeaseFence } from './provider-removal'
+import { type ApprovedAppDeletion, approvedLeases, removeFromProvider, runLeaseFence } from './provider-removal'
 import { assertAppEnvironmentPart } from './validation'
 
 export async function listAppsUseCase(c: RegistryUseCaseContext): Promise<ListResponse<AppDto>> {
@@ -124,9 +124,11 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 	return toAppDto(row)
 }
 
-export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): Promise<DeleteAppResponse> {
+/** Delete an application with its environments; `approved` when an approved request does, under the leases it holds and keeps. */
+export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string, approved?: ApprovedAppDeletion): Promise<DeleteAppResponse> {
 	const registry = c.repositories.registry
 	const envs = await registry.listAppEnvs(id)
+	const held = approved === undefined ? null : approvedLeases(approved, envs)
 	await assertNoDevSandboxes(c, envs)
 	requireHumanForProtectedDelete(c.auth, c.admission, envs)
 	await assertNoExclusiveNamespace(c, id)
@@ -144,14 +146,17 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 	// The provider removes first, so a refusal or failure leaves the application registered for a retry, and the delete
 	// runs under the run leases the removal took, so no run deploys an environment between the two.
 	const deleteUnder = async (leases: readonly Lease[] | null): Promise<readonly string[]> => {
+		const seen = approved === undefined
+			? undefined
+			: { createdAt: approved.createdAt, repoUrl: approved.repoUrl, lease: { key: approved.lease.key, holder: approved.lease.fence().holder } }
 		const claims = await registry.listNamespaceResourceClaimsForApp(id)
 		if (claims.length === 0) {
 			if (leases !== null) {
-				if ((await registry.deleteAppReleasingClaims(id, expected, runLeaseFence(leases))) === null) await changed()
+				if ((await registry.deleteAppReleasingClaims(id, expected, runLeaseFence(leases), seen)) === null) await changed()
 				return []
 			}
 			try {
-				if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
+				if (!(await registry.deleteApp(id, expected, seen))) fail(404, 'app not found')
 			} catch (cause) {
 				if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
 				if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
@@ -166,13 +171,13 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 			`app ${id}`,
 			leased,
 			'app.delete',
-			(fence) => registry.deleteAppReleasingClaims(id, expected, fence),
+			(fence) => registry.deleteAppReleasingClaims(id, expected, fence, seen),
 			leases,
 		)
 		if (released === null) return changed()
 		return released.auditFailures
 	}
-	const { lines: provider, result: releaseAuditFailures } = await removeFromProvider(c, envs, deleteUnder)
+	const { lines: provider, result: releaseAuditFailures } = await removeFromProvider(c, envs, deleteUnder, held)
 	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
 	const deleteAuditFailure = await auditCommitted('app.delete', () => c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id }))
 	notifyCatalogChanged(c)
@@ -411,7 +416,7 @@ export async function releaseClaimsAndDelete(
 }
 
 /** A namespace exclusive to the app names it (`ON DELETE RESTRICT`), so the app outlives the namespace's removal. */
-async function assertNoExclusiveNamespace(c: RegistryUseCaseContext, id: string): Promise<void> {
+export async function assertNoExclusiveNamespace(c: Pick<RegistryUseCaseContext, 'repositories'>, id: string): Promise<void> {
 	const exclusive = (await c.repositories.registry.listDeploymentNamespaces()).filter((row) => row.exclusive_app_id === id).map((row) => row.id)
 	if (exclusive.length === 0) return
 	fail(
@@ -427,7 +432,7 @@ async function assertNoExclusiveNamespace(c: RegistryUseCaseContext, id: string)
  * sandbox row still names. Either waits until each workspace sandbox was removed: by abandoning the workspace, or by
  * maintenance.
  */
-export async function assertNoDevSandboxes(c: RegistryUseCaseContext, envs: readonly AppEnvRow[]): Promise<void> {
+export async function assertNoDevSandboxes(c: Pick<RegistryUseCaseContext, 'repositories'>, envs: readonly AppEnvRow[]): Promise<void> {
 	for (const appEnv of envs) {
 		const sandboxes = appEnv.kind === 'dev'
 			? await c.repositories.devSandboxes.listByEnvironment(appEnv.app_id, appEnv.env)

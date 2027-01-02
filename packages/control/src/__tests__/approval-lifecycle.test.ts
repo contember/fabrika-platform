@@ -1266,10 +1266,10 @@ describe('protection survives the registry', () => {
 		expect(await status(deleteAppEnvUseCase(registry(w, auth(), consoleRequest({ Authorization: 'Bearer px_key' })), 'notes', 'prod'))).toBe(403)
 		expect(await status(deleteAppEnvUseCase({ ...registry(w, auth()), admission: undefined }, 'notes', 'prod'))).toBe(403)
 		expect(await status(deleteAppUseCase(registry(w, service), 'notes'))).toBe(403)
-		// A key is told it can never delete one, not to seek an approval it cannot get.
+		// A key is told it can never delete one itself, and how to ask for it.
 		await expect(deleteAppEnvUseCase(registry(w, service), 'notes', 'prod')).rejects.toMatchObject({
-			message: 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant, '
-				+ 'and no approval request can ask for it',
+			message: 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant; '
+				+ 'an approval request can ask for it',
 		})
 		expect(await protectionOf(w, 'prod')).toBe(1)
 

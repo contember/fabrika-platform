@@ -4,10 +4,12 @@
 
 import type { RequestKindRegistry } from './kind'
 import { recoverDataOperationKind, resumeAppEnvKind, setBackupScheduleKind, startDataOperationKind, suspendAppEnvKind } from './kinds/data'
+import { deleteAppEnvKind, deleteAppKind } from './kinds/deletions'
 import { createGrantKind } from './kinds/grants'
 import { provisionKeyKind } from './kinds/keys'
 import { peopleKind } from './kinds/people'
 import { policyKind } from './kinds/policies'
+import { deletePolicyKind } from './kinds/policy-deletion'
 import { registerAppKind } from './kinds/registration'
 import { putEnvironmentKind, updateAppKind } from './kinds/registry'
 import {
@@ -43,6 +45,9 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		createGrantKind,
 		peopleKind,
 		policyKind,
+		deletePolicyKind,
+		deleteAppEnvKind,
+		deleteAppKind,
 		provisionKeyKind,
 	].map((kind) => [kind.kind, kind]),
 )

@@ -33,6 +33,7 @@ import {
 import { executeApprovedRequest, sweepApprovalRequests } from '../approval/requests/execute'
 import { requestKind, type RequestKindRegistry, type RequestOutcome } from '../approval/requests/kind'
 import { registryContext } from '../approval/requests/kinds/shared'
+import { PRODUCTION_REQUEST_KINDS } from '../approval/requests/production'
 import { REFUSED_KINDS } from '../approval/requests/refused'
 import { iamPasskeyStepUp, requestStepUpBinding } from '../approval/step-up'
 import { type ControlRpcContext, controlRpcRouter } from '../control-rpc'
@@ -985,8 +986,6 @@ describe('the refused list (ADR-0083 §9)', () => {
 				'apps.environments.protect',
 				'approvals.complete',
 				'approvals.requests.decide',
-				'apps.environments.delete',
-				'apps.delete',
 				'sourceConnection.start',
 				'builderPairing.approve',
 				'iam.principals.promote',
@@ -999,6 +998,11 @@ describe('the refused list (ADR-0083 §9)', () => {
 				'iam.workloads.issueKey',
 			]
 		) expect(REFUSED_KINDS).toContain(kind)
+		// A deletion is asked for, and always takes a passkey.
+		for (const kind of ['apps.environments.delete', 'apps.delete', 'policy.delete']) {
+			expect(REFUSED_KINDS).not.toContain(kind)
+			expect(PRODUCTION_REQUEST_KINDS.get(kind)?.alwaysPasskey).toBe(true)
+		}
 	})
 })
 

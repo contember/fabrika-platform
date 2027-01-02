@@ -267,8 +267,9 @@ An operator removes an application environment from a namespace in this order:
    or deletes anything. Every other refusal of the delete (a dev sandbox, a
    protected environment without a person, an application's exclusive
    namespace) comes before the read-back. A protected environment is deleted
-   only by a person in the console: a key or a device grant is refused, and no
-   approval request can ask for a delete. An application that an exclusive
+   only by a person in the console: a key or a device grant is refused, and may
+   ask for the delete as an approval request, which a person confirms with a
+   passkey (`--request`). An application that an exclusive
    (`full`) namespace names is refused until the namespace is removed: delete
    its environments, remove the namespace, then delete the application.
 3. When the namespace is empty and no longer wanted,

@@ -58,7 +58,9 @@ const IAM: Readonly<Record<string, Judged>> = {
 	// created under a deleted role's key reaches every key still naming it.
 	'policies.create': { category: 'credentials' },
 	'policies.update': { category: 'credentials' },
+	'policies.updateRequested': { category: 'credentials' },
 	'policies.delete': { exempt: `a named policy under \`iam.admin\`: ${INSTALLATION}` },
+	'policies.deleteRequested': { exempt: `a named policy under \`iam.admin\`: ${INSTALLATION}` },
 	'apiKeys.provision': { category: 'credentials' },
 	// The execution of a `credentials` request a person approved in Control, by that person in a session (ADR-0083 §8).
 	'apiKeys.provisionRequested': { category: 'credentials' },
@@ -209,6 +211,13 @@ describe('every IAM administration mutation is judged by an approval category or
 			'grants.create': { principalId: existing, app: APP, roleKey: 'staff' },
 			'grants.update': { id: grantIdOf(existingGrant), roleKey: 'staff' },
 			'policies.update': { app: APP, key: policy.key, policy: { name: policy.name, permissions: ['notes.read', 'notes.admin'] } },
+			'policies.updateRequested': {
+				app: APP,
+				key: policy.key,
+				policy: { name: policy.name, permissions: ['notes.read', 'notes.admin'] },
+				expected: { name: policy.name, permissions: policy.permissions },
+				approvalRequest: { id: 'r-1', requester: { id: 'p-1', label: 'agent' } },
+			},
 			'policies.create': { app: APP, policy: { key: 'auditor', name: 'Auditor', permissions: ['notes.read'] } },
 			'principals.update': { principalId: dormant, disabled: false },
 		}

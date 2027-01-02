@@ -43,15 +43,17 @@ async function stricterPolicy(
 			? `environment \`${row.env}\` of \`${row.app_id}\` does not exist and no longer starts protected, or its application is gone`
 			: `environment \`${row.env}\` of \`${row.app_id}\` no longer exists`
 	}
-	if (judging(reach).length === 0) return null
+	// A kind that always takes a passkey takes one where nothing is protected, too.
+	if (judging(reach).length === 0 && kind.alwaysPasskey !== true) return null
 	const category = requestCategory(row)
 	if (category === null) return `this Control does not know the category \`${row.category}\``
 	const categories = categoriesOf(kind, row)
 	if (categories === null) return 'this Control cannot tell which approval categories judge it'
 	const refusing = refusingEnvironment(reach, categories)
-	if (refusing !== null) return `environment \`${refusing.env}\` now refuses this to an agent or a key (${refusing.category}: refuse)`
+	// Never which of several: who asked reads this too.
 	const where = row.env === ALL_ENVIRONMENTS ? `an environment of \`${row.app_id}\`` : `environment \`${row.env}\``
-	const who = decidersOf(reach, categories)
+	if (refusing !== null) return `${where} now refuses this to an agent or a key (${refusing.category}: refuse)`
+	const who = decidersOf(reach, categories, kind)
 	if (who.approvers === 2 && row.partial_approver_id === null) return `${where} now takes two people to approve it`
 	if (!who.requesterMayApprove) {
 		const person = requesterOf(row).personId
@@ -60,7 +62,11 @@ async function stricterPolicy(
 		}
 	}
 	const confirmed = row.decided_step_up_credential_id !== null && (row.partial_approver_id === null || row.partial_step_up_credential_id !== null)
-	if (who.stepUp === 'webauthn' && !confirmed) return `${where} now takes a passkey to decide it`
+	if (who.stepUp === 'webauthn' && !confirmed) {
+		return kind.alwaysPasskey === true
+			? 'deciding it takes a passkey'
+			: `${where} now takes a passkey to decide it`
+	}
 	return null
 }
 

@@ -40,6 +40,14 @@ export class RelocationRepository {
 		return await this.d1.prepare('SELECT * FROM app_env_relocations WHERE operation_id = ?').bind(operationId).first<RelocationRow>()
 	}
 
+	/** The environment's newest move into a jurisdiction (ADR-0113 §5), however it ended. */
+	async latestMove(appId: string, env: string): Promise<RelocationRow | null> {
+		return await this.d1
+			.prepare('SELECT * FROM app_env_relocations WHERE app_id = ? AND env = ? AND source_objects IS NOT NULL ORDER BY operation_id DESC LIMIT 1')
+			.bind(appId, env)
+			.first<RelocationRow>()
+	}
+
 	/** Whether a relocation of the environment names the run as its deploy; it is named before the run exists. */
 	async namesRun(appId: string, env: string, runId: string): Promise<boolean> {
 		const row = await this.d1

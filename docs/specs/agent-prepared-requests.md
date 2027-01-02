@@ -40,7 +40,7 @@ deploy (an approval plan).
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
 | `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once** | a request, always                                          |
 | Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                       | one request with steps                                     |
-| `apps.environments.delete`, `apps.delete` with a protected environment           | a person; on the never-requested list                                                                                                | a request of its own, never a step, always with a passkey  |
+| `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                               | a request of its own, never a step, always with a passkey  |
 | `apps.environments.setMcp`                                                       | a person with global `access.approve`; on the never-requested list                                                                   | a request of its own, approved by the same person as today |
 
 ### Administration without a request
@@ -236,7 +236,29 @@ nobody anything, so only people are judged. What the policy gives others by itse
   holder may newly give.
 - A share link that an action gained counts towards is named with what it gives anybody who has it.
 - A key that is a role's is never taken. More grants at the application than IAM answers at once refuse the approval.
-- Deleting a policy comes with the other deletions, since a deletion takes a passkey.
+- Deleting a policy is a request of its own (`policy.delete`), which takes a passkey. The page names what it allows and who
+  loses it; a change of either before the approval closes the request `stale`.
+
+### Deletions
+
+Deleting an environment, an application or a named policy is each a request of its own, never a step of another, and
+deciding it takes a passkey whatever the environment says, on an unprotected one too. An environment's and an
+application's executes as the console's delete does, as the approver, who needs `app.manage`:
+
+- The page names, for each environment, whether it stops being served, the resource names that are freed and what stays at the
+  provider, and that the grants in IAM stay and count again under the same name. An environment's secrets and variables stay
+  in Control, and one added again under the name starts with them; an application's all go, those of environments it no
+  longer has included.
+- Whoever may only ask reads the request's state, and not the result, the application's environments or why it failed.
+- It warns that nothing in Fabrika restores a backup afterwards, and that the originals a move into a data jurisdiction
+  left outside can no longer be erased by any command once the environment is gone.
+- A claimed resource that still exists, a deploy run that has not ended while any of the environments holds claims, a Worker of a
+  Cloudflare environment on Postgres, a dev sandbox and an exclusive namespace refuse the request when it is asked, and
+  again when it executes. A Worker without Postgres is not looked for: the page says it keeps running.
+- Only the application and the environments the page showed go. One that changed, or that the application got since, closes the request `stale`. Nothing registered
+  in the last 10 seconds can be asked for: a creation time then tells it from whatever takes its name later.
+- The leases of the environments are held through the delete, and the outcome is recorded under them. A deletion cut off is
+  settled by whether the same environment is still registered.
 
 ### Execution and its outcome
 
@@ -320,7 +342,7 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting. Started right after
    3, without waiting for its trial. Named policies follow in one of their own, and the links by mail after them, as a
    step of `people`.
-5. Deleting a protected environment or its application, and the MCP audience.
+5. Deleting an environment, an application or a named policy. The MCP audience follows in one of its own.
 6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 
 Each gets an independent security review.

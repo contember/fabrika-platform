@@ -174,6 +174,8 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * A kind with `asked` checks in `hold` instead.
 	 */
 	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
+	/** Refuse, when the request is created, a before-state no request may be made for: judged as captured, not as `admit` read it. */
+	readonly admitBefore?: (input: Input, before: Before, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
 	 * in Control, and a role is given only by one who holds what it gives. `before` reads the stored before-state. Checked
@@ -244,6 +246,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * protection while neither exists, whether or not that protection is on, since the kind always waits for a person.
 	 */
 	readonly createsApplication?: true
+	/** Set when a decision of the kind takes a passkey whatever the environment's settings, protected or not: what it does is not undone. */
+	readonly alwaysPasskey?: true
+	/** Set when the result tells more than was asked: one who may only ask reads the state alone. */
+	readonly resultToApprover?: true
 	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
 	readonly raw?: (input: Input) => RequestRaw | null
 }
@@ -264,6 +270,8 @@ export interface RequestAction {
 	readonly requesterAt?: RequesterAt
 	/** The before-state now, in canonical JSON. */
 	captureBefore(c: RequestActionContext): Promise<string>
+	/** Refuse a request about to be created with this before-state (`RequestKindDefinition.admitBefore`). */
+	admitBefore(beforeJson: string, requester: AuthContext): Promise<void>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
 	describe(beforeJson: string, full: boolean, result: JsonValue | null): ApprovalRequestDescription
 	/** Every category that judges it (`RequestKindDefinition.categories`). */
@@ -311,6 +319,10 @@ export interface RequestKind {
 	readonly createsEnvironment?: true
 	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
 	readonly createsApplication?: true
+	/** Deciding a request of the kind takes a passkey whatever the settings (`RequestKindDefinition.alwaysPasskey`). */
+	readonly alwaysPasskey?: true
+	/** Whether the result is kept from one who may only ask (`RequestKindDefinition.resultToApprover`). */
+	readonly resultToApprover?: true
 	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
 	readonly carriedOutBy?: readonly CarriedOutBy[]
 	/** Release what a stored request held; a throw is the caller's to log. */
@@ -343,6 +355,9 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		inputJson: canonicalJson(input),
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
+		admitBefore: async (beforeJson, requester) => {
+			await definition.admitBefore?.(input, definition.before.parse(JSON.parse(beforeJson)), requester)
+		},
 		describe: (beforeJson, full, result) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null, result),
 		categories: (beforeJson) => definition.categories?.(input, definition.before.parse(JSON.parse(beforeJson))) ?? [definition.category],
 		target: () => definition.target?.(input) ?? null,
@@ -365,6 +380,8 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...(definition.shownToApprover === undefined ? {} : { shownToApprover: definition.shownToApprover }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
+		...(definition.alwaysPasskey === undefined ? {} : { alwaysPasskey: definition.alwaysPasskey }),
+		...(definition.resultToApprover === undefined ? {} : { resultToApprover: definition.resultToApprover }),
 		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),
 		...(unchanged === undefined || asked !== undefined ? {} : {
 			changesNothing: async (c, raw) => {

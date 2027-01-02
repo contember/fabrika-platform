@@ -18,6 +18,8 @@ export interface LeaseFence {
 
 export interface Lease {
 	readonly key: string
+	/** Each key it holds as a lease of its own; itself for one key. */
+	readonly each: readonly Lease[]
 	/** Aborts once with `lease_lost`: on renew failure or timeout, the local deadline, `abandon()`, or release. */
 	readonly signal: AbortSignal
 	/** Throws `lease_lost` unless the lease is still held. */
@@ -85,6 +87,10 @@ class LeaseSet implements Lease {
 		this.signal = AbortSignal.any(held.map((lease) => lease.signal))
 	}
 
+	get each(): readonly Lease[] {
+		return this.held
+	}
+
 	get key(): string {
 		return this.fenced.key
 	}
@@ -130,6 +136,10 @@ class HeldLease implements Lease {
 	) {
 		this.deadline = acquiredAt + LOCAL_TTL_MS
 		this.renewal = this.renewLoop()
+	}
+
+	get each(): readonly Lease[] {
+		return [this]
 	}
 
 	get signal(): AbortSignal {

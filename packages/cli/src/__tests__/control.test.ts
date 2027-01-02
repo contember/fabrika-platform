@@ -861,6 +861,15 @@ describe('a write that waits for a person', () => {
 })
 
 describe('--request', () => {
+	test('given a value, it is refused, rather than making the change directly', async () => {
+		for (const option of ['--request=true', '--request=', '--wait=true']) {
+			const fetched = captureFetch({ result: { ok: true } })
+			await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=prod', option], undefined, CONTROL_ENV))
+				.rejects.toThrow('takes no value')
+			expect(fetched.calls).toEqual([])
+		}
+	})
+
 	test('a verb that does not take it refuses it, rather than making the write directly', async () => {
 		for (
 			const argv of [
@@ -873,7 +882,7 @@ describe('--request', () => {
 			const fetched = captureFetch({ result: { ok: true } })
 			const [command, ...rest] = argv
 			await expect(runControlCli(command, rest, undefined, CONTROL_ENV)).rejects.toThrow(
-				'--request is taken only by apps secrets put|delete and apps variables put|delete',
+				'--request is taken only by apps secrets put|delete, apps variables put|delete, apps environments delete and apps delete',
 			)
 			expect(fetched.calls).toEqual([])
 		}
@@ -989,13 +998,40 @@ describe('control apps environments', () => {
 		sequenceFetch([{ error: { type: 'error', message: live } }])
 		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)).rejects.toThrow(live)
 
-		const protectedEnv = 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant, '
-			+ 'and no approval request can ask for it'
+		const protectedEnv = 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant; '
+			+ 'an approval request can ask for it'
 		const methods = sequenceFetch([{ error: { type: 'error', message: protectedEnv } }])
 		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=prod'], undefined, CONTROL_ENV)).rejects.toThrow(protectedEnv)
 		// It never turns into an approval request.
 		expect(methods.methods).toEqual(['apps.environments.delete'])
 		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes'], undefined, CONTROL_ENV)).rejects.toThrow('--env')
+	})
+
+	test('--request asks a person to delete an environment, an application or a policy, and deletes nothing itself', async () => {
+		const url = 'https://console.example.test/approvals/requests/o1'
+		const asks: readonly [string, string[], unknown][] = [
+			['apps', ['environments', 'delete', '--app=notes', '--env=prod', '--request'], {
+				kind: 'apps.environments.delete',
+				input: { appId: 'notes', env: 'prod' },
+			}],
+			['apps', ['delete', '--app=notes', '--request'], { kind: 'apps.delete', input: { appId: 'notes' } }],
+			['access', ['request-policy-deletion', '--app=notes', '--env=prod', '--key=ops'], {
+				kind: 'policy.delete',
+				input: { appId: 'notes', env: 'prod', key: 'ops' },
+			}],
+		]
+		for (const [command, args, input] of asks) {
+			const asked = captureFetch({ result: { id: 'o1', url, state: 'pending' } })
+			let out = ''
+			await captureStderr(async () => {
+				out = await captureStdout(() => runControlCli(command, args, undefined, CONTROL_ENV))
+			})
+			expect(asked.calls.map((call) => call.body)).toEqual([{ method: 'approvals.requests.create', input }])
+			expect(out).toBe(`o1\tpending\t${url}`)
+		}
+		const asked = captureFetch({ result: {} })
+		await expect(runControlCli('apps', ['delete', '--app=notes'], undefined, CONTROL_ENV)).rejects.toThrow('add --request')
+		expect(asked.calls).toEqual([])
 	})
 
 	test('list reaches the nested procedure and put still refuses to invent the provider', async () => {

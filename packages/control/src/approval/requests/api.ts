@@ -26,6 +26,7 @@ import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { fail } from '../../api/domain'
 import type { ApprovalRequestDecider, ApprovalRequestRow, ControlRepositories } from '../../db'
+import { appScope } from '../../iam'
 import { jsonValueSchema } from '../../json-value'
 import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
@@ -168,7 +169,13 @@ export async function createApprovalRequestUseCase(
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
 	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
 		const refusing = refusingEnvironment(reach, categories)
-		if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
+		if (refusing === null) return
+		fail(
+			403,
+			env !== ALL_ENVIRONMENTS || readsReach(c, kind, appId)
+				? refusedToNonPerson(refusing.env, refusing.category)
+				: `an environment of \`${appId}\` refuses this to an agent or a key: only a person makes the change, in the console`,
+		)
 	}
 	refuseRefused([kind.category])
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
@@ -182,6 +189,7 @@ export async function createApprovalRequestUseCase(
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
 		refuseRefused(action.categories(beforeJson))
+		await action.admitBefore(beforeJson, c.auth)
 		row = await c.repositories.approvalRequests.create({
 			id,
 			kind: kind.kind,
@@ -216,10 +224,12 @@ export async function createApprovalRequestUseCase(
 	}
 }
 
-/** One request: the requester's own, or any at coordinates where the caller may decide it. */
+/** One request: the requester's own, one the caller approved, or any at coordinates where the caller may decide it. */
 export async function getApprovalRequestUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestDto> {
 	const row = await c.repositories.approvalRequests.get(id)
-	if (row === null || (!isRequester(c.auth, row) && !(await decides(c, row)))) fail(404, 'approval request not found')
+	if (row === null || (!isRequester(c.auth, row) && !(await decides(c, row)) && !(await approvedIt(c, row)))) {
+		fail(404, 'approval request not found')
+	}
 	return toApprovalRequestDto(c, row)
 }
 
@@ -520,6 +530,24 @@ async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): 
 }
 
 /**
+ * Whether the caller approved the request and may still carry out such a change: the end of a deletion tells its approver
+ * what is left to do, also where the application has no environment any more to hold `access.approve` at.
+ */
+async function approvedIt(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<boolean> {
+	const me = c.auth.principal?.id
+	const kind = kindsOf(c).get(row.kind)
+	if (me === undefined || kind === undefined || row.state === 'rejected' || !isConsolePerson(c.auth, c.admission)) return false
+	if (row.decided_by_id !== me && row.partial_approver_id !== me) return false
+	const action = actionOf(kind, row)
+	if (typeof action === 'string') return false
+	try {
+		return await mayExecute(approverOf(c), requesterOfKind(kind, action.requesterAt), { appId: row.app_id, env: row.env })
+	} catch (cause) {
+		return unavailableIam(cause)
+	}
+}
+
+/**
  * Why the caller may not approve the request, or null: an approval executes as the approver, so they hold the action
  * itself where the request acts, as its use case would ask, and what its kind asks of them beyond that.
  */
@@ -566,7 +594,7 @@ async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | 
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
 	const kind = kindsOf(c).get(row.kind)
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row), kind)
 }
 
 async function auditDecision(
@@ -641,9 +669,14 @@ function describe(
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }
 }
 
+/** Whether the caller may know the application's environments: one who may only ask does not. */
+const readsReach = (c: Pick<ApprovalRequestReadContext, 'auth'>, kind: Pick<RequestKind, 'requesterAction'> | undefined, appId: string): boolean =>
+	(kind !== undefined && kind.requesterAction !== CONTROL_ACTIONS.ACCESS_REQUEST) || c.auth.can(CONTROL_ACTIONS.DEPLOY_READ, appScope(appId))
+
 /** Which environments a request of `ALL_ENVIRONMENTS` reaches now, and which of them are protected and judge it. */
-async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDescription['facts'][number]> {
-	const reach = (await reachOf(c.repositories.registry, { appId: row.app_id, env: row.env })) ?? []
+async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDescription['facts'][number] | null> {
+	const reach = await reachOf(c.repositories.registry, { appId: row.app_id, env: row.env })
+	if (reach === null) return null
 	const names = (envs: readonly { readonly env: string }[]) => envs.map((appEnv) => appEnv.env).join(', ')
 	const protectedEnvs = judging(reach)
 	const text = reach.length === 0
@@ -688,12 +721,12 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		? 'this Control cannot read what it asks for'
 		: await saidRefusal(c, kind, action, row)
 	const full = permitted && unshown === null
-	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates))
+	const result = full || (requester !== undefined && kind?.resultToApprover !== true && holdsKindAction(c.auth, requester, coordinates))
 		? settledResult(row)
 		: undefined
 	const description = describe(c, row, kind, full, unshown)
 	const target = description === null || typeof action === 'string' ? null : action.target()
-	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
+	const reached = row.env === ALL_ENVIRONMENTS && (full || readsReach(c, kind, row.app_id)) ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
 	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)
