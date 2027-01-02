@@ -38,8 +38,13 @@ async function toolsOf(c: RequestKindContext, row: AppEnvRow): Promise<string[]>
 	if (row.kind !== 'dev') return toolsIn(approvedSnapshot(row).snapshot)
 	const tools: string[] = []
 	for (const sandbox of await c.repositories.devSandboxes.listByEnvironment(row.app_id, row.env)) {
-		const publication = await workspacePublication(c.repositories, sandbox)
-		if (publication !== null) tools.push(...toolsIn(publication.snapshot).map((tool) => `workspace ${sandbox.workspace_id}, ${tool}`))
+		try {
+			const publication = await workspacePublication(c.repositories, sandbox)
+			if (publication !== null) tools.push(...toolsIn(publication.snapshot).map((tool) => `workspace ${sandbox.workspace_id}, ${tool}`))
+		} catch {
+			// The proxy leaves such a workspace out too (`routedSandboxes`), and stopping must not wait for it.
+			tools.push(`workspace ${sandbox.workspace_id}: what it declares cannot be read, so it is not served`)
+		}
 	}
 	return tools
 }
@@ -84,7 +89,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 	},
 	execute: (c, input, execution, { createdAt, generation, mcp }) =>
 		outcomeOf(async () => {
-			const { warning } = await setAppEnvMcpUseCase(registryContext(c, execution), input, { createdAt, generation, mcp })
+			const { warning } = await setAppEnvMcpUseCase(registryContext(c, execution), input, { createdAt, generation, mcp, lease: execution.lease })
 			return { ...input, ...(warning === undefined ? {} : { warning }) }
 		}),
 	follow: async (c, input, _execution, before) => {
@@ -105,13 +110,15 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		const tools = before.tools.length === 0
 			? [{
 				label: 'Tool',
-				value: ownText(before.dev ? 'none: no workspace of it declares one now' : 'none: the version deployed last declares no tool'),
+				value: ownText(
+					before.dev ? 'none: no workspace of it declared one when this was asked' : 'none: no version deployed when this was asked declares one',
+				),
 			}]
 			: before.tools.map((tool) => ({ label: 'Tool', value: ownText(tool) }))
 		return {
 			summary,
 			facts: [
-				{ label: 'Set now', value: ownText(before.mcp === 'cli' ? 'to serve them' : 'to serve none') },
+				{ label: 'Set when asked', value: ownText(before.mcp === 'cli' ? 'to serve them' : 'to serve none') },
 				...(serves
 					? [
 						{
@@ -126,6 +133,10 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 							value: ownText('what a tool answers is read by the model of that agent, which this installation does not run'),
 						},
 						...tools,
+						...((before.protected && !before.dev) || before.tools.length === 0 ? [] : [{
+							label: 'Who checked them',
+							value: ownText('nobody had to: a version deployed here, and how its tools are described, waits for no approval'),
+						}]),
 						{
 							label: 'Later',
 							value: ownText(
@@ -151,8 +162,8 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 				? {
 					warnings: [ownText(
 						before.namespaceId === null
-							? `It is set so already, and approving changes nothing: only a deploy of ${env} brings what is served in line`
-							: 'It is set so already. Approved, the proxy is published again, which helps where it did not take the setting over',
+							? `It was set so already when this was asked, and approving changes nothing: only a deploy of ${env} brings what is served in line`
+							: 'It was set so already when this was asked. Approved, the proxy is published again, which helps where it did not take the setting over',
 					)],
 				}
 				: {}),

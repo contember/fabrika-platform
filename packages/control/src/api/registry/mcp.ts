@@ -2,6 +2,7 @@ import { CONTROL_ACTIONS, type EnvironmentMcpMode, type SetEnvironmentMcpRequest
 import { ProviderNamespaceError } from '@fabrika/provider-contract'
 import { isConsolePerson } from '../../approval/human'
 import { appEnvMcp, type AppEnvRow } from '../../db'
+import type { Lease } from '../../lease'
 import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies, toProviderNamespace } from '../namespaces'
@@ -13,6 +14,8 @@ export interface ApprovedMcp {
 	readonly createdAt: number
 	readonly generation: number
 	readonly mcp: EnvironmentMcpMode
+	/** The environment's run lease the execution holds: lost, nothing is written, since the request may be settled already. */
+	readonly lease: Pick<Lease, 'fence'>
 }
 
 /**
@@ -41,7 +44,7 @@ export async function setAppEnvMcpUseCase(
 		fail(409, `app env ${appId}/${env} changed after the request was approved; ask again`)
 	}
 	if (mcp !== 'off') await requireToolsServed(c, row)
-	const updated = await c.repositories.registry.setAppEnvMcp(row, mcp)
+	const updated = await c.repositories.registry.setAppEnvMcp(row, mcp, approved?.lease.fence())
 	if (updated === null) fail(409, `app env ${appId}/${env} changed while the request ran; load it again and repeat`)
 	const auditFailure = await auditCommitted('app.env.mcp', () =>
 		c.auth.audit({

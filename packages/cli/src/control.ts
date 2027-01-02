@@ -316,8 +316,8 @@ request ended may.
 \`access request-policy-deletion\` asks the same way for the policy of a \`--key\` to be deleted: who holds it loses what it
 allows, and the person confirms it with a passkey.
 \`access request-tools\` asks that an environment serve its application's MCP tools to the agents people sign in
-(\`--serve=cli\`), or to nobody (\`--serve=off\`). It needs \`access.request\` at the app, and only a person with
-\`access.approve\` for the whole installation approves it.
+(\`--serve=cli\`), or to nobody (\`--serve=off\`). It needs \`access.request\` at the app, or \`access.approve\`
+for the whole installation, and only a person in the console who holds the latter approves it.
 
 Namespace placement options, each defaulting to what the preset would choose:
 

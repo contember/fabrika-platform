@@ -217,14 +217,20 @@ describe('serving tools as an approval request', () => {
 			await w.d1.prepare(`UPDATE runs SET status = 'succeeded', snapshot_json = ? WHERE id = ?`).bind(SNAPSHOT, `run-${id}`).run()
 			await w.d1.prepare('UPDATE dev_sandboxes SET published_run_id = ? WHERE workspace_id = ?').bind(`run-${id}`, id).run()
 		}
-		expect(await w.page((await w.ask('cli')).id)).toContain('no workspace of it declares one now')
+		expect(await w.page((await w.ask('cli')).id)).toContain('no workspace of it declared one when this was asked')
 		await workspace('ws-one')
 		const { id } = await w.ask('cli')
 		const page = await w.page(id)
 		for (const said of ['workspace ws-one', 'get_task', 'one made later']) expect(page).toContain(said)
+		expect(page).toContain('waits for no approval')
 		await workspace('ws-two')
 		expect((await w.decide(id)).state).toBe('stale')
 		expect(await w.mode()).toBe('off')
+		// One whose snapshot this release cannot read is named, and holds nothing back.
+		await w.d1.prepare(`UPDATE runs SET snapshot_json = '{}' WHERE id = 'run-ws-two'`).run()
+		const off = await w.ask('off')
+		expect(await w.page(off.id)).toContain('workspace ws-two: what it declares cannot be read')
+		expect((await w.decide(off.id)).state).toBe('executed')
 	})
 
 	test('a setting changed between the check and the write is not written over', async () => {
@@ -239,6 +245,27 @@ describe('serving tools as an approval request', () => {
 		}
 		expect((await w.decide(id)).state).toBe('failed')
 		expect([await w.mode(), w.state.republished]).toEqual(['off', 0])
+	})
+
+	test('an execution that lost its lease writes nothing, since the sweep may have settled it', async () => {
+		const w = await world()
+		const { id } = await w.ask('cli')
+		const { registry } = w.db
+		const write = registry.setAppEnvMcp.bind(registry)
+		registry.setAppEnvMcp = async (...of) => {
+			await w.d1.prepare('UPDATE deploy_locks SET expires_at = 0').run()
+			return write(...of)
+		}
+		await w.decide(id)
+		await w.sweep()
+		expect([(await w.read(id)).state, await w.mode(), w.state.republished]).toEqual(['failed', 'off', 0])
+	})
+
+	test('who may set it may ask for it, and the page of an ended request says what was set when it was asked', async () => {
+		const w = await world()
+		const { id } = await w.ask('cli', { ...ADA, credential: 'oauth' })
+		await w.decide(id)
+		expect(await w.page(id)).toContain('Set when asked')
 	})
 
 	test('an environment that refuses registry changes to agents refuses the request', async () => {
