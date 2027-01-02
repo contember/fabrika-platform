@@ -7,6 +7,8 @@
 		"packages/control/src/__tests__/migrating-deploy.test.ts": 89556,
 		"packages/db/src/__tests__/live-triggers.test.ts": 64372,
 		"packages/control/src/__tests__/approval-request-people.test.ts": 64000,
+		"packages/control/src/__tests__/approval-request-policy.test.ts": 14000,
+		"packages/control/src/__tests__/approval-unlocked.test.ts": 50,
 		"packages/control/src/__tests__/workspaces.test.ts": 36891,
 		"packages/control/src/__tests__/move-into-jurisdiction.test.ts": 34000,
 		"packages/control/src/__tests__/migration-phase.test.ts": 29265,

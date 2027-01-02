@@ -322,7 +322,7 @@ function relationOnlyEvent(c: AdminContext, app: string, hold: RelationOnlyRemov
 /** Read the app's scopes, actions, and origin='app' roles into a DTO (no auth gate). */
 async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchemaDto> {
 	const { appSchema } = c.services.repositories
-	const [scopeRows, actionRows, roleRows, mountRows, endpointRows, presentationRow, members, identify] = await Promise.all([
+	const [scopeRows, actionRows, roleRows, mountRows, endpointRows, presentationRow, members, identify, contract, adminActions] = await Promise.all([
 		appSchema.listAppScopes(app),
 		appSchema.listAppActions(app),
 		appSchema.listRolesByOrigin(app, 'app'),
@@ -331,6 +331,8 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 		appSchema.getPresentation(app),
 		appSchema.getAppMembers(app),
 		appSchema.getTerminalIdentifyPath(app),
+		appSchema.isContractApp(app),
+		appSchema.listContractAdminActions(app),
 	])
 	const roles: Record<string, RoleDef> = {}
 	for (const row of roleRows) {
@@ -360,6 +362,7 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 		})),
 		actions: actionRows.filter((r) => r.held === null).map(actionOf),
 		...(actionRows.some((r) => r.held === 'relation') ? { relationActions: actionRows.filter((r) => r.held === 'relation').map(actionOf) } : {}),
+		...(contract ? { adminActions } : {}),
 		roles,
 		...(Object.keys(links).length > 0 ? { links } : {}),
 		...(Object.keys(delegations).length > 0 ? { delegations } : {}),

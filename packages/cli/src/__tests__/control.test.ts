@@ -1690,6 +1690,35 @@ describe('control access request-people', () => {
 	)
 })
 
+describe('control access request-policy', () => {
+	const args = ['request-policy', '--app=notes', '--env=prod', '--key=ops', '--name=Ops']
+
+	test('sends every action as one request and prints its link', async () => {
+		const url = 'https://console.example.test/approvals/requests/o1'
+		const asked = captureFetch({ result: { id: 'o1', url, state: 'pending' } })
+		let out = ''
+		await captureStderr(async () => {
+			out = await captureStdout(() =>
+				runControlCli('access', [...args, '--description=On call', '--action=notes.read', '--action=notes.write'], undefined, CONTROL_ENV)
+			)
+		})
+		expect(asked.calls[0]?.body).toEqual({
+			method: 'approvals.requests.create',
+			input: {
+				kind: 'policy',
+				input: { appId: 'notes', env: 'prod', key: 'ops', name: 'Ops', description: 'On call', permissions: ['notes.read', 'notes.write'] },
+			},
+		})
+		expect(out).toBe(`o1\tpending\t${url}`)
+	})
+
+	test('refuses a policy of no action before anything is sent', async () => {
+		const asked = captureFetch({ result: {} })
+		await expect(runControlCli('access', args, undefined, CONTROL_ENV)).rejects.toThrow('--action is required')
+		expect(asked.calls).toEqual([])
+	})
+})
+
 describe('control access request-key', () => {
 	const url = 'https://console.example.test/approvals/requests/k1'
 	const executed: ApprovalRequestDto = {

@@ -246,7 +246,7 @@ function adminReadsSuite(setup: () => Setup): void {
 		expect((await call('root', 'externalApps.get', { app: externalApps[0] }, one)).body).toMatchObject({ result: tool })
 		expect((await call('root', 'externalApps.get', { app: externalApps[1] }, one)).body).toMatchObject({ result: wiki })
 		expect((await call('root', 'externalApps.get', { app: 'unknown' }, one)).status).toBe(404)
-		expect((await call('root', 'apps.getSchema', { app: apps.alpha }, { trips: 11, chain: 4 })).status).toBe(200)
+		expect((await call('root', 'apps.getSchema', { app: apps.alpha }, { trips: 13, chain: 4 })).status).toBe(200)
 		expect((await call('root', 'apps.getSchema', { app: apps.forgotten }, one)).status).toBe(404)
 	})
 

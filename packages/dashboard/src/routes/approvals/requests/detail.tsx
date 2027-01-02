@@ -180,6 +180,7 @@ export function requestEnvLabel(env: string): string {
 export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind' | 'category'>): string {
 	if (kind === 'register' || kind === 'setup') return 'A new application'
 	if (kind === 'people') return 'People and their roles'
+	if (kind === 'policy') return 'A named policy'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }

@@ -92,6 +92,7 @@ describe('the access map in the console', () => {
 		expect(roleSummary({ ...EDITOR, mayGive: [given] })).toEndWith(' · may give others: guest')
 		expect(roleSummary({ ...ADMIN, managesPeople: true })).toEndWith(' · may give others: any app-wide role within their own actions')
 		const owner = { role: 'owner', scope: 'org', created: true as const, may: ['notes.read'] }
+		expect(roleSummary({ ...ADMIN, mayGive: [owner] })).toEndWith(' · may give others: owner in a org they create')
 		expect(roleSummary({ ...ADMIN, mayGive: [given], mayCreate: [owner] })).toEndWith(' · may give others: guest · who creates a org holds owner there')
 		expect(roleSummary(EDITOR)).not.toContain('may give')
 	})

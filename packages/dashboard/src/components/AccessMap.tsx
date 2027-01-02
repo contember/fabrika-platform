@@ -48,7 +48,7 @@ export function roleSummary(role: AccessMapRoleDto): string {
 	const count = new Set([...role.actions, ...role.via.flatMap((via) => via.actions)]).size
 	const details = `${assigned.length === 0 ? '' : `, ${assigned.join(' and ')}`}${role.external ? ', external people too' : ''}`
 	const gives = [
-		...(role.mayGive ?? []).map((given) => given.role),
+		...(role.mayGive ?? []).map((given) => given.created === true ? `${given.role} in a ${given.scope ?? 'place'} they create` : given.role),
 		...(role.managesPeople === true ? ['any app-wide role within their own actions'] : []),
 	]
 	const creates = (role.mayCreate ?? []).map((given) => ` · who creates a ${given.scope ?? 'place'} holds ${given.role} there`).join('')

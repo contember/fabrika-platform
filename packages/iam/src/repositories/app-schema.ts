@@ -10,7 +10,7 @@ import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
 import { type AuditedChange, type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
 import { byPrincipal, grantRemovalStatement } from './grants'
-import { ordinaryActionsGuard, relationOnlyRefusal } from './ordinary-actions'
+import { ChangedPolicyError, ordinaryActionsGuard, relationOnlyRefusal } from './ordinary-actions'
 import { boundKey, queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A role/policy bundle row (the `roles` table). `permissions` is a JSON array string. */
@@ -265,6 +265,17 @@ const KNOWN_APPS = `SELECT app FROM app_actions
 	UNION SELECT app FROM roles
 	UNION SELECT app FROM app_schema_revisions`
 
+/** The condition of a write that requires the role stored as `expected`, or no role of that key for null. */
+function storedRoleGuard({ app, roleKey }: { app: string; roleKey: string }, expected: RoleRow | null): SqlQuery {
+	return expected === null
+		? { sql: 'NOT EXISTS (SELECT 1 FROM roles e WHERE e.app = ? AND e.role_key = ?)', binds: [app, roleKey] }
+		: {
+			sql: `EXISTS (SELECT 1 FROM roles e WHERE e.app = ? AND e.role_key = ? AND e.origin = ? AND e.name = ?
+				AND COALESCE(e.description, '') = ? AND e.permissions = ?)`,
+			binds: [app, roleKey, expected.origin, expected.name, expected.description ?? '', expected.permissions],
+		}
+}
+
 export class AppSchemaRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -367,20 +378,26 @@ export class AppSchemaRepository {
 	 * row's PK (app, role_key) and overwrites the mutable columns — origin included, so
 	 * a reconcile can (re)assert origin='app' on an existing key. `created_at` is left
 	 * untouched on update. Throws `RelationOnlyActionError`, writing nothing, when the app now holds a permission through a
-	 * relation only: the revision statement before it takes the row a reconcile would hold.
+	 * relation only: the revision statement before it takes the row a reconcile would hold, and every other write of a role.
+	 * With `expected`, null for none, throws `ChangedPolicyError` unless the role is stored so.
 	 */
-	async upsertRole(input: {
-		app: string
-		roleKey: string
-		name: string
-		description?: string | null
-		permissions: string[]
-		origin: 'app' | 'custom'
-	}, audit?: AuditEventInput): Promise<RoleRow> {
+	async upsertRole(
+		input: {
+			app: string
+			roleKey: string
+			name: string
+			description?: string | null
+			permissions: string[]
+			origin: 'app' | 'custom'
+		},
+		audit?: AuditEventInput,
+		expected?: RoleRow | null,
+	): Promise<RoleRow> {
 		const ordinary = ordinaryActionsGuard(input)
+		const stored = expected === undefined ? { sql: '1 = 1', binds: [] } : storedRoleGuard(input, expected)
 		const upsert = this.writer.changed([{
 			sql: `INSERT INTO roles (app, role_key, name, description, permissions, origin, created_at)
-				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql}
+				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql} AND ${stored.sql}
 				ON CONFLICT (app, role_key) DO UPDATE SET
 					name = excluded.name,
 					description = excluded.description,
@@ -396,11 +413,15 @@ export class AppSchemaRepository {
 				input.origin,
 				unixNow(),
 				...ordinary.binds,
+				...stored.binds,
 			],
 		}], audit)
 		const results = await this.db.batch<RoleRow>([this.bumpRevisionStatement(input.app), ...upsert.statements])
 		const [row] = upsert.rows(results, 1)
-		if (row === undefined) throw await relationOnlyRefusal(this.db, input) ?? new Error('a policy upsert returned no row')
+		if (row === undefined) {
+			throw await relationOnlyRefusal(this.db, input)
+				?? (expected === undefined ? new Error('a policy upsert returned no row') : new ChangedPolicyError())
+		}
 		return row
 	}
 

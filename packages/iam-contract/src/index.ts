@@ -477,6 +477,11 @@ export interface AppSchemaDto {
 	actions: AppSchemaActionDto[]
 	/** The actions held through a relation only, which a role gives under `via`; absent when the app declares none. */
 	relationActions?: AppSchemaActionDto[]
+	/**
+	 * What a grant of the built-in `admin` at the app gives a person: its actions but those of its public procedures.
+	 * Absent for an app without a contract, where a wildcard of a grant or a policy counts; with one it gives nothing.
+	 */
+	adminActions?: string[]
 	/** role_key -> def, origin='app' only (reconciled from code). */
 	roles: Record<string, RoleDef>
 	/** Share-link mounts; absent when the app declares none. */
@@ -893,12 +898,17 @@ export interface ListRolesInput {
 export interface CreatePolicyInput {
 	app: string
 	policy: CreatePolicyRequest
+	/** The approval request in Control this carries out, as a grant names it. */
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface UpdatePolicyInput {
 	app: string
 	key: string
 	policy: UpdatePolicyRequest
+	/** The policy as the caller read it: one that is not stored so is not overwritten (409). */
+	expected?: UpdatePolicyRequest
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface PolicyIdInput {

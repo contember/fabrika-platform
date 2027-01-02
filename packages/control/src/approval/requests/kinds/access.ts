@@ -111,7 +111,7 @@ export async function accessBeforeOf(
 export type Bound = AccessBefore[number]
 
 /** IAM's own role, which reaches everything the contract declares whatever roles that names. */
-const ADMIN_ROLE = 'admin'
+export const ADMIN_ROLE = 'admin'
 
 /** A grant that lets its holder give others a role until it ends, and what it lets them give. */
 export const heldGives = z.object({ held: z.string(), expiresAt: z.number().nullable(), ...givesFields })

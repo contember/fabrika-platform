@@ -149,6 +149,7 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['data.recover', 'Approved request: data recovery'],
 	['iam.grants.create', 'Approved request: agent access'],
 	['people', 'Approved request: people and their roles'],
+	['policy', 'Approved request: named policy'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

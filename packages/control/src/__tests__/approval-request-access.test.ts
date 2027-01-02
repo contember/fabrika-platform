@@ -329,7 +329,7 @@ for (const backend of iamAndControl) {
 			const decided = await decideApprovalRequestUseCase(approver, { id: request.id, decision: 'approve', inputDigest })
 			expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
 			// 32 Workers at most, of which the proxy, Control, their own calls, the passkey and Operations' catalog take up to 9.
-			expect(Math.max(asked, w.calls.iam)).toBeLessThanOrEqual(22)
+			expect(Math.max(asked, w.calls.iam)).toBeLessThanOrEqual(21)
 			const many = (length: number) => ({ variables: Array.from({ length }, (_, index) => ({ name: `V${index}`, value: 'v', notSecret: true })) })
 			for (const length of [6, 60]) expect((await status(setup(many(length)))).message).toContain('at most 10 variables, secrets and roles')
 		})

@@ -477,13 +477,18 @@ for (const backend of iamAndControl) {
 			expect((await status(w.ask({ give: roles('staff'), remove: [{ email: 'cy@example.test', role: 'support' }] }))).message).toContain(
 				'another request',
 			)
-			const [first] = known
-			if (first === undefined) throw new Error('nobody')
-			for (let index = 0; index < 8; index++) await w.give(first, 'editor', `ws-${index}`)
+			const [first, second] = known
+			if (first === undefined || second === undefined) throw new Error('nobody')
+			// Each holds staff too: seven roles go in one decision, eight do not.
+			for (let index = 0; index < 6; index++) await w.give(second, 'editor', `ws-${index}`)
+			expect(await w.rolesOf(second)).toHaveLength(7)
+			within(await calls(w.ada, { remove: [{ email: mail('p1') }] }))
+			expect(await w.rolesOf(second)).toEqual([])
+			for (let index = 0; index < 7; index++) await w.give(first, 'editor', `ws-${index}`)
 			const everything = await w.ask({ remove: [{ email: mail('p0') }] })
 			expect(JSON.stringify(await w.shownTo(w.ada, everything.id))).toContain('more roles here than one decision can take away')
 			expect((await w.decide(everything.id, w.ada)).state).toBe('failed')
-			expect(await w.rolesOf(first)).toHaveLength(9)
+			expect(await w.rolesOf(first)).toHaveLength(8)
 		})
 
 		test('the page says which roles the role lets its holder give, and it is not given while IAM lets them give others', async () => {
