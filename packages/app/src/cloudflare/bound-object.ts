@@ -13,7 +13,27 @@ import { inJurisdiction } from './jurisdiction.js'
 /** The object `name` of the namespace bound as `binding`, as a fetch. */
 export function boundObject(env: Readonly<Record<string, unknown>>, binding: string, name: string): (request: Request) => Promise<Response> {
 	const namespace = env[binding]
-	const within = method(namespace, 'get') === null ? null : inJurisdiction(env, namespace, binding)
+	return objectOf(env, method(namespace, 'get') === null ? null : inJurisdiction(env, namespace, binding), binding, name)
+}
+
+/**
+ * The object `name` a move into the data jurisdiction left outside it (ADR-0113 §5), or `null` while the environment
+ * keeps its objects outside one: that object may be the one of ordinary traffic, and nothing may reach it this way.
+ */
+export function objectLeftOutside(
+	env: Readonly<Record<string, unknown>>,
+	binding: string,
+	name: string,
+): ((request: Request) => Promise<Response>) | null {
+	return parseApplicationJurisdiction(env[FABRIKA_APPLICATION_JURISDICTION]) === null ? null : objectOf(env, env[binding], binding, name)
+}
+
+function objectOf(
+	env: Readonly<Record<string, unknown>>,
+	within: unknown,
+	binding: string,
+	name: string,
+): (request: Request) => Promise<Response> {
 	const idFromName = method(within, 'idFromName')
 	const get = method(within, 'get')
 	if (idFromName === null || get === null) {

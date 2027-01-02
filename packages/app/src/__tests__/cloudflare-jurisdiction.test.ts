@@ -121,12 +121,13 @@ describe('an object that lies elsewhere than the platform says does not start', 
 		['FabrikaApplication', (id, env) => Reflect.construct(FabrikaApplication, [{ id, blockConcurrencyWhile: unused, waitUntil: () => {} }, env])],
 	]
 
-	test.each(classes)('%s', (_name, construct) => {
+	test.each(classes)('%s', (name, construct) => {
 		const eu = { [FABRIKA_APPLICATION_JURISDICTION]: 'eu' }
 		expect(construct({ jurisdiction: 'eu' }, eu)).toBeDefined()
 		expect(construct({}, {})).toBeDefined()
 		expect(construct({}, { [FABRIKA_APPLICATION_JURISDICTION]: 'none' })).toBeDefined()
-		expect(() => construct({}, eu)).toThrow('is in the jurisdiction none')
+		// An application's object outside starts to be erased alone (`cloudflare-erase.test.ts`).
+		if (name !== 'FabrikaApplication') expect(() => construct({}, eu)).toThrow('is in the jurisdiction none')
 		expect(() => construct({ jurisdiction: 'us' }, eu)).toThrow('is in the jurisdiction us')
 		expect(() => construct({ jurisdiction: 'eu' }, {})).toThrow('is in the jurisdiction eu')
 	})

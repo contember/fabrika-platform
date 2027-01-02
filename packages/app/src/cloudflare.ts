@@ -3,7 +3,9 @@
 import { OPS_PREFIX, opsRefusal, parseOpsOperation, PROXY_SECRET_HEADER, recordRequestId, RELAY_STEP_HEADER } from '@fabrika/auth-core'
 import { type ContractWorkerOptions, type ImplementationLoader, registerApplication, TICK_HEADER } from './cloudflare/application.js'
 import { proxySecretOf } from './cloudflare/bindings.js'
+import { objectLeftOutside } from './cloudflare/bound-object.js'
 import { withLiveSocket } from './cloudflare/live.js'
+import { CLOUDFLARE_APPLICATION_BINDING } from './cloudflare/names.js'
 import { jsonBody, objectNamed, opsAccess, opsAuthenticated } from './cloudflare/ops.js'
 import { relayWorker } from './cloudflare/relay.js'
 import { applicationObject, applicationObjects, selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
@@ -82,6 +84,11 @@ async function forwardOps(request: Request, env: Readonly<Record<string, unknown
 	}
 	const operation = parseOpsOperation(new URL(request.url).pathname)
 	const object = operation === null ? null : objectNamed(operation, await jsonBody(request.clone()))
+	if (operation === 'erase' && object !== null) {
+		// The list names today's objects; one a move left outside may have had another name (ADR-0113 §5).
+		const left = objectLeftOutside(env, CLOUDFLARE_APPLICATION_BINDING, object)
+		return left === null ? opsRefusal() : await left(request)
+	}
 	if (object === null || !access.objects.objects.includes(object)) {
 		return opsRefusal()
 	}

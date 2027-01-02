@@ -24,6 +24,14 @@ function objectJurisdiction(state: object): unknown {
 	return typeof id === 'object' && id !== null ? Reflect.get(id, 'jurisdiction') : undefined
 }
 
+/**
+ * Whether the object that runs is one a move left behind (ADR-0113 §5): the platform keeps the environment's objects in
+ * a jurisdiction, and this one's id names none. It holds the data from before the move and serves `erase` alone.
+ */
+export function leftOutside(env: Readonly<Record<string, unknown>>, state: object): boolean {
+	return parseApplicationJurisdiction(env[FABRIKA_APPLICATION_JURISDICTION]) !== null && (objectJurisdiction(state) ?? null) === null
+}
+
 /** Refuses to run an object that lies elsewhere than the platform says, whoever asked for it. */
 export function assertObjectJurisdiction(env: Readonly<Record<string, unknown>>, state: object): void {
 	const expected = parseApplicationJurisdiction(env[FABRIKA_APPLICATION_JURISDICTION])
