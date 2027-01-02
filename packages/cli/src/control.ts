@@ -148,6 +148,7 @@ Usage:
   fabrika control access request-policy --app=<id> --env=<name> --key=<key> --name=<text> [--description=<text>]
                            --action=<action> [--action=<action>…] [--wait]
   fabrika control access request-policy-deletion --app=<id> --env=<name> --key=<key> [--wait]
+  fabrika control access request-tools --app=<id> --env=<name> --serve=<off|cli> [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -314,6 +315,9 @@ installation administrator decides it. Asking does not say whether a policy of t
 request ended may.
 \`access request-policy-deletion\` asks the same way for the policy of a \`--key\` to be deleted: who holds it loses what it
 allows, and the person confirms it with a passkey.
+\`access request-tools\` asks that an environment serve its application's MCP tools to the agents people sign in
+(\`--serve=cli\`), or to nobody (\`--serve=off\`). It needs \`access.request\` at the app, and only a person with
+\`access.approve\` for the whole installation approves it.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
@@ -373,8 +377,8 @@ actions at one application, never more than that person may:
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
-  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\` and
-            \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
+  request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\`,
+            \`request-tools\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
             \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
@@ -1990,7 +1994,8 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
 /**
  * `access request-grant`: ask a person to give a principal one role of an application environment; `access request-key`:
  * ask a person for a key; `access request-people`: ask for a change of the people of one environment;
- * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion (ADR-0083 §8).
+ * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion;
+ * `access request-tools`: ask whether it serves its MCP tools (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
@@ -1999,6 +2004,10 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 	if (verb === 'request-policy-deletion') {
 		const input = { appId: required(flags, 'app'), env: required(flags, 'env'), key: required(flags, 'key') }
 		return requestChange(controlClient(flags, env), flags, 'policy.delete', input)
+	}
+	if (verb === 'request-tools') {
+		const input = { appId: required(flags, 'app'), env: required(flags, 'env'), mcp: required(flags, 'serve') }
+		return requestChange(controlClient(flags, env), flags, 'apps.environments.setMcp', input)
 	}
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
 	const expiresIn = Number(required(flags, 'expires-in'))

@@ -343,7 +343,7 @@ other environment, before the provider prepares anything, and the write maps a r
 - **`app_envs.mcp` is whether an environment serves its MCP tools, and to whom** (ADR-0109 §1; `off` by default, `cli`),
   set by `apps.environments.setMcp` alone (`src/api/registry/mcp.ts`): a person signed in to the console who holds
   `access.approve` GLOBALLY, because a tool's answer reaches a model the installation does not run. No key, agent or
-  approver of one application sets it, and `environments.put` neither takes nor clears it. The provider's
+  approver of one application sets it; an agent may ask for it (`approval/requests/kinds/tools.ts`), and the same person approves, and `environments.put` neither takes nor clears it. The provider's
   `assertServesTools` refuses it before the write; `off` always works. Read it through `appEnvMcp` / `mcpField`: a value
   this release does not know serves nobody.
 - **A job's, a webhook's and a public procedure's key come from the APPROVED contract (`src/workload-credentials.ts`,

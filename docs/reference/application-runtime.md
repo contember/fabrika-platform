@@ -1758,7 +1758,7 @@ get: r.query({
 - **Where they are served.** An environment serves its tools once a person signed in to the console says so on the
   application's Access page: `apps.environments.setMcp` with `access.approve` for the whole installation, `off` or `cli` (the
   agents people approve for the command line), `app.env.mcp` in the audit log. No key, agent or approver of one application
-  sets it, and a deploy keeps it. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
+  sets it, and a deploy keeps it; an agent asks for it with `fabrika control access request-tools`. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
   a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare a deploy started after
   it carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
   turning them on there is a 409. A local run (`composeLocalApplication`, `testKit`) always serves them.

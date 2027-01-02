@@ -11,7 +11,8 @@ import { toAppEnvDto } from './registration'
 /**
  * Set which clients an environment serves its application's MCP tools to (ADR-0109). What a tool answers reaches a model
  * the installation does not run, so this is the installation's decision, not the application's: a person in the console
- * with `access.approve` for the whole installation. An application's own approver decides which tools it has, not this.
+ * with `access.approve` for the whole installation, who may also confirm an agent's request for it. An application's own
+ * approver decides which tools it has, not this.
  *
  * Behind a namespace proxy the change is live once the republished proxy is; on Cloudflare the environment's next deploy
  * publishes it, as with its cross-origin list. A repeated call is a retry and republishes again.
@@ -41,7 +42,7 @@ export async function setAppEnvMcpUseCase(
 }
 
 /** Refused before anything is written where the setting would say the tools are served and no proxy would serve them. */
-async function requireToolsServed(c: RegistryUseCaseContext, row: AppEnvRow): Promise<void> {
+export async function requireToolsServed(c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>, row: AppEnvRow): Promise<void> {
 	const { namespaces } = c.provider
 	if (namespaces?.republish === undefined) return
 	if (row.namespace_id === null) fail(409, `app env ${row.app_id}/${row.env} has no deployment namespace, so no proxy routes it`)

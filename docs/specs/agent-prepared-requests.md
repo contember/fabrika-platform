@@ -41,7 +41,7 @@ deploy (an approval plan).
 | `register` with an environment that starts protected                             | a person, when it names a domain, trigger ref or public origin; **a key holding global `app.manage` otherwise registers it at once** | a request, always                                          |
 | Registration, secrets, variables, grants and first deploy of one new application | separate pages                                                                                                                       | one request with steps                                     |
 | `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                               | a request of its own, never a step, always with a passkey  |
-| `apps.environments.setMcp`                                                       | a person with global `access.approve`; on the never-requested list                                                                   | a request of its own, approved by the same person as today |
+| `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                        | a request of its own, approved by the same person as today |
 
 ### Administration without a request
 

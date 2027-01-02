@@ -41,7 +41,8 @@ Data of an application reaches a model through a tool only when all three hold:
 - The platform knows the client a grant was issued to. It does not know which model the client sends the answer to. An
   installation that cares allows only the clients it has terms with.
 - Two values are offered: `off` and `cli`, the agents people approve for the command line. A person signed in to the console
-  sets it with a global `access.approve`; a key, an agent and an approver of one application cannot, and a deploy keeps it.
+  sets it with a global `access.approve`, or confirms an agent's request for it (ADR-0083 §8); a key, an agent and an
+  approver of one application cannot, and a deploy keeps it.
 - The setting governs `/mcp`. A grant of the command line reaches the application's API with or without it, because the
   contract admits the caller `agent` (ADR-0090). An application that wants no agent admits none.
 - **An action may ask to be named**: `'finance.read': { label: 'Read finances', consent: 'explicit' }`. The consent page

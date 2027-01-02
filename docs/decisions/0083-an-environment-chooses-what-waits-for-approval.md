@@ -434,6 +434,9 @@ checks the approver as it does today.
   console, as the approver with `app.manage`, and only as the page showed it. The page says what nothing can restore or
   erase afterwards: backups, and the originals a move into a data jurisdiction left outside (ADR-0113 §5). A policy's is
   decided by an installation administrator, and the page names who loses it.
+- **Who an environment serves its MCP tools to** (`apps.environments.setMcp`, ADR-0109 §1) is asked for with
+  `access.request` and approved by who would set it: a person with a global `access.approve`. The page names each tool the
+  environment's contract declares and says whose model reads the answers. Another tool deployed meanwhile closes the request `stale`.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and
@@ -567,6 +570,7 @@ These are not categories, and no mode or plan applies to them. They always take 
 - the approval configuration itself (the flag, the modes, the settings), deciding a pending item, approving or revoking
   a plan entry;
 - deleting a protected environment, which a person does directly or confirms with a passkey as a request of its own (§8);
+- who an environment serves its MCP tools to, which a person sets or confirms as a request of its own (§8);
 - installation administration in IAM (`iam.admin` grants, terminals, brand, password policy, bootstrap
   administrators, signing and vault keys, the provisioning key, the second-factor reset), which keeps its rule: a
   session where it needs one, and a `px_` key holding `iam.admin` where it accepts one, because a person chose to give
@@ -580,7 +584,7 @@ These are not categories, and no mode or plan applies to them. They always take 
   promotion and enabling or disabling a person are asked for as part of a `people` request (§8), decided by the same administrators;
 - source connections and builder pairing, a browser flow anyway.
 
-Save that deletion, no request may name any of them, nor these, which keep the rule they have today: namespace removal and claim release
+Save those two, no request may name any of them, nor these, which keep the rule they have today: namespace removal and claim release
 (ADR-0034 frees resources the next application could adopt with their old secrets), reading data content (an approval
 would deliver production content to the agent), and anything that would return a secret to the agent in a form Control
 could read. A request of such a kind is refused when it is created (400 naming the kind), not at approval.

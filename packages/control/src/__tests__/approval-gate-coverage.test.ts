@@ -4,7 +4,14 @@
 
 import { dispatchRpcRequest } from '@fabrika/app/service'
 import type { AuthContext } from '@fabrika/auth'
-import { ACTION_CATEGORIES, type ApprovalPolicy, type PolicyCategory, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
+import {
+	ACTION_CATEGORIES,
+	type ApprovalPolicy,
+	CONTROL_ACTIONS,
+	type PolicyCategory,
+	STRICT_POLICY,
+	STRICT_SETTINGS,
+} from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { storedPolicy } from '../approval/categories'
@@ -54,7 +61,9 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'apps.environments.protectChallenge': {
 		exempt: `a passkey challenge for a change of the approval configuration, which IAM issues and nothing else changes: ${ALWAYS_A_PERSON}`,
 	},
-	'apps.environments.setMcp': { exempt: `who an environment serves its MCP tools to (ADR-0109): ${ALWAYS_A_PERSON}` },
+	'apps.environments.setMcp': {
+		exempt: 'who an environment serves its MCP tools to (ADR-0109): a person in the console, or a request of this kind one confirms',
+	},
 	'apps.environments.rotateTokenKey': { category: 'secrets' },
 	'apps.environments.suspend': { category: 'data' },
 	'apps.environments.resume': { category: 'data' },
@@ -180,9 +189,10 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 			const kind = PRODUCTION_REQUEST_KINDS.get(method)
 			const judgedBy: string | null = 'category' in entry ? entry.category : null
 			const kindCategory: string | null = kind?.category ?? null
-			// One that always takes a passkey is only ever asked for: no write turns into it by itself.
-			if (kind?.alwaysPasskey === true) expect({ method, exempt: 'exempt' in entry }).toEqual({ method, exempt: true })
-			else if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
+			// One no mode judges is only ever asked for, with `access.request`: no write turns into it by itself.
+			if (kind !== undefined && 'exempt' in entry) {
+				expect({ method, asks: kind.requesterAction }).toEqual({ method, asks: CONTROL_ACTIONS.ACCESS_REQUEST })
+			} else if (kind !== undefined) expect({ method, category: kindCategory }).toEqual({ method, category: judgedBy })
 		}
 	})
 
