@@ -571,6 +571,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   missing app is a refusal and one nobody signed in to answers null and zeros. It answers the last sign-in and the
   people of 30 and 90 days from `app_sign_ins`, never a principal; only a person has a row there (an external one and a
   disabled one too), since a key, a workload and a share link open no session.
+  `grants.atApp` names who holds what at ONE application, ended grants and disabled principals included, to who administers
+  it (`requireManagedApp`), and answers for an application IAM has no schema of: what an earlier one of that id left.
   `apps.list` marks each platform audience `installation: true`. `user-admin.test.ts` is the witness, on
   both engines.
 - **A MEMBERSHIP WRITE SPENDS A DELEGATION GRANT** (`delegation_grants`, ADR-0022 rule 6). IAM issues

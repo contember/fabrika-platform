@@ -160,6 +160,24 @@ function grantRequestSuite(backend: () => Backend): void {
 			event.action === 'iam.grant.request' && event.resource_id === id
 		)
 		expect(prop(JSON.parse(requested?.metadata ?? 'null'), 'approvalRequest')).toEqual(approvalRequest)
+
+		// Every other change Control carries out for a person who approved it is recorded with it too; the gate is open again.
+		expect((await w.gate(false)).status).toBe(200)
+		expect((await w.call(w.ada, 'principals.invite', { email: 'invited-by-request@example.test', affiliation: 'internal', approvalRequest })).status)
+			.toBe(200)
+		const carried: readonly (readonly [string, string, Record<string, unknown>])[] = [
+			['iam.grant.update', 'grants.update', { id: grantId, roleKey: 'staff', expiresAt: 1_900_000_000 }],
+			['iam.grant.revoke', 'grants.delete', { id: grantId }],
+			['iam.principal.disable', 'principals.update', { principalId: w.grantee.id, disabled: true }],
+		]
+		for (const [, method, input] of carried) {
+			expect({ method, status: (await w.call(w.ada, method, { ...input, approvalRequest })).status }).toEqual({ method, status: 200 })
+		}
+		const records = await w.f.repositories.audit.listAuditEvents({ limit: 200 })
+		for (const action of ['iam.principal.invite', ...carried.map(([action]) => action)]) {
+			const metadata = records.find((event) => event.action === action)?.metadata ?? 'null'
+			expect({ action, request: prop(JSON.parse(metadata), 'approvalRequest') }).toEqual({ action, request: approvalRequest })
+		}
 	})
 
 	test('the requester withdraws a request, which then grants nothing and cannot be approved', async () => {

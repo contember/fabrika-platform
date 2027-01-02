@@ -151,10 +151,13 @@ export interface InviteRequest {
 	affiliation?: PrincipalAffiliation
 	/** Let the person sign in with an e-mailed link or code from the start (ADR-0102). A 409 where the method does not serve them. */
 	emailSignIn?: boolean
+	/** The approval request in Control this carries out, as a grant names it (`CreateGrantRequest.approvalRequest`). */
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface UpdatePrincipalRequest {
 	disabled: boolean
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
@@ -250,8 +253,28 @@ export interface GrantApprovalRequestRef {
 }
 
 /** Change access within its original application, preserving the grant's identity and author. */
-export interface UpdateGrantInput extends Omit<CreateGrantRequest, 'principalId' | 'app' | 'approvalRequest'> {
+export interface UpdateGrantInput extends Omit<CreateGrantRequest, 'principalId' | 'app'> {
 	id: string
+}
+
+/** The most grant rows `grants.atApp` answers; a grant of several values counts one per value. */
+export const MAX_APP_GRANT_ROWS = 500
+
+/** One grant at an application with who holds it, whether the application declares the role or not, an ended one too. */
+export interface AppGrantDto {
+	id: string
+	principal: { id: string; type: 'user' | 'service'; label: string; disabled: boolean }
+	roleKey: string | null
+	permissions: string[] | null
+	scopeType: string | null
+	scopeValues: string[] | null
+	expiresAt: number | null
+}
+
+export interface AppGrantsDto {
+	items: AppGrantDto[]
+	/** Set when the application holds more than `MAX_APP_GRANT_ROWS`, so `items` is not all of them. */
+	more: boolean
 }
 
 // ── Grant requests: a console grant that waits for a second administrator (ADR-0083) ───────
@@ -751,6 +774,14 @@ export interface GrantIdInput {
 	id: string
 }
 
+export interface DeleteGrantInput extends GrantIdInput {
+	approvalRequest?: GrantApprovalRequestRef
+}
+
+export interface PromotePrincipalInput extends PrincipalIdInput {
+	approvalRequest?: GrantApprovalRequestRef
+}
+
 export interface AppInput {
 	app: string
 }
@@ -1070,7 +1101,7 @@ export interface IamAdminRpcContract {
 		 * Make an external user internal, revoking its sessions and pending password actions. A bootstrap mailbox becomes
 		 * an installation admin. There is no way back; promoting an internal principal is a 409.
 		 */
-		promote: RpcProcedure<PrincipalIdInput, PrincipalListItem>
+		promote: RpcProcedure<PromotePrincipalInput, PrincipalListItem>
 		/**
 		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
 		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in
@@ -1117,7 +1148,12 @@ export interface IamAdminRpcContract {
 		/** A role grant the principal already holds — same role, scope and app — answers 409 naming it. */
 		create: RpcProcedure<CreateGrantRequest, GrantChangeResponse>
 		update: RpcProcedure<UpdateGrantInput, GrantChangeResponse>
-		delete: RpcProcedure<GrantIdInput, OkResponse & Partial<PendingGrantChange>>
+		delete: RpcProcedure<DeleteGrantInput, OkResponse & Partial<PendingGrantChange>>
+		/**
+		 * Every grant at one application the caller administers, known to IAM or not: deleting an application leaves its
+		 * grants, and they count again once an application of that id declares their role.
+		 */
+		atApp: RpcProcedure<AppInput, AppGrantsDto>
 	}
 	/**
 	 * The open grant requests at the applications the caller administers, and their decision: an administrator of the

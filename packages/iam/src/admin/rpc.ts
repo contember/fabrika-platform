@@ -100,13 +100,18 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.query(({ ctx, input }) => adminUseCases.listPrincipals(context(ctx), input)),
 		get: t.procedure.input(principalIdInput).query(({ ctx, input }) => adminUseCases.getPrincipal(context(ctx), input)),
 		invite: t.procedure
-			.input(z.object({ email: nonEmpty, affiliation: z.enum(['internal', 'external']).optional(), emailSignIn: z.boolean().optional() }))
+			.input(z.object({
+				email: nonEmpty,
+				affiliation: z.enum(['internal', 'external']).optional(),
+				emailSignIn: z.boolean().optional(),
+				approvalRequest: approvalRequestSchema.optional(),
+			}))
 			.mutation(({ ctx, input }) => adminUseCases.invitePrincipal(context(ctx), input)),
 		update: t.procedure
-			.input(z.object({ principalId: nonEmpty, disabled: z.boolean() }))
+			.input(z.object({ principalId: nonEmpty, disabled: z.boolean(), approvalRequest: approvalRequestSchema.optional() }))
 			.mutation(({ ctx, input }) => adminUseCases.updatePrincipal(context(ctx), input)),
 		promote: t.procedure
-			.input(principalIdInput)
+			.input(principalIdInput.extend({ approvalRequest: approvalRequestSchema.optional() }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.promotePrincipal(context(ctx), input)),
 		// Permanent, so an installation administrator's alone, as promotion is.
@@ -157,9 +162,11 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 	}),
 	grants: t.router({
 		create: t.procedure.input(grantSchema).mutation(({ ctx, input }) => adminUseCases.createGrant(context(ctx), input)),
-		update: t.procedure.input(z.object({ id: nonEmpty, ...authorization }).omit({ app: true }))
+		update: t.procedure.input(z.object({ id: nonEmpty, ...authorization, approvalRequest: approvalRequestSchema.optional() }).omit({ app: true }))
 			.mutation(({ ctx, input }) => adminUseCases.updateGrant(context(ctx), input)),
-		delete: t.procedure.input(z.object({ id: nonEmpty })).mutation(({ ctx, input }) => adminUseCases.deleteGrant(context(ctx), input)),
+		delete: t.procedure.input(z.object({ id: nonEmpty, approvalRequest: approvalRequestSchema.optional() }))
+			.mutation(({ ctx, input }) => adminUseCases.deleteGrant(context(ctx), input)),
+		atApp: t.procedure.input(appInput).query(({ ctx, input }) => adminUseCases.listGrantsAtApp(context(ctx), input)),
 	}),
 	// No `iam.admin` here: an administrator of each request's application decides it (ADR-0083), a person in a session.
 	grantRequests: t.router({

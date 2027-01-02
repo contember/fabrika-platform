@@ -21,7 +21,7 @@ import {
 	getEmailSignInUseCase,
 	sendSignInLinkUseCase,
 } from './email-sign-in'
-import { createGrantUseCase, deleteGrantUseCase, updateGrantUseCase } from './grants'
+import { createGrantUseCase, deleteGrantUseCase, listGrantsAtAppUseCase, updateGrantUseCase } from './grants'
 import { json, readJson } from './http'
 import { issueMembershipKeyUseCase } from './membership-keys'
 import { getPasswordPolicyUseCase, setPasswordPolicyUseCase } from './password-policy'
@@ -94,6 +94,7 @@ export const adminUseCases = {
 	createGrant: createGrantUseCase,
 	updateGrant: updateGrantUseCase,
 	deleteGrant: deleteGrantUseCase,
+	listGrantsAtApp: listGrantsAtAppUseCase,
 	listApps: listAppsUseCase,
 	listAppSignIns: listAppSignInsUseCase,
 	listRoles: listRolesUseCase,

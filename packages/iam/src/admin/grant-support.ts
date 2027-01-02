@@ -1,5 +1,5 @@
 import { isActionAllowed, isReservedScopeType, parseJsonStringArray, type RoleDef } from '@fabrika/auth-core'
-import { type CreateGrantRequest, type GrantDto, MAX_GRANT_SCOPE_VALUES } from '@fabrika/iam-contract'
+import { type CreateGrantRequest, type GrantApprovalRequestRef, type GrantDto, MAX_GRANT_SCOPE_VALUES } from '@fabrika/iam-contract'
 import { type GrantRow, type ListedGrantRow, type RoleRow } from '../db'
 import { BUILTIN_ROLES, isKnownRole, makeRoleSource } from '../roles'
 import { type Services } from '../services'
@@ -54,8 +54,8 @@ export function grantIdOf(row: Pick<GrantRow, 'id' | 'scope_set'>): string {
 }
 
 /** Rows grouped into grants by `grantIdOf`, in the order each grant's first row appears. */
-export function grantSets(rows: readonly GrantRow[]): GrantRow[][] {
-	const sets = new Map<string, GrantRow[]>()
+export function grantSets<Row extends GrantRow>(rows: readonly Row[]): Row[][] {
+	const sets = new Map<string, Row[]>()
 	for (const row of rows) {
 		const id = grantIdOf(row)
 		const set = sets.get(id)
@@ -248,4 +248,9 @@ async function actionCatalog(c: AdminContext, app: string | null): Promise<strin
 		}
 	}
 	return [...catalog]
+}
+
+/** The Control approval request a change carries out, as its audit rows name it; nothing when it carries out none. */
+export function approvalRequestOf(input: { readonly approvalRequest?: GrantApprovalRequestRef }): { approvalRequest?: GrantApprovalRequestRef } {
+	return input.approvalRequest === undefined ? {} : { approvalRequest: input.approvalRequest }
 }

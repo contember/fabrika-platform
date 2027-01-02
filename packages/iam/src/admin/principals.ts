@@ -9,6 +9,7 @@ import {
 	type PrincipalGrantDto,
 	type PrincipalIdInput,
 	type PrincipalListItem,
+	type PromotePrincipalInput,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
 import { openMailSignIns } from '../auth'
@@ -21,7 +22,7 @@ import { heldReach } from './api-keys'
 import { grantableRoles } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
-import { grantAuthorLabels, toGrantDtos } from './grant-support'
+import { approvalRequestOf, grantAuthorLabels, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
 import { managesApp, managesPrincipal, requireActableTarget, requireInvitableMailbox } from './user-admin'
 
@@ -179,7 +180,7 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 					action: 'iam.principal.invite',
 					resourceType: 'principal',
 					resourceId: principalId,
-					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}) },
+					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}), ...approvalRequestOf(input) },
 				}),
 			affiliation,
 			emailSignIn,
@@ -195,6 +196,7 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 
 export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrincipalInput): Promise<PrincipalListItem> {
 	const { principalId: id, disabled } = input
+	const carriedOut = input.approvalRequest === undefined ? {} : { metadata: approvalRequestOf(input) }
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
@@ -206,7 +208,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 		if (row.disabled_at === null) {
 			const disabling = audit.writer.changed(
 				[await openMailSignIns(c.services, row), principals.disablePrincipalChange(id)],
-				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
+				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id, ...carriedOut }),
 			)
 			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.
 			await audit.commit([...principals.lockStatements(id), ...disabling.statements])
@@ -223,7 +225,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 		}
 		await c.services.repositories.principals.enablePrincipal(
 			id,
-			adminEvent(c, { action: 'iam.principal.enable', resourceType: 'principal', resourceId: id }),
+			adminEvent(c, { action: 'iam.principal.enable', resourceType: 'principal', resourceId: id, ...carriedOut }),
 		)
 	}
 	const updated = await c.services.repositories.principals.getPrincipalById(id)
@@ -238,7 +240,7 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
  * password actions in the same transaction, and its record says whether the mailbox is a bootstrap admin. There is no
  * demotion.
  */
-export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalListItem> {
+export async function promotePrincipalUseCase(c: AdminContext, input: PromotePrincipalInput): Promise<PrincipalListItem> {
 	const id = input.principalId
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
@@ -250,7 +252,7 @@ export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalI
 			action: 'iam.principal.promote',
 			resourceType: 'principal',
 			resourceId: id,
-			metadata: { bootstrapAdmin: bootstrapMailbox(c, row) },
+			metadata: { bootstrapAdmin: bootstrapMailbox(c, row), ...approvalRequestOf(input) },
 		}),
 	)
 	if (!promoted) {
