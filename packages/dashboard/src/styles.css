@@ -3863,6 +3863,28 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	}
 }
 
+/* A person's row is as high with one line as with two (the name, then the address), so the list keeps one rhythm. */
+@media (min-width: 861px) {
+	.people-row > td {
+		height: 3.375rem;
+	}
+}
+
+/* The one application a person administers, where several would be a select. */
+.people-app {
+	font-size: var(--t-sm);
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.people-notice {
+	margin-bottom: var(--s-4);
+}
+
+.people-pages {
+	margin-top: var(--s-3);
+}
+
 /* An empty table says so on its first row, where a value would start: inset like a cell, not centred in a void. */
 td.empty {
 	height: auto;
