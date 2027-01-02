@@ -685,6 +685,20 @@ for (const backend of iamAndControl) {
 				}
 				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, invite } })).state).toBe('failed')
 				expect(await w.rolesOf(w.cy)).toEqual(['staff'])
+				if (held !== null) {
+					expect((await w.shownTo(w.ada, request.id)).error).toContain('1 of the 1 roles it takes away are gone already')
+					// The same for one that is interrupted: what it took is gone, and the new role is still there.
+					await w.give(w.cy, 'support')
+					const again = await w.ask({ remove: [{ email: 'cy@example.test' }] })
+					const deleteGrant = async (input: Parameters<typeof iamApprover.deleteGrant>[0]) => {
+						await iamApprover.deleteGrant(input)
+						if ((await w.rolesOf(w.cy)).length > 0) return null
+						await w.give(w.cy, 'editor', 'ws-5')
+						throw new Error('the answer was lost')
+					}
+					await w.decide(again.id, w.ada, { ...ada, iamApprover: { ...iamApprover, deleteGrant } })
+					expect((await settled(w, again.id)).state).toBe('failed')
+				}
 				await closing?.()
 				closing = null
 			}
@@ -731,6 +745,65 @@ for (const backend of iamAndControl) {
 				await w.iam.principals.enablePrincipal(w.cy.id)
 			}
 			expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, invite } })).state).toBe('failed')
+		})
+
+		test('a grant of this request that another person widens, or one they give of its later ones, stops it', async () => {
+			type World = Awaited<ReturnType<typeof world>>
+			const first = (email: string) => ({ email, role: 'editor', scope: WS('ws-1') })
+			const widen = async (w: World, id: string) => {
+				for (const grant of await w.iam.grants.listGrants(id)) {
+					if (grant.role_key !== 'editor') continue
+					await w.provisioning.grants.update({
+						id: grant.id,
+						roleKey: 'editor',
+						scopeType: 'workspace',
+						scopeValues: ['ws-1', 'ws-2'],
+						expiresAt: null,
+					})
+				}
+			}
+			const later = (w: World, id: string) => w.give({ id }, 'staff')
+			for (const who of ['cy@example.test', 'new@example.test', 'changed']) {
+				for (const meanwhile of [widen, later]) {
+					const w = await world()
+					const email = who === 'changed' ? 'cy@example.test' : who
+					await w.give(w.eve, 'support')
+					if (who === 'changed') await w.give(w.cy, 'support')
+					const request = await w.ask({
+						...(who === 'new@example.test' ? { invite: [{ email, affiliation: 'internal' }] } : {}),
+						...(who === 'changed'
+							? { give: [first(email)], change: [{ email, role: 'support', to: { role: 'staff' } }] }
+							: { give: [first(email), { email, role: 'staff' }] }),
+					})
+					const ada = await w.person(w.ada)
+					const { iamApprover } = ada
+					if (iamApprover === undefined) throw new Error('no approver')
+					let given = 0
+					const createGrant = async (input: Parameters<typeof iamApprover.createGrant>[0]) => {
+						const outcome = await iamApprover.createGrant(input)
+						if (given++ === 0) await meanwhile(w, input.principalId)
+						return outcome
+					}
+					expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, createGrant } })).state).toBe('failed')
+					expect((await w.shownTo(w.ada, request.id)).error).toMatch(/changed in IAM since it was approved|differently than the request invited them/)
+					await closing?.()
+					closing = null
+				}
+			}
+		})
+
+		test('a role that IAM declares otherwise than the contract stops the request before it invites anybody', async () => {
+			const w = await world()
+			const editor = CONTRACT.roles['editor']
+			if (editor === undefined) throw new Error('no editor')
+			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, editor: { ...editor, external: true } } })
+			const request = await w.ask({
+				invite: [{ email: 'new@partner.test', affiliation: 'external' }],
+				give: [{ email: 'new@partner.test', role: 'editor', scope: WS('ws-1') }],
+			})
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('otherwise than the approved contract declares it')
+			expect((await w.decide(request.id, w.ada)).state).toBe('failed')
+			expect(await w.byEmail('new@partner.test')).toBeNull()
 		})
 
 		test('a person the request invited gets no second role once something else came with them', async () => {
@@ -848,10 +921,13 @@ for (const backend of iamAndControl) {
 				{ give: [{ email: 'cy@example.test', role: 'admin' }] },
 				{ give: [{ email: 'cy@example.test', role: 'editor' }] },
 				{ give: [{ ...cy, scope: WS('ws-1') }] },
+				{ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-1\u200b') }] },
 				{ give: [{ ...cy, expiresAt: 1 }] },
 				{ invite: Array.from({ length: 51 }, (_, index) => ({ email: `new-${index}@example.test`, affiliation: 'internal' })) },
 				// An address that reads as another one on the page.
-				...['a\u200bb@example.test', 'a\u202eb@example.test', 'a\u0000b@example.test'].map((email) => ({ invite: [{ email, affiliation: 'internal' }] })),
+				...['a\u200bb@example.test', 'a\u202eb@example.test', 'a\u0000b@example.test', 'a\u034fb@example.test', 'a\u3164b@example.test'].map((email) => ({
+					invite: [{ email, affiliation: 'internal' }],
+				})),
 				{ give: [cy, { ...cy, email: 'CY@example.test' }] },
 				{ give: [cy], remove: [cy] },
 				{ give: [cy], remove: [{ email: 'CY@example.test' }] },

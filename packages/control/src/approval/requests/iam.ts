@@ -95,6 +95,10 @@ export const iamRoleSchema = z.object({
 	origin: z.enum(['builtin', 'app', 'custom']),
 	permissions: z.array(z.string()),
 	via: roleVia,
+	/** The dimension a membership role is granted in; absent for an application-wide role. */
+	member: z.object({ scope: z.string() }).optional(),
+	/** Whether a person from outside the organization may hold it. */
+	external: z.boolean().optional(),
 })
 export type IamRole = z.infer<typeof iamRoleSchema>
 

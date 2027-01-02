@@ -287,11 +287,16 @@ function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): s
 	const gainProblem = (grant: FirstGrant, without: HeldGrant | null): string[] => {
 		const role = roleNamed(grant)
 		if (role === undefined) return [`the approved contract no longer declares ${grant.role}`]
-		if (!before.iamRoles.some(({ key }) => key === grant.role)) return [`IAM does not hold the role ${grant.role} yet; deploy the application first`]
+		const inIam = before.iamRoles.find(({ key }) => key === grant.role)
+		if (inIam === undefined) return [`IAM does not hold the role ${grant.role} yet; deploy the application first`]
 		if (before.wider.includes(grant.role)) {
 			return [`the role ${grant.role} gives more in IAM than the approved contract says; deploy the application, or rename the policy of that name`]
 		}
 		const person = recipientOf(input, before, grant.email)
+		// IAM judges by its own role, and only once the entries before this one are made.
+		if ((inIam.member?.scope ?? null) !== role.scope || (person?.external === true && role.external && inIam.external !== true)) {
+			return [`IAM holds the role ${grant.role} otherwise than the approved contract declares it; deploy the application first`]
+		}
 		const others = person === null || without === null ? person : { ...person, grants: person.grants.filter(({ id }) => id !== without.id) }
 		const problem = grantProblem(grant, { role, person: others })
 		return problem === null ? tooManyInvitations(grant.email) : [problem]
@@ -522,7 +527,9 @@ async function carryOut(
 					if (outcome.state === 'failed') fail(409, `${outcome.error}${partlyTaken(taken, removed.length)}`)
 				}
 				const now = person === null ? await reader.personByEmail(entry.email, app) : await reader.principalAt(person.id, app)
-				if (stillHolds(entry, now?.grants ?? [])) fail(409, 'another person gave them a role meanwhile that this was to take away')
+				if (stillHolds(entry, now?.grants ?? [])) {
+					fail(409, `another person gave them a role meanwhile that this was to take away${partlyTaken(removed.length, removed.length)}`)
+				}
 			}, finished)
 	}
 }
@@ -536,6 +543,10 @@ const partlyTaken = (taken: number, of: number): string => taken === 0 ? '' : ` 
 
 /** The entries an execution has finished, counted over all steps in their order: what an interrupted one is settled by. */
 const peopleProgress = z.object({ finished: z.number().int().nonnegative() })
+
+/** Whether a held grant is the one asked for and nothing beside it: one edited to reach another place too is not. */
+const isExactly = (asked: FirstGrant, held: HeldGrant): boolean =>
+	(held.scopeValues?.length ?? 1) === 1 && isAskedGrant(asAsked(asked), held) && holdsAsAsked(asked, held)
 
 /** Who gets the role: the person the page showed, or the one this request invited, as IAM knows them now. */
 async function recipientNow(
@@ -553,7 +564,7 @@ async function recipientNow(
 	const affiliated = person.external === (invited.affiliation === 'external')
 	// A role this request gave them just before is its own; anything else is another person's doing since the page was shown.
 	const asked = made.filter(({ email }) => normalizeEmailIdentity(email) === normalizeEmailIdentity(grant.email))
-	const expected = person.grants.every((held) => asked.some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
+	const expected = person.grants.every((held) => asked.some((one) => isExactly(one, held)))
 	if (!affiliated || person.disabled || !expected) fail(409, 'IAM knows the invited person differently than the request invited them')
 	return { ...bind(person, false), grants: [] }
 }
@@ -596,7 +607,7 @@ function asShown(
 	}
 	const changed = mine(input.accounts).map(({ to }) => to)
 	const disabled = changed.includes('disabled') || (was.disabled && !changed.includes('enabled'))
-	const given = person.grants.filter((held) => !mine(made).some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
+	const given = person.grants.filter((held) => !mine(made).some((one) => isExactly(one, held)))
 	return reaches && person.disabled === disabled && person.external === (was.external && !changed.includes('internal')) && within(given, was.grants)
 }
 
@@ -641,7 +652,8 @@ async function observe(
 					(personOf(before, entry.email)?.grants ?? []).map((grant) => [grant.id, isAskedGrant(asAsked(entry), grant) && holdsAsAsked(entry, grant)]),
 				)
 				return (await grantsNow(entry.email)).some((grant) =>
-					isAskedGrant(asAsked(entry), grant) && holdsAsAsked(entry, grant) && (held.get(grant.id) ?? grant.grantedBy === row.decided_by_id)
+					isAskedGrant(asAsked(entry), grant) && holdsAsAsked(entry, grant)
+					&& (held.get(grant.id) ?? (grant.grantedBy === row.decided_by_id && isExactly(entry, grant)))
 				)
 			}
 			case 'change': {
@@ -650,8 +662,7 @@ async function observe(
 				const held = entry === undefined || person === null ? undefined : heldExactly(person, entry)
 				if (entry === undefined || held === undefined) return false
 				const after = (await grantsNow(entry.email)).find(({ id }) => id === held.id)
-				return after !== undefined && (after.scopeValues?.length ?? 1) === 1 && isAskedGrant(asAsked(given(entry)), after)
-					&& holdsAsAsked(given(entry), after)
+				return after !== undefined && isExactly(given(entry), after)
 			}
 			case 'remove': {
 				const entry = input.remove?.[entryAt]

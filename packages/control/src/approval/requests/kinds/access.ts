@@ -23,10 +23,14 @@ const MAX_EXPIRY = 2_147_483_647
 
 export const firstGrant = z.object({
 	/** Without invisible and direction characters, which would show as another address. */
-	email: z.string().max(320).regex(/^[^\s@\p{C}]+@[^\s@\p{C}]+$/u, 'a person is named by their address'),
+	email: z.string().max(320).regex(/^[^\s@\p{C}\p{DI}]+@[^\s@\p{C}\p{DI}]+$/u, 'a person is named by their address'),
 	role: z.string().min(1).max(200),
 	/** The value of the role's dimension a membership role is granted in; absent for an application-wide role. */
-	scope: z.object({ type: z.string().min(1).max(200), value: z.string().min(1).max(200) }).optional(),
+	scope: z.object({
+		type: z.string().min(1).max(200),
+		value: z.string().min(1).max(200).regex(/^[^\p{C}\p{DI}]+$/u, 'a place is named without invisible characters'),
+	})
+		.optional(),
 	/** Unix seconds: the grant ends then; absent, it has no end. */
 	expiresAt: z.number().int().max(MAX_EXPIRY).optional(),
 })
