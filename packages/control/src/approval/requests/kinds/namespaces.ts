@@ -219,6 +219,12 @@ function describeNew(input: CreateInput, before: PlannedBefore | null, resource?
 					),
 				}]
 				: []),
+			{
+				label: 'When it is done',
+				value: ownText(
+					'this request is done once the provider has started, which is before the namespace is ready. Whether it became ready, or why it failed, stands on the page of the namespace',
+				),
+			},
 			{ label: 'Later', value: ownText('removing the namespace deletes nothing at the provider: an operator deletes it there') },
 			...before.instructions.map((instruction) => ({ label: 'Left to do', value: said(instruction, texts) })),
 		],

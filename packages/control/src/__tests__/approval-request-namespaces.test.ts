@@ -272,7 +272,9 @@ describe('a new deployment namespace as an approval request', () => {
 			expect((await status(w.ask('namespaces.adopt', { ...CREATE, resource }))).status).toBe(400)
 		}
 		const { id } = await w.ask('namespaces.adopt', { ...CREATE, resource: 'project-7' })
-		for (const said of ['the proxy that runs there is replaced', 'Control checked neither its name nor what is in it']) {
+		for (
+			const said of ['the proxy that runs there is replaced', 'Control checked neither its name nor what is in it', 'before the namespace is ready']
+		) {
 			expect(await w.page(id)).toContain(said)
 		}
 		expect((await w.decide(id)).state).toBe('executed')

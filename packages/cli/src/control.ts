@@ -324,7 +324,7 @@ allows, and the person confirms it with a passkey.
 for the whole installation, and only a person in the console who holds the latter approves it.
 \`access request-namespace\` asks for a deployment namespace for an environment of an application, neither of which need
 exist yet, with the placement options below (\`--exclusive-app\` only as the same \`--app\`, which then must exist); \`--resource\` takes over what
-exists at the provider under that id (on Zerops a project) instead of creating it. \`access request-namespace-update\`
+exists at the provider under that id (on Zerops a project, whose name \`--project\` gives) instead of creating it. \`access request-namespace-update\`
 asks for a change of the one the environment is in: its proxy source, or the profile of its shared PostgreSQL. Both need
 \`access.request\` at the app, or a global \`namespace.manage\`, and a person who holds the latter beside \`access.approve\` approves. Every application
 in the namespace counts: the strictest approval settings among them decide. A request that is done means the provider
