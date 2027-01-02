@@ -94,9 +94,9 @@ export default serve(contract, { database: scoped(tables) })
   declared, so a contract without them keeps its digest; `schemaFromContract` hands them to IAM, and a change is a line
   the approver reads.
 - A role may say what people read in place of its key: `librarian: { label: 'Head of lending', description: 'Lends and takes
-  back books.', grants: […] }`. `label` is one line of at most 60 characters, `description` of at most 240, and no two
-  roles may read the same. IAM stores them as the role's name and description, and shows them wherever a role is given or
-  held: the console's role pickers, the People page, a person's page, Permissions, an invitation. Code, grants, the audit
+  back books.', grants: […] }`. `label` is one line of at most 60 characters, `description` of at most 240, neither
+  with an invisible character, and no two roles may read the same. IAM stores them as the role's name and description, and
+  shows them wherever a role is given or held: the console's role pickers, the People page, a person's page, Permissions, an invitation. Code, grants, the audit
   log and the approval name the role by its key. Without a `label` people read the key, and without a `description` the
   pickers list the actions. They give nothing: the approval shows a change of them as a neutral line, and the artifact
   carries each only when it is declared, so a contract without them keeps its digest.

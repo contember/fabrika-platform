@@ -3870,6 +3870,11 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	}
 }
 
+/* A long name or address breaks inside its cell, so a phone never scrolls sideways. */
+.people-row > td:first-child {
+	overflow-wrap: anywhere;
+}
+
 /* The one application a person administers, where several would be a select. */
 .people-app {
 	font-size: var(--t-sm);

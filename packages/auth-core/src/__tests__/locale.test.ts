@@ -18,6 +18,8 @@ describe('the words of a role', () => {
 		expect(roleDescriptionProblem('R'.repeat(MAX_ROLE_DESCRIPTION_LENGTH))).toBeNull()
 		expect(roleDescriptionProblem('R'.repeat(MAX_ROLE_DESCRIPTION_LENGTH + 1))).not.toBeNull()
 		expect(roleDescriptionProblem('One\ntwo')).not.toBeNull()
+		// Zero-width, direction-changing and line-separating characters: two labels would read alike.
+		for (const hidden of ['\u200b', '\u202e', '\u2028', '\u00ad', '\u3164']) expect(roleLabelProblem(`Rea${hidden}der`)).not.toBeNull()
 	})
 })
 

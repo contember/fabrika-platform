@@ -45,12 +45,18 @@ export const MAX_ROLE_DESCRIPTION_LENGTH = 240
 
 /** Why `value` cannot be a role's label, which IAM shows in place of the role's key, or `null` when it can. */
 export function roleLabelProblem(value: string): string | null {
-	return shortLineProblem(value, MAX_ROLE_LABEL_LENGTH)
+	return roleTextProblem(value, MAX_ROLE_LABEL_LENGTH)
 }
 
 /** Why `value` cannot be a role's description, or `null` when it can. */
 export function roleDescriptionProblem(value: string): string | null {
-	return shortLineProblem(value, MAX_ROLE_DESCRIPTION_LENGTH)
+	return roleTextProblem(value, MAX_ROLE_DESCRIPTION_LENGTH)
+}
+
+/** A person picks a role by these words, so two roles must not read alike while they differ in what nobody sees. */
+function roleTextProblem(value: string, maxLength: number): string | null {
+	if (/[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(value)) return 'contains an invisible character'
+	return shortLineProblem(value, maxLength)
 }
 
 function shortLineProblem(value: string, maxLength: number): string | null {
