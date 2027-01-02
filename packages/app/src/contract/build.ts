@@ -81,6 +81,8 @@ import {
 	relaySite,
 	type RelayStepArtifact,
 	type RoleArtifact,
+	roleDescriptionProblem,
+	roleLabelProblem,
 	type SchemaShape,
 	type ScopeBinding,
 	type ServiceArtifact,
@@ -751,7 +753,10 @@ class ArtifactBuilder {
 				this.#problem(where, 'is declared external and is not a membership role: only a role with member: { scope, … } may admit externals')
 			}
 			const via = this.#via(where, role)
+			this.#roleWords(name, role)
 			roles[name] = {
+				...(role.label === undefined ? {} : { label: role.label }),
+				...(role.description === undefined ? {} : { description: role.description }),
 				grants: [...role.grants],
 				member: role.member === undefined ? null : { scope: role.member.scope, assignableBy: [...role.member.assignableBy] },
 				...(role.external === true ? { external: true } : {}),
@@ -759,6 +764,24 @@ class ArtifactBuilder {
 			}
 		}
 		return roles
+	}
+
+	/** A role's label and description: one short line each, and no two roles that read the same to whoever gives one. */
+	#roleWords(name: string, role: RoleDeclaration): void {
+		if (role.description !== undefined) {
+			const problem = roleDescriptionProblem(role.description)
+			if (problem !== null) this.#problem(`role '${name}' description`, problem)
+		}
+		const label = role.label
+		if (label === undefined) return
+		const problem = roleLabelProblem(label)
+		if (problem !== null) this.#problem(`role '${name}' label`, problem)
+		const same = Object.entries(this.#contract.roles).find(([other, { label: words = other }]) =>
+			other !== name && words.toLowerCase() === label.toLowerCase()
+		)
+		if (same !== undefined) {
+			this.#problem(`role '${name}' label`, `reads the same as role '${same[0]}': whoever gives a role tells two apart by these words`)
+		}
 	}
 
 	/**

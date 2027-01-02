@@ -131,7 +131,8 @@ function valueSourceOf(id: string | undefined, endpoints: readonly EndpointRow[]
 function roleDef(key: string, role: RoleArtifact): RoleDef {
 	// `external` is carried on every role, so IAM refuses one on a role that is not a membership role instead of never seeing it.
 	return {
-		name: key,
+		name: role.label ?? key,
+		...(role.description === undefined ? {} : { description: role.description }),
 		permissions: [...role.grants],
 		...(role.member === null ? {} : { member: { scope: role.member.scope, assignableBy: [...role.member.assignableBy] } }),
 		...(role.external === true ? { external: true } : {}),

@@ -93,6 +93,13 @@ export default serve(contract, { database: scoped(tables) })
   application on IAM's sign-in, password and invitation pages and e-mails. The artifact carries each only when it is
   declared, so a contract without them keeps its digest; `schemaFromContract` hands them to IAM, and a change is a line
   the approver reads.
+- A role may say what people read in place of its key: `librarian: { label: 'Head of lending', description: 'Lends and takes
+  back books.', grants: […] }`. `label` is one line of at most 60 characters, `description` of at most 240, and no two
+  roles may read the same. IAM stores them as the role's name and description, and shows them wherever a role is given or
+  held: the console's role pickers, the People page, a person's page, Permissions, an invitation. Code, grants, the audit
+  log and the approval name the role by its key. Without a `label` people read the key, and without a `description` the
+  pickers list the actions. They give nothing: the approval shows a change of them as a neutral line, and the artifact
+  carries each only when it is declared, so a contract without them keeps its digest.
 - A dimension may list its values for the people who grant there: `organization: { values: [{ value: 'acme', label:
   'Acme' }, …] }` (at most 500, each listed once, a label of at most 120 characters). The artifact carries the list
   only when declared, sorted by value; IAM stores it with the dimension, and the console offers each value as a checkbox
@@ -1139,8 +1146,8 @@ request the schema cannot express); an IAM that cannot be asked is 503.
   `{ principalId, label, email, lastSignInAt, roles: [{ role, scope }], disabled, affiliation }`, and `next`; IAM's
   `listAppMembers` checks the action live, held globally. Labels by the vocabulary's `directory` or to its
   `members.manage`; `email` and `lastSignInAt` only to `members.manage`. A holder of `members.manage`, globally,
-  grants and revokes the application's global roles in IAM's console (`appPeople.*` of IAM's administration API),
-  within its own actions and audited by IAM; the application builds no role management. Any other endpoint's
+  grants, revokes and changes the application's global roles on the console's People page (`appPeople.*` of IAM's
+  administration API), within its own actions and audited by IAM; the application builds no role management. Any other endpoint's
   `ctx.members` is unavailable for the application's people, and the approval reads a new `members` or
   `directory` as a widening for closer review.
 - `ctx.links.issue(ref, { mount, days })` and `ctx.links.revoke(id)` exist on an endpoint

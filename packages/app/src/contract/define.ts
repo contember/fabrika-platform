@@ -121,6 +121,13 @@ export interface DimensionDef<A extends string, D extends string, R extends stri
 }
 
 export interface RoleDef<A extends string, D extends string, R extends string> {
+	/**
+	 * The name people read where the role is given or held (`'Sales manager'`): IAM's console, invitations. Absent, they
+	 * read the key. Words only: grants, code and the approval name the role by its key.
+	 */
+	readonly label?: string
+	/** One or two sentences for whoever gives the role: what its holder does. Absent, the console lists the actions. */
+	readonly description?: string
 	/** Exact actions only: `'*'` and `'notes.*'` are not actions of this contract. */
 	readonly grants: readonly A[]
 	/**

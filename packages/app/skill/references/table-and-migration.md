@@ -41,6 +41,8 @@ export const vocabulary = defineVocabulary({
   may do its own action (`tasks.assign`). An action is a text, or `{ label, held: 'relation' }`
   (`references/relations.md`), or `{ label: 'Read finances', consent: 'explicit' }`: a person's agent holds that one only
   when the person allowed it by name (`references/endpoint.md`).
+- Give each role a `label` and a `description` in the words of its people (`label: 'Head of lending', description: 'Lends and
+  takes back books.'`): whoever gives a role in IAM's console picks by them, and reads the key without them.
 - A **membership role** (`member: { scope, assignableBy }`) is granted in one value of `scope`. `assignableBy` names
   who may give it there: a membership role of the same `scope`, held in that value, or a role with no `member`, which
   IAM grants app-wide (`staff`), held globally. Holding the role is not enough: IAM also requires `members.manage` and

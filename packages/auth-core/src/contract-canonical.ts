@@ -124,6 +124,8 @@ export function canonicalJson(value: unknown): string {
 
 function canonicalRole(role: RoleArtifact): RoleArtifact {
 	return {
+		...(role.label === undefined ? {} : { label: role.label }),
+		...(role.description === undefined ? {} : { description: role.description }),
 		grants: sorted(role.grants),
 		member: role.member === null ? null : { scope: role.member.scope, assignableBy: sorted(role.member.assignableBy) },
 		...(role.external === true ? { external: true } : {}),

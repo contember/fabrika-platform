@@ -178,7 +178,20 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 				: []
 		}),
 	)
-	return { roles, actions, memberEndpoints, ...(contract.database === 'owned' ? { ownsDatabase: true } : {}) }
+	const roleWords = Object.fromEntries(
+		Object.entries(contract.roles).flatMap(([role, { label, description }]) =>
+			label === undefined && description === undefined
+				? []
+				: [[role, { ...(label === undefined ? {} : { label }), ...(description === undefined ? {} : { description }) }]]
+		),
+	)
+	return {
+		roles,
+		actions,
+		memberEndpoints,
+		...(Object.keys(roleWords).length === 0 ? {} : { roleWords }),
+		...(contract.database === 'owned' ? { ownsDatabase: true } : {}),
+	}
 }
 
 function byPath(endpoints: AccessMapEndpointDto[]): AccessMapEndpointDto[] {

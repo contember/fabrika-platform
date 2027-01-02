@@ -30,6 +30,8 @@ export interface PersonaView {
 /** A role of the vocabulary: chosen with one link when it is app-wide, or with a scope value of its dimension. */
 export interface RoleView {
 	readonly role: string
+	/** The role's declared label; null when people read its key. */
+	readonly label: string | null
 	readonly grants: readonly string[]
 	readonly external: boolean
 	readonly choose:
@@ -487,10 +489,10 @@ function personaCard(persona: PersonaView): string {
 
 function roleRow(role: RoleView, text: Strings): string {
 	const meta = [
-		role.choose.kind === 'app' ? text.appWide : text.inScope(role.choose.dimension),
+		`${role.label === null ? '' : `${role.role} · `}${role.choose.kind === 'app' ? text.appWide : text.inScope(role.choose.dimension)}`,
 		...(role.external ? [`<span class="badge external">${escapeHtml(text.external)}</span>`] : []),
 	]
-	const describe = `<span class="role">${escapeHtml(role.role)}</span><span class="meta"><span>${escapeHtml(meta[0] ?? '')}</span>${
+	const describe = `<span class="role">${escapeHtml(role.label ?? role.role)}</span><span class="meta"><span>${escapeHtml(meta[0] ?? '')}</span>${
 		meta.slice(1).join('')
 	}<span class="grants">${escapeHtml(role.grants.join(', '))}</span></span>`
 	if (role.choose.kind === 'app') {

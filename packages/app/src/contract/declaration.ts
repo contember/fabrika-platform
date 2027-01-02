@@ -180,6 +180,9 @@ export interface DimensionDeclaration {
 }
 
 export interface RoleDeclaration {
+	/** The name people read instead of the key, and what the holder does; `buildArtifact` checks both. */
+	readonly label?: string
+	readonly description?: string
 	readonly grants: readonly string[]
 	readonly member?: { readonly scope: string; readonly assignableBy: readonly string[] }
 	/** `true` only; `buildArtifact` refuses another value, and refuses it on a role without `member`. */

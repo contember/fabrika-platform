@@ -325,6 +325,11 @@ from every agent whose grant names no action**, within five minutes of the deplo
 names it. A registered client whose scope names the action needs a new sign-in too, where the person checks it. An
 application that marks none sees no change.
 
+From `0.9.0-dev.125`, a role may declare `label` and `description`, which people read in place of its key
+([the vocabulary](application-runtime.md)). An older Control refuses a contract with either at its artifact schema, so
+upgrade the platform first, then raise the pin, then name the roles. An application that declares none sees no change, and
+its contract keeps its digest.
+
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.
 

@@ -657,6 +657,10 @@ export interface DimensionArtifact {
 }
 
 export interface RoleArtifact {
+	/** What IAM and the console call the role instead of its key. Absent unless declared, so digests stay. */
+	readonly label?: string
+	/** What its holder does, for whoever gives the role. Absent unless declared, so digests stay. */
+	readonly description?: string
 	readonly grants: readonly string[]
 	/**
 	 * A membership role is granted only in a value of `scope`, by a holder of one of the `assignableBy` roles: there,
