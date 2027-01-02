@@ -173,11 +173,15 @@ async function admitDeletion(requester: AuthContext, appId: string, refuse: () =
 const SETTLED_AFTER = 10
 
 /**
- * A creation time, in whole seconds, tells what was there when a deletion was asked for from what took its name since:
- * only once that second is past, so nothing registered just now is deleted by request.
+ * A creation time, in whole seconds, tells what the page shows from what takes its name later: only once that second is
+ * past, so nothing registered just now is deleted by request.
  */
-function assertSettled(what: string, createdAt: number): void {
-	if (createdAt > nowSeconds() - SETTLED_AFTER) fail(409, `${what} was registered a moment ago; ask again in ${SETTLED_AFTER} seconds`)
+function assertSettled(requester: AuthContext, appId: string, what: string, captured: readonly { readonly createdAt: number }[]): Promise<void> {
+	return admitDeletion(requester, appId, async () => {
+		if (captured.some(({ createdAt }) => createdAt > nowSeconds() - SETTLED_AFTER)) {
+			fail(409, `${what} was registered a moment ago; ask again in ${SETTLED_AFTER} seconds`)
+		}
+	})
 }
 
 const generationsOf = (environments: readonly EnvironmentBefore[]): Record<string, number> =>
@@ -195,12 +199,12 @@ export const deleteAppEnvKind = requestKind<z.infer<typeof deleteEnvInput>, Envi
 	coordinates: (input) => input,
 	admit: async (c, { appId, env }, requester) => {
 		const row = await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')
-		assertSettled('the environment', row.created_at)
 		await admitDeletion(requester, appId, async () => {
 			await assertNoDevSandboxes(c, [row])
 			await assertRemovable(c, [row])
 		})
 	},
+	admitBefore: ({ appId }, before, requester) => assertSettled(requester, appId, 'the environment', [before]),
 	captureBefore: async (c, { appId, env }) =>
 		environmentBeforeOf(c, await c.repositories.registry.getAppEnv(appId, env) ?? fail(404, 'app env not found')),
 	execute: (c, { appId, env }, execution, before) =>
@@ -257,15 +261,15 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 	before: applicationBefore,
 	coordinates: ({ appId }) => ({ appId, env: ALL_ENVIRONMENTS }),
 	admit: async (c, { appId }, requester) => {
-		const app = await c.repositories.registry.getApp(appId) ?? fail(404, 'app not found')
 		const rows = await c.repositories.registry.listAppEnvs(appId)
-		for (const { created_at: createdAt } of [app, ...rows]) assertSettled('the application, or an environment of it,', createdAt)
 		await admitDeletion(requester, appId, async () => {
 			await assertNoExclusiveNamespace(c, appId)
 			await assertNoDevSandboxes(c, rows)
 			await assertRemovable(c, rows)
 		})
 	},
+	admitBefore: ({ appId }, before, requester) =>
+		assertSettled(requester, appId, 'the application, or an environment of it,', [before, ...before.environments]),
 	captureBefore: async (c, { appId }) => {
 		const { registry } = c.repositories
 		const app = await registry.getApp(appId) ?? fail(404, 'app not found')

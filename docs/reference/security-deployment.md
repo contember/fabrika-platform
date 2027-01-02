@@ -391,7 +391,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   go, that the provider's resources and IAM's grants stay, that no backup can be restored afterwards, and the originals a
   move into a data jurisdiction left outside, which no command can erase once the environment is gone. A reserved resource
   name that still exists at the provider, a run that has not ended while any of the environments holds one, and a Worker of a
-  Cloudflare environment on Postgres refuse the request when asked; another Worker is not looked for and keeps running.
+  Cloudflare environment on Postgres refuse the request when asked, as does a registration of the last 10 seconds; another
+  Worker is not looked for and keeps running.
   Whoever holds only `access.request` reads its state, never the result or the application's environments. A policy's is
   seen and decided by an installation administrator only; its write, like a replaced policy's, is an IAM procedure of its
   own (`policies.deleteRequested`, `policies.updateRequested`), which refuses it when the policy changed since (409) and

@@ -174,6 +174,8 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * A kind with `asked` checks in `hold` instead.
 	 */
 	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
+	/** Refuse, when the request is created, a before-state no request may be made for: judged as captured, not as `admit` read it. */
+	readonly admitBefore?: (input: Input, before: Before, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
 	 * in Control, and a role is given only by one who holds what it gives. `before` reads the stored before-state. Checked
@@ -268,6 +270,8 @@ export interface RequestAction {
 	readonly requesterAt?: RequesterAt
 	/** The before-state now, in canonical JSON. */
 	captureBefore(c: RequestActionContext): Promise<string>
+	/** Refuse a request about to be created with this before-state (`RequestKindDefinition.admitBefore`). */
+	admitBefore(beforeJson: string, requester: AuthContext): Promise<void>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
 	describe(beforeJson: string, full: boolean, result: JsonValue | null): ApprovalRequestDescription
 	/** Every category that judges it (`RequestKindDefinition.categories`). */
@@ -351,6 +355,9 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		inputJson: canonicalJson(input),
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
+		admitBefore: async (beforeJson, requester) => {
+			await definition.admitBefore?.(input, definition.before.parse(JSON.parse(beforeJson)), requester)
+		},
 		describe: (beforeJson, full, result) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null, result),
 		categories: (beforeJson) => definition.categories?.(input, definition.before.parse(JSON.parse(beforeJson))) ?? [definition.category],
 		target: () => definition.target?.(input) ?? null,

@@ -189,6 +189,7 @@ export async function createApprovalRequestUseCase(
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
 		refuseRefused(action.categories(beforeJson))
+		await action.admitBefore(beforeJson, c.auth)
 		row = await c.repositories.approvalRequests.create({
 			id,
 			kind: kind.kind,

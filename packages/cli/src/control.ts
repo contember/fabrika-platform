@@ -203,8 +203,8 @@ A protected environment is deleted only by a person signed in to the console: a 
 see what goes, what stays at the provider and what nothing can restore or erase afterwards, and confirm it with a
 passkey. The request is refused when it is asked while a name the environment reserves still exists at the provider,
 while a deploy run has not ended and an environment that goes with it reserves one, while a Worker of an environment on
-Postgres on Cloudflare still exists, and while a workspace sandbox or, for an application, a namespace of its own needs
-it. A Worker without Postgres is not looked for, and keeps running.
+Postgres on Cloudflare still exists, while a workspace sandbox or, for an application, a namespace of its own needs
+it, and in the first 10 seconds after a registration. A Worker without Postgres is not looked for, and keeps running.
 
 \`apps delete --request\` asks the same for an application with every environment it has. There is no direct form here:
 without \`--request\` it is refused.

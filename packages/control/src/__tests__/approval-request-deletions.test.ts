@@ -523,13 +523,34 @@ for (const backend of backends) {
 			test('what was registered a moment ago cannot be asked for, so nothing that takes its name later passes for it', async () => {
 				const w = await world()
 				await w.run(`UPDATE app_envs SET created_at = ? WHERE env = 'prod'`, Math.floor(Date.now() / 1000))
-				expect(await status(ask(w, ENV, prod))).toMatchObject({ status: 409, message: expect.stringContaining('registered a moment ago') })
-				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(409)
+				for (const [kind, input] of [[ENV, prod], [APP, { appId: 'notes' }]] as const) {
+					expect(await status(ask(w, kind, input, OPERATOR))).toMatchObject({ status: 409, message: expect.stringContaining('registered a moment ago') })
+					const told = await status(ask(w, kind, input))
+					expect([told.status, told.message.includes('registered')]).toEqual([409, false])
+				}
 				expect((await status(ask(w, ENV, { appId: 'notes', env: 'stage' }))).status).toBe(200)
 				await w.run('UPDATE app_envs SET created_at = created_at - 60')
 				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(200)
 				await w.run('UPDATE apps SET created_at = ?', Math.floor(Date.now() / 1000))
 				expect((await status(ask(w, APP, { appId: 'notes' }))).status).toBe(409)
+			})
+
+			test('one that took the name while the request was being admitted is as new as it is', async () => {
+				for (const [kind, input, table] of [[ENV, prod, 'app_envs'], [APP, { appId: 'notes' }, 'apps']] as const) {
+					const w = await world()
+					const { registry } = w.db
+					const admitted = registry.listNamespaceResourceClaimsForApp.bind(registry)
+					let replaced = false
+					registry.listNamespaceResourceClaimsForApp = async (...of) => {
+						if (!replaced) await w.run(`UPDATE ${table} SET created_at = ?`, Math.floor(Date.now() / 1000))
+						replaced = true
+						return admitted(...of)
+					}
+					expect((await status(ask(w, kind, input))).status).toBe(409)
+					expect(replaced).toBe(true)
+					await closing?.()
+					closing = null
+				}
 			})
 
 			test('another application that took the name right before the delete stays', async () => {
