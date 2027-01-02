@@ -8,7 +8,7 @@ import { type ContractArtifact, permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
 import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { z } from 'zod'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
@@ -362,18 +362,14 @@ for (const backend of iamAndControl) {
 
 		test('a grant that ended in one place is no role there, for the approver and for the person', async () => {
 			const w = await world()
-			const soon = Math.floor(Date.now() / 1000) + 3
+			const ended = 1
 			for (const who of [w.uma, w.cy]) {
-				await w.provisioning.grants.create({
-					principalId: who.id,
-					app: APP,
-					roleKey: 'editor',
-					scopeType: 'workspace',
-					scopeValues: ['ws-1', 'ws-2'],
-					expiresAt: soon,
-				})
+				const set = { principalId: who.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-1', 'ws-2'], expiresAt: ended }
+				await w.iam.grants.createGrantSet(
+					set,
+					() => ({ requestId: 'r', principalId: who.id, principalLabel: 'test', app: APP, action: 'test', resourceType: 'grant', resourceId: who.id }),
+				)
 			}
-			await Bun.sleep(soon * 1000 - Date.now() + 1000)
 			for (const who of [w.uma, w.cy]) await renewIn(w, who, 'ws-2')
 
 			const beyond = await w.ask({ give: [{ email: 'eve@example.test', role: 'editor', scope: WS('ws-1') }] })
@@ -381,9 +377,9 @@ for (const backend of iamAndControl) {
 			const within = await w.ask({ give: [{ email: 'eve@example.test', role: 'editor', scope: WS('ws-2') }] })
 			expect((await w.decide(within.id, w.uma)).state).toBe('executed')
 
-			const ended = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-1') }] })
-			expect(JSON.stringify(await w.shownTo(w.ada, ended.id))).toContain(`editor in workspace ws-1 until ${new Date(soon * 1000).toISOString()}, ws-2`)
-			expect((await w.decide(ended.id, w.ada)).state).toBe('failed')
+			const there = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-1') }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, there.id))).toContain(`editor in workspace ws-1 until ${new Date(ended * 1000).toISOString()}, ws-2`)
+			expect((await w.decide(there.id, w.ada)).state).toBe('failed')
 			const held = await w.ask({ give: [{ email: 'cy@example.test', role: 'editor', scope: WS('ws-2') }] })
 			expect((await w.decide(held.id, w.ada)).state).toBe('executed')
 		})
@@ -564,22 +560,23 @@ for (const backend of iamAndControl) {
 
 		test('a person who changed while the request ran gets nothing of what comes after', async () => {
 			type World = Awaited<ReturnType<typeof world>>
-			const meanwhile: readonly { readonly changes: Record<string, JsonValue>; readonly change: (w: World, dan: Person) => Promise<unknown> }[] = [
+			const meanwhile: readonly {
+				readonly changes: (email: string) => Record<string, JsonValue>
+				readonly change: (w: World, dan: Person) => Promise<unknown>
+			}[] = [
 				{
-					changes: { accounts: [{ email: 'dan@example.test', to: 'enabled' }] },
+					changes: (email) => ({ accounts: [{ email, to: 'enabled' }] }),
 					change: (w, dan) => w.iam.grants.createGrant({ principalId: dan.id, app: 'other@prod', roleKey: 'admin' }),
 				},
-				{ changes: { give: [{ email: 'dan@example.test', role: 'staff' }] }, change: (w, dan) => w.iam.principals.enablePrincipal(dan.id) },
-				{ changes: { give: [{ email: 'dan@example.test', role: 'staff' }] }, change: (w, dan) => w.give(dan, 'editor', 'ws-9') },
+				{ changes: (email) => ({ give: [{ email, role: 'staff' }] }), change: (w, dan) => w.iam.principals.enablePrincipal(dan.id) },
+				{ changes: (email) => ({ give: [{ email, role: 'staff' }] }), change: (w, dan) => w.give(dan, 'editor', 'ws-9') },
 				// A role this request gives only later is another person's too.
 				{
-					changes: {
-						give: [{ email: 'dan@example.test', role: 'staff' }, { email: 'dan@example.test', role: 'editor', scope: WS('ws-9') }],
-					},
+					changes: (email) => ({ give: [{ email, role: 'staff' }, { email, role: 'editor', scope: WS('ws-9') }] }),
 					change: (w, dan) => w.give(dan, 'editor', 'ws-9'),
 				},
 				{
-					changes: { change: [{ email: 'dan@example.test', role: 'support', to: { role: 'staff' } }] },
+					changes: (email) => ({ change: [{ email, role: 'support', to: { role: 'staff' } }] }),
 					change: (w, dan) =>
 						w.iam.membership.openInvitation({
 							tokenHash: 'late',
@@ -592,12 +589,15 @@ for (const backend of iamAndControl) {
 						}),
 				},
 			]
-			for (const { changes, change } of meanwhile) {
-				const w = await world()
-				const dan = await w.fixture.person('dan')
+			const w = await world()
+			for (const [index, { changes, change }] of meanwhile.entries()) {
+				const dan = await w.fixture.person(`dan-${index}`)
 				await w.give(dan, 'support')
 				await w.iam.principals.disablePrincipal(dan.id)
-				const request = await w.ask({ invite: [{ email: 'new@example.test', affiliation: 'internal' }], ...changes })
+				const request = await w.ask({
+					invite: [{ email: `new-${index}@example.test`, affiliation: 'internal' }],
+					...changes(`dan-${index}@example.test`),
+				})
 				const ada = await w.person(w.ada)
 				const { iamApprover } = ada
 				if (iamApprover === undefined) throw new Error('no approver')
@@ -614,8 +614,6 @@ for (const backend of iamAndControl) {
 				expect((await w.decide(request.id, w.ada, during)).state).toBe('failed')
 				expect((await w.shownTo(w.ada, request.id)).error).toContain('changed in IAM since it was approved')
 				expect(await w.rolesOf(dan)).not.toContain('staff')
-				await closing?.()
-				closing = null
 			}
 		})
 
@@ -669,38 +667,37 @@ for (const backend of iamAndControl) {
 		})
 
 		test('a role given meanwhile is not reported as taken away', async () => {
+			const w = await world()
 			for (const held of ['support', null]) {
-				const w = await world()
-				if (held !== null) await w.give(w.cy, held)
+				const [who, email] = held === null ? [w.eve, 'eve@example.test'] : [w.cy, 'cy@example.test']
+				if (held !== null) await w.give(who, held)
 				const request = await w.ask({
-					invite: [{ email: 'new@example.test', affiliation: 'internal' }],
-					remove: [{ email: 'cy@example.test', ...(held === null ? { role: 'staff' } : {}) }],
+					invite: [{ email: `new-${held}@example.test`, affiliation: 'internal' }],
+					remove: [{ email, ...(held === null ? { role: 'staff' } : {}) }],
 				})
 				const ada = await w.person(w.ada)
 				const { iamApprover } = ada
 				if (iamApprover === undefined) throw new Error('no approver')
 				const invite = async (input: Parameters<typeof iamApprover.invite>[0]) => {
 					await iamApprover.invite(input)
-					await w.give(w.cy, 'staff')
+					await w.give(who, 'staff')
 				}
 				expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, invite } })).state).toBe('failed')
-				expect(await w.rolesOf(w.cy)).toEqual(['staff'])
+				expect(await w.rolesOf(who)).toEqual(['staff'])
 				if (held !== null) {
 					expect((await w.shownTo(w.ada, request.id)).error).toContain('1 of the 1 roles it takes away are gone already')
 					// The same for one that is interrupted: what it took is gone, and the new role is still there.
-					await w.give(w.cy, 'support')
-					const again = await w.ask({ remove: [{ email: 'cy@example.test' }] })
+					await w.give(who, 'support')
+					const again = await w.ask({ remove: [{ email }] })
 					const deleteGrant = async (input: Parameters<typeof iamApprover.deleteGrant>[0]) => {
 						await iamApprover.deleteGrant(input)
-						if ((await w.rolesOf(w.cy)).length > 0) return null
-						await w.give(w.cy, 'editor', 'ws-5')
+						if ((await w.rolesOf(who)).length > 0) return null
+						await w.give(who, 'editor', 'ws-5')
 						throw new Error('the answer was lost')
 					}
 					await w.decide(again.id, w.ada, { ...ada, iamApprover: { ...iamApprover, deleteGrant } })
 					expect((await settled(w, again.id)).state).toBe('failed')
 				}
-				await closing?.()
-				closing = null
 			}
 		})
 
@@ -723,11 +720,15 @@ for (const backend of iamAndControl) {
 
 		test('what was done stays without a warning once the role it gave has ended', async () => {
 			const w = await world()
-			const expiresAt = Math.floor(Date.now() / 1000) + 3
+			const expiresAt = Math.floor(Date.now() / 1000) + 3600
 			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff', expiresAt }] })
 			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
-			await Bun.sleep(expiresAt * 1000 - Date.now() + 1000)
-			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).not.toContain('nothing is done')
+			setSystemTime((expiresAt + 1) * 1000)
+			try {
+				expect(JSON.stringify(await w.shownTo(w.ada, request.id))).not.toContain('nothing is done')
+			} finally {
+				setSystemTime()
+			}
 		})
 
 		test('an account that was already so is read again, and one changed back is not reported done', async () => {
@@ -763,14 +764,14 @@ for (const backend of iamAndControl) {
 				}
 			}
 			const later = (w: World, id: string) => w.give({ id }, 'staff')
-			for (const who of ['cy@example.test', 'new@example.test', 'changed']) {
-				for (const meanwhile of [widen, later]) {
-					const w = await world()
-					const email = who === 'changed' ? 'cy@example.test' : who
-					await w.give(w.eve, 'support')
-					if (who === 'changed') await w.give(w.cy, 'support')
+			const w = await world()
+			for (const who of ['known', 'invited', 'changed']) {
+				for (const [index, meanwhile] of [widen, later].entries()) {
+					const email = `${who}-${index}@example.test`
+					const person = who === 'invited' ? null : await w.fixture.person(`${who}-${index}`)
+					if (person !== null && who === 'changed') await w.give(person, 'support')
 					const request = await w.ask({
-						...(who === 'new@example.test' ? { invite: [{ email, affiliation: 'internal' }] } : {}),
+						...(who === 'invited' ? { invite: [{ email, affiliation: 'internal' }] } : {}),
 						...(who === 'changed'
 							? { give: [first(email)], change: [{ email, role: 'support', to: { role: 'staff' } }] }
 							: { give: [first(email), { email, role: 'staff' }] }),
@@ -786,8 +787,6 @@ for (const backend of iamAndControl) {
 					}
 					expect((await w.decide(request.id, w.ada, { ...ada, iamApprover: { ...iamApprover, createGrant } })).state).toBe('failed')
 					expect((await w.shownTo(w.ada, request.id)).error).toMatch(/changed in IAM since it was approved|differently than the request invited them/)
-					await closing?.()
-					closing = null
 				}
 			}
 		})
@@ -805,11 +804,10 @@ for (const backend of iamAndControl) {
 			expect((await w.decide(request.id, w.ada)).state).toBe('failed')
 			expect(await w.byEmail('new@partner.test')).toBeNull()
 
-			await closing?.()
-			const other = await world()
-			const rolesAt = async (app: string) => (await other.iamGrants.rolesAt(app)).map((role) => ({ ...role, member: { scope: 'project' } }))
-			const iamGrants = { ...other.iamGrants, rolesAt }
-			const inside = await createApprovalRequestUseCase({ ...other.agent, iamGrants }, {
+			await w.publish(CONTRACT)
+			const rolesAt = async (app: string) => (await w.iamGrants.rolesAt(app)).map((role) => ({ ...role, member: { scope: 'project' } }))
+			const iamGrants = { ...w.iamGrants, rolesAt }
+			const inside = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, {
 				kind: 'people',
 				input: {
 					appId: 'notes',
@@ -818,8 +816,8 @@ for (const backend of iamAndControl) {
 					give: [{ email: 'new@example.test', role: 'editor', scope: WS('ws-1') }],
 				},
 			})
-			expect((await other.decide(inside.id, other.ada, { ...await other.person(other.ada), iamGrants })).state).toBe('failed')
-			expect(await other.byEmail('new@example.test')).toBeNull()
+			expect((await w.decide(inside.id, w.ada, { ...await w.person(w.ada), iamGrants })).state).toBe('failed')
+			expect(await w.byEmail('new@example.test')).toBeNull()
 		})
 
 		test('a role that gives less in IAM than the page says is not given either', async () => {
@@ -995,27 +993,31 @@ for (const backend of iamAndControl) {
 			expect(await w.db.approvalRequests.listPending(100)).toEqual([])
 		})
 
-		test('an environment that refuses roles to agents, or whose grants wait for a second administrator, refuses it', async () => {
-			const give = { give: [{ email: 'cy@example.test', role: 'staff' }] }
-			const refusing = await world({ ...STRICT_POLICY, 'agent-grants': 'refuse' })
-			expect((await status(refusing.ask(give))).status).toBe(403)
-			await closing?.()
-			const waiting = await world({ ...STRICT_POLICY, grants: 'person' })
-			expect(await status(waiting.ask(give))).toMatchObject({ status: 409 })
-			// An invitation gives nothing at the environment, so nothing of it waits there.
-			expect((await status(waiting.ask({ invite: [{ email: 'new@example.test', affiliation: 'internal' }] }))).status).toBe(200)
+		test('an environment that refuses roles to agents refuses it', async () => {
+			const w = await world({ ...STRICT_POLICY, 'agent-grants': 'refuse' })
+			expect((await status(w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] }))).status).toBe(403)
 		})
 
-		test('it waits for a person where nothing else does: an unprotected environment, and agent-grants off', async () => {
-			for (const [policy, protectedEnv] of [[STRICT_POLICY, false], [{ ...STRICT_POLICY, 'agent-grants': 'off' }, true]] as const) {
+		test('an environment whose grants wait for a second administrator refuses it', async () => {
+			const w = await world({ ...STRICT_POLICY, grants: 'person' })
+			expect(await status(w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] }))).toMatchObject({ status: 409 })
+			// An invitation gives nothing at the environment, so nothing of it waits there.
+			expect((await status(w.ask({ invite: [{ email: 'new@example.test', affiliation: 'internal' }] }))).status).toBe(200)
+		})
+
+		for (
+			const [where, policy, protectedEnv] of [
+				['in an unprotected environment', STRICT_POLICY, false],
+				['with agent-grants off', { ...STRICT_POLICY, 'agent-grants': 'off' }, true],
+			] as const
+		) {
+			test(`it waits for a person where nothing else does: ${where}`, async () => {
 				const w = await world(policy, protectedEnv)
 				const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
 				expect(request.state).toBe('pending')
 				expect(await w.rolesOf(w.cy)).toEqual([])
-				await closing?.()
-				closing = null
-			}
-		})
+			})
+		}
 
 		test('a failure in the middle stops the rest, says what was done, and a second approval runs nothing again', async () => {
 			const w = await world()
@@ -1092,12 +1094,12 @@ for (const backend of iamAndControl) {
 		})
 
 		test('one write without its record settles that entry alone, and nothing after it is claimed or told', async () => {
-			for (const held of [false, true]) {
-				const w = await world()
-				if (held) await w.give(w.cy, 'staff')
+			const w = await world()
+			await w.give(w.cy, 'staff')
+			for (const name of ['eve', 'cy']) {
 				const request = await w.ask({
-					invite: [{ email: 'new@example.test', affiliation: 'internal' }],
-					give: [{ email: 'cy@example.test', role: 'staff' }],
+					invite: [{ email: `new-${name}@example.test`, affiliation: 'internal' }],
+					give: [{ email: `${name}@example.test`, role: 'staff' }],
 				})
 				const ada = await w.person(w.ada)
 				const { iamApprover } = ada
@@ -1118,8 +1120,6 @@ for (const backend of iamAndControl) {
 					result: { steps: [{ step: 'invite', outcome: 'done' }, { step: 'give', outcome: 'not-started' }] },
 				})
 				expect((await w.shownTo(w.ada, request.id)).error).toStartWith('Control stopped before the next step')
-				await closing?.()
-				closing = null
 			}
 		})
 
@@ -1149,11 +1149,12 @@ for (const backend of iamAndControl) {
 		})
 
 		test('everything of a person that stops halfway says how much is gone', async () => {
+			const w = await world()
 			for (const settling of [false, true]) {
-				const w = await world()
-				await w.give(w.cy, 'staff')
-				await w.give(w.cy, 'support')
-				const request = await w.ask({ remove: [{ email: 'cy@example.test' }] })
+				const [who, email] = settling ? [w.eve, 'eve@example.test'] : [w.cy, 'cy@example.test']
+				await w.give(who, 'staff')
+				await w.give(who, 'support')
+				const request = await w.ask({ remove: [{ email }] })
 				const cut = await cutFrom(w, w.ada, 1)
 				const { iamApprover } = cut
 				if (iamApprover === undefined) throw new Error('no approver')
@@ -1170,9 +1171,7 @@ for (const backend of iamAndControl) {
 				await w.decide(request.id, w.ada, refusing)
 				await w.sweep()
 				expect((await w.shownTo(w.ada, request.id)).error).toContain('1 of the 2 roles it takes away are gone already')
-				expect(await w.rolesOf(w.cy)).toHaveLength(1)
-				await closing?.()
-				closing = null
+				expect(await w.rolesOf(who)).toHaveLength(1)
 			}
 		})
 

@@ -48,12 +48,14 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 		const admin = await f.person('admin')
 		await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 		const cy = await f.person('cy')
-		const soon = Math.floor(Date.now() / 1000) + 3
-		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: soon }
-		expect((await f.adminRpc('grants.create', set)).status).toBe(200)
+		const ended = 1
+		const set = { principalId: cy.id, app: APP, roleKey: 'editor', scopeType: 'workspace', scopeValues: ['ws-2', 'ws-1'], expiresAt: ended }
+		await repositories.grants.createGrantSet(
+			set,
+			() => ({ requestId: 'r', principalId: cy.id, principalLabel: 'test', app: APP, action: 'test', resourceType: 'grant', resourceId: cy.id }),
+		)
 		const read = async () => (await consoleRpc(f, admin.id, 'grants.atApp', { app: APP })).body
 		expect(JSON.stringify(await read())).not.toContain('valueExpiresAt')
-		await Bun.sleep(soon * 1000 - Date.now() + 1000)
 		await repositories.membership.grantMembershipRole({
 			app: APP,
 			principalId: cy.id,
@@ -61,7 +63,7 @@ function grantsAtAppSuite(repositoriesOf: () => IamRepositories): void {
 			scope: { type: 'workspace', value: 'ws-2' },
 			grantedBy: admin.id,
 		})
-		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [soon, null] }
+		const ends = { scopeValues: ['ws-1', 'ws-2'], expiresAt: null, valueExpiresAt: [ended, null] }
 		expect(await read()).toMatchObject({ result: { items: [ends] } })
 		expect((await consoleRpc(f, admin.id, 'principals.get', { principalId: cy.id })).body).toMatchObject({ result: { grants: [ends] } })
 	})
