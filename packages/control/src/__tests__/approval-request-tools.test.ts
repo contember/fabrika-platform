@@ -194,7 +194,7 @@ describe('serving tools as an approval request', () => {
 		const off = await w.page((await w.ask('off')).id)
 		expect(off).toContain('Stop serving')
 		expect(off).toContain('get_task')
-		expect(off).toContain('the proxy is published again')
+		expect(off).toContain('Control tries to publish the proxy again')
 		expect(off).toContain('that ends once this takes effect')
 	})
 
@@ -204,7 +204,7 @@ describe('serving tools as an approval request', () => {
 			const page = await w.page((await w.ask(mcp)).id)
 			expect(page).toContain('Until then the proxy serves what the last deploy published')
 			expect(page).toContain('an earlier one may still run and serve its own')
-			expect(page).not.toContain('published again')
+			expect(page).not.toContain('publish the proxy again')
 			expect(page.includes('only a deploy of prod brings what is served in line')).toBe(mcp === 'off')
 		}
 	})
@@ -270,7 +270,7 @@ describe('serving tools as an approval request', () => {
 			expect([ended.state, await w.mode()]).toEqual(['executed', 'off'])
 			const again = await w.page((await w.ask('off')).id)
 			expect(again).toContain('the tools may go on being served')
-			for (const untrue of ['published again', 'only a deploy of prod brings']) expect(again).not.toContain(untrue)
+			for (const untrue of ['publish the proxy again', 'only a deploy of prod brings']) expect(again).not.toContain(untrue)
 			expect(JSON.stringify(ended.result).includes('did not see the proxy take it over')).toBe(namespace)
 		}
 	})
@@ -342,7 +342,12 @@ describe('serving tools as an approval request', () => {
 		expect((await w.decide(id)).state).toBe('unknown')
 		await w.sweep()
 		const settled = await w.read(id)
-		expect([settled.state, JSON.stringify(settled.result).includes('reconcile the deployment namespace apps-prod')]).toEqual(['executed', true])
+		expect([
+			settled.state,
+			JSON.stringify(settled.result).includes(
+				'The page of the deployment namespace apps-prod offers what it needs: an unconfirmed update is finished first',
+			),
+		]).toEqual(['executed', true])
 		expect((await w.read(id, AGENT)).result).toBeUndefined()
 
 		const later = await w.ask('off')

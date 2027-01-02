@@ -118,7 +118,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 		}
 		const warning = row.namespace_id === null
 			? undefined
-			: `It was set, but Control did not see the proxy take it over: reconcile the deployment namespace ${row.namespace_id}`
+			: `It was set, but Control did not see the proxy take it over, so it may not be in force. The page of the deployment namespace ${row.namespace_id} offers what it needs: an unconfirmed update is finished first, otherwise it is reconciled`
 		return { state: 'executed', result: { ...input, ...(warning === undefined ? {} : { warning }) } }
 	},
 	describe: ({ appId, env, mcp }, before) => {
@@ -152,7 +152,9 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 				value: ownText(
 					before.dev
 						? 'a workspace that does not run now serves its tools once it does'
-						: 'these are the tools of the version published last. Where its deploy failed, an earlier one may still run and serve its own',
+						: `${
+							stuck ? '' : 'these are the tools of the version published last. '
+						}Where the deploy of the version published last failed, an earlier one may still run and serve its own`,
 				),
 			},
 		]
@@ -222,7 +224,7 @@ export const setToolsKind = requestKind<z.infer<typeof setToolsInput>, z.infer<t
 							? [ownText(
 								before.namespaceId === null
 									? `It was set so already when this was asked, and approving changes nothing: only a deploy of ${env} brings what is served in line`
-									: 'It was set so already when this was asked. Approved, the proxy is published again, which helps where it did not take the setting over',
+									: 'It was set so already when this was asked. Approved, Control tries to publish the proxy again, which helps where it did not take the setting over',
 							)]
 							: []),
 					],
