@@ -114,6 +114,10 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.input(principalIdInput.extend({ approvalRequest: approvalRequestSchema.optional() }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.promotePrincipal(context(ctx), input)),
+		accountReach: t.procedure
+			.input(z.object({ email: nonEmpty }))
+			.require(ADMIN_ACTION)
+			.query(({ ctx, input }) => adminUseCases.accountReach(context(ctx), input)),
 		// Permanent, so an installation administrator's alone, as promotion is.
 		erase: t.procedure
 			.input(principalIdInput)

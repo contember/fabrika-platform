@@ -23,11 +23,13 @@ import { type GrantChangeRequest, grantsWait, requestGrantChange } from './grant
 import {
 	appField,
 	approvalRequestOf,
+	grantEnds,
 	grantIdOf,
 	grantPatterns,
 	grantSets,
 	parseRoleOrInline,
 	parseScope,
+	placesOf,
 	RoleKnownCache,
 	toGrantDto,
 } from './grant-support'
@@ -219,7 +221,7 @@ export async function deleteGrantUseCase(c: AdminContext, input: DeleteGrantInpu
 export async function listGrantsAtAppUseCase(c: AdminContext, input: AppInput): Promise<AppGrantsDto> {
 	requireManagedApp(c, input.app)
 	const rows = await c.services.repositories.grants.listGrantsAtApp(input.app, MAX_APP_GRANT_ROWS + 1)
-	const items = grantSets(rows.slice(0, MAX_APP_GRANT_ROWS)).flatMap((set) => {
+	const items = grantSets(rows.slice(0, MAX_APP_GRANT_ROWS)).map(placesOf).flatMap((set) => {
 		const [first] = set
 		if (first === undefined) return []
 		const principal = {
@@ -235,7 +237,7 @@ export async function listGrantsAtAppUseCase(c: AdminContext, input: AppInput): 
 			permissions: first.permissions === null ? null : parseStoredPermissions(first.permissions),
 			scopeType: first.scope_type,
 			scopeValues: scopeValuesOf(set),
-			expiresAt: set.some((row) => row.expires_at === null) ? null : Math.max(...set.flatMap((row) => row.expires_at ?? [])),
+			...grantEnds(set),
 		}]
 	})
 	return { items, more: rows.length > MAX_APP_GRANT_ROWS }

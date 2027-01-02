@@ -1,4 +1,6 @@
 import {
+	type AccountReachDto,
+	type AccountReachInput,
 	type CursorList,
 	ERASE_AFTER_DISABLED_SECONDS,
 	IAM_FEATURES,
@@ -297,6 +299,20 @@ export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdI
 	}
 	return { principalId: id }
 }
+
+/** What an account of the mailbox brings beside its grants: asked before a person is invited or enabled. */
+export async function accountReachUseCase(c: AdminContext, input: AccountReachInput): Promise<AccountReachDto> {
+	const mailbox = normalizeEmailIdentity(input.email)
+	const user = await c.services.repositories.passwords.lookupActionUser(mailbox)
+	// An unknown mailbox is asked about too, so that how long the answer takes does not tell it from a known one.
+	const reach = await issuedKeysReach(c.services, user.status === 'found' ? user.principal.id : NO_PRINCIPAL, { kind: 'all' })
+	return {
+		bootstrap: c.services.config.bootstrapAdmins.has(mailbox),
+		issuedKeysAt: [...new Set(reach.map(({ app }) => app))].sort((a, b) => (a ?? '').localeCompare(b ?? '')),
+	}
+}
+
+const NO_PRINCIPAL = 'nobody'
 
 /** Whether the user's mailbox is listed in `IAM_BOOTSTRAP_ADMINS`: internal, it is an installation admin. */
 function bootstrapMailbox(c: AdminContext, row: PrincipalRow): boolean {

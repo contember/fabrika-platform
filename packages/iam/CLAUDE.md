@@ -573,6 +573,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   disabled one too), since a key, a workload and a share link open no session.
   `grants.atApp` names who holds what at ONE application, ended grants and disabled principals included, to who administers
   it (`requireManagedApp`), and answers for an application IAM has no schema of: what an earlier one of that id left.
+  `valueExpiresAt` of a grant says when each of its places ends where a renewal set them apart: judge what a grant gives in a
+  place by it, never by `expiresAt`, the latest of them. `principals.accountReach` (`iam.admin`) says what an account of a
+  mailbox brings beside its grants: the installation by `IAM_BOOTSTRAP_ADMINS`, and the keys it issued for others.
   `apps.list` marks each platform audience `installation: true`. `user-admin.test.ts` is the witness, on
   both engines.
 - **A MEMBERSHIP WRITE SPENDS A DELEGATION GRANT** (`delegation_grants`, ADR-0022 rule 6). IAM issues

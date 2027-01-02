@@ -165,9 +165,11 @@ function grantRequestSuite(backend: () => Backend): void {
 		expect((await w.gate(false)).status).toBe(200)
 		expect((await w.call(w.ada, 'principals.invite', { email: 'invited-by-request@example.test', affiliation: 'internal', approvalRequest })).status)
 			.toBe(200)
+		const outsider = await w.f.repositories.principals.inviteUser('outsider@partner.test', 'outsider@partner.test', undefined, 'external')
 		const carried: readonly (readonly [string, string, Record<string, unknown>])[] = [
 			['iam.grant.update', 'grants.update', { id: grantId, roleKey: 'staff', expiresAt: 1_900_000_000 }],
 			['iam.grant.revoke', 'grants.delete', { id: grantId }],
+			['iam.principal.promote', 'principals.promote', { principalId: outsider.id }],
 			['iam.principal.disable', 'principals.update', { principalId: w.grantee.id, disabled: true }],
 		]
 		for (const [, method, input] of carried) {

@@ -98,6 +98,11 @@ export interface GrantDto {
 	app: string | null
 	grantedBy: string | null
 	expiresAt: number | null
+	/**
+	 * When each of `scopeValues` ends, in their order; absent where all end with `expiresAt`, which is otherwise the
+	 * latest of them. What the grant gives in one place ends with that place's own.
+	 */
+	valueExpiresAt?: (number | null)[]
 	createdAt: number
 	/** True when `roleKey` is set but no longer resolves to a known role (zero perms). */
 	dangling: boolean
@@ -269,6 +274,8 @@ export interface AppGrantDto {
 	scopeType: string | null
 	scopeValues: string[] | null
 	expiresAt: number | null
+	/** As `GrantDto.valueExpiresAt`. */
+	valueExpiresAt?: (number | null)[]
 }
 
 export interface AppGrantsDto {
@@ -782,6 +789,18 @@ export interface PromotePrincipalInput extends PrincipalIdInput {
 	approvalRequest?: GrantApprovalRequestRef
 }
 
+export interface AccountReachInput {
+	email: string
+}
+
+/** What an account of a mailbox brings beside its grants, whether IAM knows the mailbox yet or not. */
+export interface AccountReachDto {
+	/** Listed in `IAM_BOOTSTRAP_ADMINS`: internal and enabled, the person administers the installation. */
+	bootstrap: boolean
+	/** Where the live keys they issued for others act, which hold nothing while they are disabled; null for everywhere. */
+	issuedKeysAt: (string | null)[]
+}
+
 export interface AppInput {
 	app: string
 }
@@ -1102,6 +1121,8 @@ export interface IamAdminRpcContract {
 		 * an installation admin. There is no way back; promoting an internal principal is a 409.
 		 */
 		promote: RpcProcedure<PromotePrincipalInput, PrincipalListItem>
+		/** What inviting or enabling a person gives beside their grants, for the page that asks for it. */
+		accountReach: RpcProcedure<AccountReachInput, AccountReachDto>
 		/**
 		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
 		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in
