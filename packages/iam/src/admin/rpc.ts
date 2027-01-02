@@ -298,7 +298,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.updatePolicy(context(ctx), input)),
 		delete: t.procedure
-			.input(z.object({ app: nonEmpty, key: nonEmpty }))
+			.input(z.object({ app: nonEmpty, key: nonEmpty, expected: z.object(policy).optional(), approvalRequest: approvalRequestSchema.optional() }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.deletePolicy(context(ctx), input)),
 	}),

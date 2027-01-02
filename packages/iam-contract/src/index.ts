@@ -922,9 +922,12 @@ export interface UpdatePolicyInput {
 	approvalRequest?: GrantApprovalRequestRef
 }
 
-export interface PolicyIdInput {
+export interface DeletePolicyInput {
 	app: string
 	key: string
+	/** The policy as the caller read it: one that is not stored so is not deleted (409). */
+	expected?: UpdatePolicyRequest
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface ApiKeyIdInput {
@@ -1306,7 +1309,7 @@ export interface IamAdminRpcContract {
 		list: RpcProcedure<AppInput, ListResponse<PolicyDto>>
 		create: RpcProcedure<CreatePolicyInput, PolicyDto>
 		update: RpcProcedure<UpdatePolicyInput, PolicyDto>
-		delete: RpcProcedure<PolicyIdInput, OkResponse>
+		delete: RpcProcedure<DeletePolicyInput, OkResponse>
 	}
 	apiKeys: {
 		list: RpcProcedure<ListApiKeysInput, CursorList<ApiKeyDetail>>

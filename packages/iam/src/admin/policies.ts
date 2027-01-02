@@ -1,6 +1,14 @@
 import { isActionAllowed } from '@fabrika/auth-core'
 
-import { type AppInput, type CreatePolicyInput, type OkResponse, type PolicyDto, type UpdatePolicyInput } from '@fabrika/iam-contract'
+import {
+	type AppInput,
+	type CreatePolicyInput,
+	type DeletePolicyInput,
+	type OkResponse,
+	type PolicyDto,
+	type UpdatePolicyInput,
+	type UpdatePolicyRequest,
+} from '@fabrika/iam-contract'
 import { contractPatternsProblem } from '../contract-rules'
 import { CHANGED_POLICY, RefusedWriteError, type RoleRow } from '../db'
 import { BUILTIN_ROLES } from '../roles'
@@ -104,6 +112,11 @@ export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyIn
 	))
 }
 
+/** Whether the policy is stored as the caller read it. */
+const isStoredAs = (row: RoleRow, expected: UpdatePolicyRequest): boolean =>
+	row.name === expected.name && (row.description ?? '') === (expected.description ?? '')
+	&& JSON.stringify(rolePermissions(row.permissions)) === JSON.stringify(expected.permissions)
+
 /** Update a custom policy. Rejects if the key is missing or is an origin='app' role. */
 export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyInput): Promise<PolicyDto> {
 	const { app, key, policy: body } = input
@@ -114,12 +127,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 	if (existing?.origin !== 'custom') {
 		return input.expected === undefined ? fail(404, 'custom policy not found') : fail(409, CHANGED_POLICY)
 	}
-	if (
-		input.expected !== undefined && !(existing.name === input.expected.name && (existing.description ?? '') === (input.expected.description ?? '')
-			&& JSON.stringify(rolePermissions(existing.permissions)) === JSON.stringify(input.expected.permissions))
-	) {
-		return fail(409, CHANGED_POLICY)
-	}
+	if (input.expected !== undefined && !isStoredAs(existing, input.expected)) return fail(409, CHANGED_POLICY)
 	const parsed = await parsePolicyBody(c, app, body, false)
 	if (!parsed.ok) {
 		return fail(400, parsed.message)
@@ -140,19 +148,27 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 }
 
 /** Delete a custom policy. Refuses to delete an origin='app' (reconciled) role. */
-export async function deletePolicyUseCase(c: AdminContext, input: { app: string; key: string }): Promise<OkResponse> {
-	const { app, key } = input
+export async function deletePolicyUseCase(c: AdminContext, input: DeletePolicyInput): Promise<OkResponse> {
+	const { app, key, expected } = input
 	if (!(await knownApps(c)).includes(app)) {
 		return fail(404, 'unknown app')
 	}
 	const existing = await c.services.repositories.appSchema.getRole(app, key)
 	if (existing?.origin !== 'custom') {
-		return fail(404, 'custom policy not found')
+		return expected === undefined ? fail(404, 'custom policy not found') : fail(409, CHANGED_POLICY)
 	}
-	await c.services.repositories.appSchema.deleteRole(
+	if (expected !== undefined && !isStoredAs(existing, expected)) return fail(409, CHANGED_POLICY)
+	const deleted = await c.services.repositories.appSchema.deleteRole(
 		app,
 		key,
-		adminEvent(c, { action: 'iam.policy.delete', resourceType: 'policy', resourceId: `${app}/${key}`, metadata: { app, key } }),
+		adminEvent(c, {
+			action: 'iam.policy.delete',
+			resourceType: 'policy',
+			resourceId: `${app}/${key}`,
+			metadata: { app, key, ...approvalRequestOf(input) },
+		}),
+		expected === undefined ? undefined : existing,
 	)
+	if (!deleted && expected !== undefined) return fail(409, CHANGED_POLICY)
 	return { ok: true }
 }
