@@ -168,21 +168,31 @@ export const createZeropsNamespaceOperator = (
 		presets: ZEROPS_NAMESPACE_PRESETS,
 		publicAccess: { choices: ZEROPS_NAMESPACE_PUBLIC_ACCESS, installation: options.installationPublicAccess ?? null },
 		plan,
-		planAdoption(input, resource) {
-			const projectId = resource.trim()
-			if (projectId === '') throw new Error('Zerops namespace adoption takes the id of the project it takes over')
-			const planned = plan(input)
-			const named = parsePlanOptions(input.options).projectName
-			// An adopted project keeps its own name, so the plan's default for a created one does not apply.
-			const target: ZeropsNamespaceTarget = {
-				...decodeEnvelope(planned.namespace.target),
-				projectName: named ?? input.id,
-				managed: false,
-				projectId,
-				ready: false,
-			}
-			const namespace: ProviderDeploymentNamespace = { ...planned.namespace, target: envelope(target) }
-			return { namespace, presentation: namespacePresentation(namespace, target) }
+		adoption: {
+			effect: 'the Zerops project must hold a service `proxy` already, and with the preset `cheap` a shared `postgres`. Fabrika deploys its own '
+				+ 'proxy in place of what `proxy` runs, so whatever is reached through it now stops being served. The database stays with its data, '
+				+ 'and every application placed here later shares it',
+			plan(input, resource) {
+				const projectId = resource.trim()
+				if (projectId === '') throw new Error('Zerops namespace adoption takes the id of the project it takes over')
+				const planned = plan(input)
+				const named = parsePlanOptions(input.options).projectName
+				// An adopted project keeps its own name, so the plan's default for a created one does not apply.
+				const target: ZeropsNamespaceTarget = {
+					...decodeEnvelope(planned.namespace.target),
+					projectName: named ?? input.id,
+					managed: false,
+					projectId,
+					ready: false,
+				}
+				const namespace: ProviderDeploymentNamespace = { ...planned.namespace, target: envelope(target) }
+				return { namespace, presentation: namespacePresentation(namespace, target) }
+			},
+			resourceOf(target) {
+				const { payload } = target
+				if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined
+				return typeof payload['projectId'] === 'string' ? payload['projectId'] : undefined
+			},
 		},
 		present(namespace) {
 			return namespacePresentation(namespace, decodeEnvelope(namespace.target))

@@ -439,11 +439,12 @@ checks the approver as it does today.
   environment's contract declares, or a dev environment's workspaces each declare, and says whose model reads the answers.
   Another tool deployed meanwhile closes the request `stale`.
 - **A deployment namespace** (`namespaces.create`, `namespaces.adopt`, `namespaces.update`) is asked for an application's
-  environment, neither of which need exist before the first two, and carried out with a global `namespace.manage`. The
+  environment, neither of which need exist before the first two (only an application it is exclusive to), and carried out with a global `namespace.manage`. The
   request carries the options of a plan, never a provider target: Control plans it, so the proxy, the one enforcement point
   (ADR-0022), is always the installation's own. A change reaches every application in the namespace, so the page names them
   and the strictest of their settings judges it; one that joined or left meanwhile closes the request `stale`. A resource
-  that a namespace or an environment here names already cannot be taken over.
+  that a namespace or an environment here lives in already cannot be taken over, and the page says, in the provider's words,
+  what a takeover does to what the resource holds.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

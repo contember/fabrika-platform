@@ -267,8 +267,9 @@ and, for a takeover, the provider's id of what exists. Never a target: one could
 proxy is the only enforcement point. Control plans the target when it is asked and again at execution, and a different
 plan closes the request. Both are asked for an application and its environment, which need not exist yet, so an agent
 prepares the place first and the registration after it. The page says what the provider creates and charges for, that the
-id of a removed namespace takes over what it left, and, of a takeover, that Control looked at nothing in it. A resource a
-namespace or an environment here already names is refused.
+id of a removed namespace takes over what it left, and, of a takeover, what it does to what the resource holds (on Zerops
+the running `proxy` is replaced) and that Control looked at nothing in it. A resource a namespace or an environment here
+already lives in is refused.
 
 `namespaces.update` carries only the fields that change, and is asked by an application that has its environment in the
 namespace. Everyone there is reached, so the page names every application and the strictest settings among them decide.

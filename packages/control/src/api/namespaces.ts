@@ -921,11 +921,11 @@ export async function planNamespaceUseCase(
 	const capabilities = c.provider.namespaces
 	const operator = capabilities?.operator
 	if (capabilities === undefined || operator === undefined) fail(409, `provider ${c.provider.id} does not support namespace planning`)
-	const { planAdoption } = operator
-	if (adopt !== undefined && planAdoption === undefined) fail(409, `provider ${c.provider.id} takes over no existing resource as a namespace`)
+	const { adoption } = operator
+	if (adopt !== undefined && adoption === undefined) fail(409, `provider ${c.provider.id} takes over no existing resource as a namespace`)
 	if (input.exclusiveAppId !== undefined && await c.repositories.registry.getApp(input.exclusiveAppId) === null) fail(404, 'exclusive app not found')
 	try {
-		const planned = adopt === undefined || planAdoption === undefined ? operator.plan(input) : planAdoption(input, adopt)
+		const planned = adopt === undefined || adoption === undefined ? operator.plan(input) : adoption.plan(input, adopt)
 		if (
 			planned.namespace.id !== input.id
 			|| planned.namespace.env !== input.env
@@ -1136,7 +1136,7 @@ export async function updateNamespaceUseCase(
 	const lease = await acquireLease(c.repositories.registry.namespaceLocks(), namespaceLeaseKey(row.id))
 	if (lease === null) fail(409, `deployment namespace ${row.id} is being changed by another operation; retry when it finishes`)
 	try {
-		return await updateUnderLease(c, capabilities, updates, lease, row, plan)
+		return await updateUnderLease(c, capabilities, updates, lease, row, plan, approved)
 	} catch (cause) {
 		if (isLeaseLoss(cause)) fail(409, `deployment namespace ${row.id} lost its lease during the update — read it, then ${RETRY_UPDATE_ADVICE}`)
 		throw cause
@@ -1149,6 +1149,13 @@ export async function updateNamespaceUseCase(
 export interface ApprovedNamespaceUpdate {
 	readonly createdAt: number
 	readonly change: ProviderNamespaceChange
+	/** The applications in it, by id. */
+	readonly members: readonly string[]
+}
+
+/** The applications whose environments a namespace holds, by id. */
+export async function namespaceAppIds(registry: ControlRepositories['registry'], namespaceId: string): Promise<string[]> {
+	return [...new Set((await registry.listAppEnvsByNamespace(namespaceId)).map((member) => member.app_id))].sort()
 }
 
 /** What an update would change now, or its refusal; it writes nothing. */
@@ -1184,6 +1191,7 @@ async function updateUnderLease(
 	lease: Lease,
 	read: DeploymentNamespaceRow,
 	plan: ProviderNamespaceUpdatePlan,
+	approved: ApprovedNamespaceUpdate | undefined,
 ): Promise<DeploymentNamespaceDetailDto> {
 	const registry = c.repositories.registry
 	// Re-read UNDER the lease: the plan was made from a read that raced whoever held it.
@@ -1193,6 +1201,12 @@ async function updateUnderLease(
 		before === null || before.created_at !== read.created_at || !mayUpdate(before, plan) || before.provider_target_json !== read.provider_target_json
 	) {
 		fail(409, `deployment namespace ${read.id} changed while it was being updated; read it and retry`)
+	}
+	if (
+		approved !== undefined
+		&& (isUnconfirmedNamespaceUpdate(before) || JSON.stringify(await namespaceAppIds(registry, before.id)) !== JSON.stringify(approved.members))
+	) {
+		fail(409, `deployment namespace ${read.id} changed after the request was approved; ask again`)
 	}
 	const transition = (
 		from: DeploymentNamespaceRow,

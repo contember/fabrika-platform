@@ -5,12 +5,13 @@
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, type PlanDeploymentNamespaceResponse } from '@fabrika/control-contract'
-import type { JsonValue, ProviderEnvelope, ProviderNamespacePlanInput } from '@fabrika/provider-contract'
+import type { JsonValue, ProviderDeploymentNamespace, ProviderEnvelope, ProviderNamespacePlanInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
+	namespaceAppIds,
 	type NamespaceUseCaseContext,
 	planNamespaceUseCase,
 	plannedNamespaceUpdate,
@@ -20,6 +21,7 @@ import {
 import { parseStoredEnvelope } from '../../../api/provider-envelope'
 import { type DeploymentNamespaceRow, isUnconfirmedNamespaceUpdate } from '../../../db'
 import { jsonValueSchema } from '../../../json-value'
+import { acquireLease } from '../../../lease'
 import { type RequestActionContext, type RequestExecution, type RequestExecutionContext, requestKind, type RequestKindContext } from '../kind'
 import { jsonDigest } from '../rules'
 import { agentText, appIdField, envField, newName, outcomeOf, ownText } from './shared'
@@ -46,7 +48,13 @@ type CreateInput = z.infer<typeof createInput>
 const adoptInput = createInput.extend({ resource: z.string().max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/) })
 
 const plannedBefore = z.union([
-	z.object({ targetDigest: z.string(), facts: factsField, instructions: z.array(z.string()) }),
+	z.object({
+		targetDigest: z.string(),
+		facts: factsField,
+		instructions: z.array(z.string()),
+		/** What a takeover does to what the resource holds, in the provider's words. */
+		effect: z.string().optional(),
+	}),
 	z.object({ exists: z.literal(true) }),
 	z.object({ taken: z.literal(true) }),
 ])
@@ -63,11 +71,12 @@ const planOf = (c: RequestActionContext, input: CreateInput, resource?: string):
 	return planNamespaceUseCase(c, asked, resource)
 }
 
-/** Whether a namespace or an environment names the resource: a second one over it would take its proxy and databases. */
+/** Whether a namespace or an environment here lives in the resource: a second one over it would take its proxy and databases. */
 async function isTaken(c: RequestActionContext, resource: string): Promise<boolean> {
 	const { registry } = c.repositories
+	const adoption = c.provider.namespaces?.operator?.adoption
 	const holders = [...(await registry.listDeploymentNamespaces()), ...(await registry.listAppEnvsByProvider(c.provider.id))]
-	return holders.some((row) => textsOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target').payload).includes(resource))
+	return holders.some((row) => adoption?.resourceOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target')) === resource)
 }
 
 async function admitNew(c: RequestActionContext, input: CreateInput, requester: AuthContext, resource?: string): Promise<void> {
@@ -90,6 +99,7 @@ async function plannedBeforeOf(c: RequestActionContext, input: CreateInput, reso
 		targetDigest: jsonDigest(canonicalJson(namespace)),
 		facts: presentation.facts.map(({ label, value }) => ({ label, value })),
 		instructions: [...presentation.instructions],
+		...(resource === undefined ? {} : { effect: c.provider.namespaces?.operator?.adoption?.effect ?? 'the provider does not say' }),
 	}
 }
 
@@ -111,9 +121,15 @@ const started = (row: { readonly id: string; readonly env: string }): { [key: st
 })
 
 /** The id is unique, so what stands under it is this request's namespace, or one somebody created in the same moment. */
-async function followNew(c: RequestKindContext, input: CreateInput) {
+async function followNew(c: RequestKindContext, input: CreateInput, resource?: string) {
 	const row = await c.repositories.registry.getDeploymentNamespace(input.namespaceId)
-	if (row === null) return { state: 'failed' as const, error: 'the namespace was not created; ask again if it is still needed' }
+	const adoption = c.provider?.namespaces?.operator?.adoption
+	if (
+		row === null || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)
+		|| (resource !== undefined && adoption?.resourceOf(parseStoredEnvelope(row.provider_target_json, 'a stored provider target')) !== resource)
+	) {
+		return { state: 'failed' as const, error: 'the namespace was not created as asked; ask again if it is still needed' }
+	}
 	return {
 		state: 'executed' as const,
 		result: {
@@ -169,9 +185,8 @@ function describeNew(input: CreateInput, before: PlannedBefore | null, resource?
 				label: 'On approval',
 				value: ownText(
 					resource === undefined
-						? 'the provider creates what the lines above name, and charges for it from then on. Nothing is deployed and nobody gains access'
-						: 'Fabrika adds its proxy, and what the lines above name, to the resource that exists. Control checked neither its name nor what else is in it: '
-							+ 'open it at the provider and check that it is the one you mean',
+						? 'the provider creates what the lines above name and runs the proxy of the namespace, and charges for it from then on. No application is deployed and nobody gains access'
+						: `${before.effect}. Control checked neither its name nor what is in it: open it at the provider and check that it is the one you mean`,
 				),
 			},
 			...(resource === undefined
@@ -196,7 +211,6 @@ const newNamespace = {
 	carriedOutBy: CARRIED_OUT_BY,
 	precedesEnvironment: true,
 	coordinates: ({ appId, env }: CreateInput) => ({ appId, env }),
-	follow: followNew,
 } as const
 
 export const createNamespaceKind = requestKind<CreateInput, PlannedBefore>({
@@ -210,6 +224,7 @@ export const createNamespaceKind = requestKind<CreateInput, PlannedBefore>({
 			const { namespace } = await planOf(c, input)
 			return started(await createNamespaceUseCase(useCaseContext(c, execution), namespace))
 		}),
+	follow: (c, input) => followNew(c, input),
 	describe: (input, before) => describeNew(input, before),
 })
 
@@ -225,8 +240,17 @@ export const adoptNamespaceKind = requestKind<z.infer<typeof adoptInput>, Planne
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
 			const { namespace } = await planOf(c, input, input.resource)
-			return started(await adoptNamespaceUseCase(useCaseContext(c, execution), namespace.id, namespace))
+			// Two takeovers approved together hold different environments' leases, so this one decides between them.
+			const lease = await acquireLease(c.repositories.registry.namespaceLocks(), 'namespace-adoption')
+			if (lease === null) fail(409, 'another takeover is being carried out; ask again')
+			try {
+				if (await isTaken(c, input.resource)) fail(409, 'the resource is in use here already, so it was not taken over')
+				return started(await adoptNamespaceUseCase(useCaseContext(c, execution), namespace.id, namespace))
+			} finally {
+				await lease.release()
+			}
 		}),
+	follow: (c, input) => followNew(c, input, input.resource),
 	describe: (input, before) => describeNew(input, before, input.resource),
 })
 
@@ -250,6 +274,8 @@ const updateBefore = z.union([
 		/** Every application whose environment is in it. */
 		members: z.array(z.string()),
 		facts: factsField,
+		/** The facts once the change is made, by which an interrupted one is settled. */
+		then: factsField,
 	}),
 	z.object({ gone: z.literal(true) }),
 ])
@@ -265,12 +291,6 @@ async function namespaceOf(c: RequestKindContext, input: UpdateInput): Promise<D
 /** The change as `namespaces.update` takes it, under the provider and version of the stored target. */
 function requestedTarget(row: DeploymentNamespaceRow, input: UpdateInput): ProviderEnvelope {
 	return { ...parseStoredEnvelope(row.provider_target_json, `target for namespace ${row.id}`), payload: input.change }
-}
-
-/** Whether the live target holds the approved change now, or null while an update of it is not confirmed. */
-function appliedNow(row: DeploymentNamespaceRow, now: { readonly from: string | null } | null, approved: { readonly to: string }): boolean | null {
-	if (isUnconfirmedNamespaceUpdate(row)) return null
-	return now === null || now.from === approved.to
 }
 
 export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
@@ -290,13 +310,15 @@ export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
 		const placed = await namespaceOf(c, input)
 		if (placed === null) return { gone: true }
 		const { row, plan } = await plannedNamespaceUpdate(c, placed.id, { target: requestedTarget(placed, input) })
-		const members = await c.repositories.registry.listAppEnvsByNamespace(row.id)
+		const factsOf = (namespace: ProviderDeploymentNamespace) =>
+			(c.provider.namespaces?.operator?.present(namespace).facts ?? []).map(({ label, value }) => ({ label, value }))
 		return {
 			createdAt: row.created_at,
 			change: plan.change === null ? null : { ...plan.change },
 			unconfirmed: isUnconfirmedNamespaceUpdate(row),
-			members: [...new Set(members.map((member) => member.app_id))].sort(),
-			facts: (c.provider.namespaces?.operator?.present(toProviderNamespace(row)).facts ?? []).map(({ label, value }) => ({ label, value })),
+			members: await namespaceAppIds(c.repositories.registry, row.id),
+			facts: factsOf(toProviderNamespace(row)),
+			then: factsOf(plan.namespace),
 		}
 	},
 	admitBefore: async (_input, before) => {
@@ -306,7 +328,7 @@ export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
 	},
 	execute: async (c, input, execution, before) => {
 		if ('gone' in before || before.change === null) return { state: 'failed', error: 'there is nothing to change' }
-		const approved = { createdAt: before.createdAt, change: before.change }
+		const approved = { createdAt: before.createdAt, change: before.change, members: before.members }
 		const placed = await namespaceOf(c, input)
 		if (placed === null) return { state: 'failed', error: 'the deployment namespace it was to change is gone' }
 		const outcome = await outcomeOf(async () => {
@@ -325,11 +347,11 @@ export const updateNamespaceKind = requestKind<UpdateInput, UpdateBefore>({
 		if (row === null || 'gone' in before || before.change === null || row.created_at !== before.createdAt) {
 			return { state: 'failed', error: 'the deployment namespace it was to change is gone' }
 		}
-		const updates = c.provider?.namespaces?.updates
-		if (updates === undefined) return { state: 'unknown' }
-		const applied = appliedNow(row, updates.plan(toProviderNamespace(row), requestedTarget(row, input)).change, before.change)
-		if (applied === null) return { state: 'unknown' }
-		return applied
+		const operator = c.provider?.namespaces?.operator
+		const changed = before.then.filter((fact) => !before.facts.some((was) => was.label === fact.label && was.value === fact.value))
+		if (isUnconfirmedNamespaceUpdate(row) || operator === undefined || changed.length === 0) return { state: 'unknown' }
+		const now = operator.present(toProviderNamespace(row)).facts
+		return changed.every((fact) => now.some((is) => is.label === fact.label && is.value === fact.value))
 			? { state: 'executed', result: { namespaceId: row.id, state: row.state } }
 			: { state: 'failed', error: 'the change is not in effect: it did not apply, or a later one replaced it; ask again if it is still needed' }
 	},

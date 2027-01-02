@@ -99,7 +99,7 @@ const namespacePlan = async (
 		...(args.exclusiveAppId === undefined ? {} : { exclusiveAppId: required(args.exclusiveAppId, '--exclusive-app') }),
 		...(options === undefined ? {} : { options }),
 	}
-	return adopt === undefined || operator.planAdoption === undefined ? operator.plan(input) : operator.planAdoption(input, adopt)
+	return adopt === undefined || operator.adoption === undefined ? operator.plan(input) : operator.adoption.plan(input, adopt)
 }
 
 /** One namespace command. Every input is validated before `context.control()` is read. */

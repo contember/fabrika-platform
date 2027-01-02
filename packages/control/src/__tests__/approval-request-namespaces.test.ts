@@ -95,7 +95,11 @@ function providerOf(state: Installation): ControlProvider {
 			operator: {
 				presets: [],
 				plan: (input) => plan(input),
-				planAdoption: plan,
+				adoption: {
+					effect: 'the proxy that runs there is replaced',
+					plan,
+					resourceOf: (target) => text(field(target.payload, 'projectId')) ?? undefined,
+				},
 				present,
 			},
 			updates: {
@@ -131,14 +135,16 @@ async function world() {
 	const state: Installation = { pin: 'pin-new', fault: null }
 	const provider = providerOf(state)
 	const locks = new SqlDeployLocks(d1)
-	await db.registry.createDeploymentNamespaceWithResourceClaims({
-		id: 'apps-prod',
-		env: 'prod',
-		provider: TEST_PROVIDER_ID,
-		exclusiveAppId: null,
-		providerTargetJson: JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload: { proxySource: 'pin-old', projectId: 'project-1' } }),
-		state: 'ready',
-	}, ['service:proxy:apps-prod'])
+	const namespace = (id: string, payload: JsonValue) =>
+		db.registry.createDeploymentNamespaceWithResourceClaims({
+			id,
+			env: 'prod',
+			provider: TEST_PROVIDER_ID,
+			exclusiveAppId: null,
+			providerTargetJson: JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload }),
+			state: 'ready',
+		}, [`service:proxy:${id}`])
+	await namespace('apps-prod', { proxySource: 'pin-old', projectId: 'project-1' })
 	const place = async (appId: string) => {
 		await db.registry.createApp({ id: appId, repoUrl: `github.com/acme/${appId}` })
 		await db.registry.upsertAppEnv({ ...providerEnvironment(appId, 'prod', { domain: `${appId}.example.com` }), namespaceId: 'apps-prod' })
@@ -190,6 +196,16 @@ async function world() {
 		ask,
 		read,
 		place,
+		namespace,
+		/** Runs `change` after an execution's last look at the before-state. */
+		beforeExecution: (change: () => Promise<unknown>) => {
+			const requests = db.approvalRequests
+			const start = requests.startExecution.bind(requests)
+			requests.startExecution = async (...of) => {
+				await change()
+				return start(...of)
+			}
+		},
 		page: async (id: string, who: Who = ADA) => JSON.stringify((await read(id, who)).description),
 		decide: async (id: string, who: Who = ADA) => {
 			const { inputDigest } = await read(id)
@@ -242,15 +258,43 @@ describe('a new deployment namespace as an approval request', () => {
 			expect((await status(w.ask('namespaces.adopt', { ...CREATE, resource }))).status).toBe(400)
 		}
 		const { id } = await w.ask('namespaces.adopt', { ...CREATE, resource: 'project-7' })
-		expect(await w.page(id)).toContain('Control checked neither its name nor what else is in it')
+		for (const said of ['the proxy that runs there is replaced', 'Control checked neither its name nor what is in it']) {
+			expect(await w.page(id)).toContain(said)
+		}
 		expect((await w.decide(id)).state).toBe('executed')
 		expect(await w.payload('notes-prod')).toEqual({ proxySource: 'pin-new', name: 'notes-prod', projectId: 'project-7' })
+
+		// A name somebody else gave is no resource, so the answer does not confirm a guess of it.
+		await w.ask('namespaces.adopt', { ...CREATE, namespaceId: 'guess', resource: 'pin-old' })
 
 		const late = await w.ask('namespaces.adopt', { ...CREATE, namespaceId: 'second', resource: 'project-8' })
 		const other = await w.ask('namespaces.adopt', { ...CREATE, namespaceId: 'third', resource: 'project-8' })
 		expect((await w.decide(late.id)).state).toBe('executed')
 		expect((await w.decide(other.id)).state).toBe('stale')
 		expect(await w.payload('third')).toBeNull()
+	})
+
+	test('of two takeovers approved together only one gets the resource', async () => {
+		const w = await world()
+		await w.db.registry.upsertAppEnv(providerEnvironment('billing', 'stage', { domain: null }))
+		const everywhere: Who = { credential: 'oauth', id: 'p-ada', actions: [CONTROL_ACTIONS.ACCESS_REQUEST] }
+		const first = await w.ask('namespaces.adopt', { ...CREATE, resource: 'project-7' }, everywhere)
+		const second = await w.ask(
+			'namespaces.adopt',
+			{ ...CREATE, appId: 'billing', env: 'stage', namespaceId: 'billing-stage', resource: 'project-7' },
+			everywhere,
+		)
+		const ends = await Promise.all([w.decide(first.id), w.decide(second.id)])
+		expect(ends.map((end) => end.state).filter((state) => state === 'executed')).toHaveLength(1)
+		expect([await w.payload('notes-prod'), await w.payload('billing-stage')].filter((payload) => payload !== null)).toHaveLength(1)
+	})
+
+	test('a takeover started between the last check and the write is not doubled', async () => {
+		const w = await world()
+		const { id } = await w.ask('namespaces.adopt', { ...CREATE, resource: 'project-7' })
+		w.beforeExecution(() => w.namespace('rival', { proxySource: 'pin-old', projectId: 'project-7' }))
+		expect((await w.decide(id)).state).toBe('failed')
+		expect(await w.payload('notes-prod')).toBeNull()
 	})
 
 	test('neither a target nor a proxy source is taken from the agent', async () => {
@@ -312,6 +356,9 @@ describe('a new deployment namespace as an approval request', () => {
 		expect((await w.decide(stage.id)).state).toBe('executed')
 		await w.protect('notes', { ...STRICT_POLICY, registry: 'refuse' })
 		expect((await status(w.ask('namespaces.create', CREATE))).status).toBe(403)
+		// What a deleted environment was protected by is what it starts with again.
+		expect(await w.db.registry.deleteAppEnv('notes', 'prod')).toBe(true)
+		expect((await status(w.ask('namespaces.create', CREATE))).status).toBe(403)
 	})
 
 	test('a plan that changed after it was shown closes the request', async () => {
@@ -342,6 +389,22 @@ describe('a new deployment namespace as an approval request', () => {
 	})
 })
 
+describe('a creation that lost its id to another', () => {
+	test("another's namespace that took the id at the same moment is not reported as this one", async () => {
+		const w = await world()
+		const { id } = await w.ask('namespaces.create', CREATE)
+		const { registry } = w.db
+		const write = registry.createDeploymentNamespaceWithResourceClaims.bind(registry)
+		registry.createDeploymentNamespaceWithResourceClaims = async (input, claims) => {
+			await write({ ...input, env: 'stage', exclusiveAppId: 'billing' }, claims)
+			throw new Error('the connection dropped')
+		}
+		expect((await w.decide(id)).state).toBe('unknown')
+		await w.sweep()
+		expect(await w.read(id)).toMatchObject({ state: 'failed' })
+	})
+})
+
 describe('a change of a deployment namespace as an approval request', () => {
 	test('a member asks, the page names every application it reaches, and only the approved change is made', async () => {
 		const w = await world()
@@ -357,14 +420,7 @@ describe('a change of a deployment namespace as an approval request', () => {
 
 	test('an application outside the namespace gets the answer of an absent one', async () => {
 		const w = await world()
-		await w.db.registry.createDeploymentNamespaceWithResourceClaims({
-			id: 'others',
-			env: 'prod',
-			provider: TEST_PROVIDER_ID,
-			exclusiveAppId: null,
-			providerTargetJson: JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload: { proxySource: 'pin-old' } }),
-			state: 'ready',
-		}, ['service:proxy:others'])
+		await w.namespace('others', { proxySource: 'pin-old' })
 		const other = await status(w.ask('namespaces.update', { ...UPDATE, namespaceId: 'others' }))
 		const absent = await status(w.ask('namespaces.update', { ...UPDATE, namespaceId: 'nothing' }))
 		expect([other.status, other.message.replace('others', '')]).toEqual([404, absent.message.replace('nothing', '')])
@@ -376,7 +432,7 @@ describe('a change of a deployment namespace as an approval request', () => {
 		await w.protect('billing', { ...STRICT_POLICY, registry: 'refuse' })
 		const refused = await status(w.ask('namespaces.update', UPDATE))
 		expect([refused.status, refused.message.includes('billing')]).toEqual([403, false])
-		expect((await status(w.decide(id))).status === 200 ? (await w.read(id)).state : 'refused').not.toBe('executed')
+		expect((await w.decide(id)).state).toBe('stale')
 		expect(await w.payload('apps-prod')).toMatchObject({ proxySource: 'pin-old' })
 	})
 
@@ -410,6 +466,41 @@ describe('a change of a deployment namespace as an approval request', () => {
 			expect((await w.decide(id)).state).toBe('stale')
 			expect(await w.payload('apps-prod')).toMatchObject({ proxySource: 'pin-old' })
 		}
+	})
+
+	test('an application or an unconfirmed update that came between the last check and the lease stops it', async () => {
+		const changes: readonly ((w: Awaited<ReturnType<typeof world>>) => Promise<unknown>)[] = [
+			(w) => w.place('crm'),
+			(w) => w.d1.prepare(`UPDATE deployment_namespaces SET state = 'failed', update_target_json = provider_target_json`).run(),
+		]
+		for (const change of changes) {
+			const w = await world()
+			const { id } = await w.ask('namespaces.update', UPDATE)
+			const { registry } = w.db
+			const locks = registry.namespaceLocks.bind(registry)
+			registry.namespaceLocks = () => {
+				const held = locks()
+				const acquire = held.acquire.bind(held)
+				held.acquire = async (...of) => {
+					await change(w)
+					return acquire(...of)
+				}
+				return held
+			}
+			await w.decide(id)
+			expect((await w.read(id)).state).not.toBe('executed')
+			expect(await w.payload('apps-prod')).toMatchObject({ proxySource: 'pin-old' })
+		}
+	})
+
+	test('a refused change is not taken for made when the installation returns to the earlier source', async () => {
+		const w = await world()
+		const { id } = await w.ask('namespaces.update', UPDATE)
+		w.state.fault = 'refused'
+		expect((await w.decide(id)).state).toBe('unknown')
+		w.state.pin = 'pin-old'
+		await w.sweep()
+		expect((await w.read(id)).state).toBe('failed')
 	})
 
 	test('a provider that refused it leaves things as they were; one not heard from is settled once a person finishes it', async () => {

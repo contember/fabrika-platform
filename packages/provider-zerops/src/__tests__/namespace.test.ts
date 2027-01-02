@@ -989,7 +989,7 @@ describe('Zerops namespace policy and topology', () => {
 	test('plans a takeover of an existing project with the same pinned proxy source, and presents it', () => {
 		const operator = createZeropsNamespaceOperator({ proxySource: PIN })
 		const input = { id: 'apps-stage', env: 'stage', preset: 'mid' }
-		const adopted = operator.planAdoption?.(input, ' project-7 ')
+		const adopted = operator.adoption?.plan(input, ' project-7 ')
 		if (adopted === undefined) throw new Error('Zerops plans no adoption')
 		expect(zeropsNamespaceTargetCodec.decode(adopted.namespace.target.payload)).toEqual({
 			...zeropsNamespaceTargetCodec.decode(operator.plan(input).namespace.target.payload),
@@ -999,7 +999,10 @@ describe('Zerops namespace policy and topology', () => {
 			ready: false,
 		})
 		expect(adopted.presentation.facts).toContainEqual({ label: 'Project', value: 'apps-stage (project-7)', resource: true })
-		expect(() => operator.planAdoption?.(input, ' ')).toThrow('takes the id of the project')
+		expect(() => operator.adoption?.plan(input, ' ')).toThrow('takes the id of the project')
+		expect(operator.adoption?.resourceOf(adopted.namespace.target)).toBe('project-7')
+		expect(operator.adoption?.resourceOf(operator.plan(input).namespace.target)).toBeUndefined()
+		expect(operator.adoption?.effect).toContain('stops being served')
 	})
 
 	test('offers each public access it can plan, and names the one of the installation', () => {

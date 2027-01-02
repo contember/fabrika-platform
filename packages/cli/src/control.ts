@@ -323,7 +323,7 @@ allows, and the person confirms it with a passkey.
 (\`--serve=cli\`), or to nobody (\`--serve=off\`). It needs \`access.request\` at the app, or \`access.approve\`
 for the whole installation, and only a person in the console who holds the latter approves it.
 \`access request-namespace\` asks for a deployment namespace for an environment of an application, neither of which need
-exist yet, with the placement options below (\`--exclusive-app\` only as the same \`--app\`); \`--resource\` takes over what
+exist yet, with the placement options below (\`--exclusive-app\` only as the same \`--app\`, which then must exist); \`--resource\` takes over what
 exists at the provider under that id (on Zerops a project) instead of creating it. \`access request-namespace-update\`
 asks for a change of the one the environment is in: its proxy source, or the profile of its shared PostgreSQL. Both need
 \`access.request\` at the app, or a global \`namespace.manage\`, and a person who holds the latter beside \`access.approve\` approves. Every application
@@ -2056,7 +2056,7 @@ const requestNamespace = async (flags: Flags, env: Readonly<Record<string, strin
 	const { id, exclusiveAppId, ...plan } = namespacePlan(flags)
 	const appId = required(flags, 'app')
 	if (exclusiveAppId !== undefined && exclusiveAppId !== appId) throw new Error('--exclusive-app can only be the --app the namespace is asked for')
-	const resource = optional(flags, 'resource')
+	const resource = flags.values.has('resource') ? required(flags, 'resource') : undefined
 	const input = {
 		appId,
 		env: plan.env,
