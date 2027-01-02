@@ -154,6 +154,9 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['apps.environments.delete', 'Approved request: environment deleted'],
 	['apps.delete', 'Approved request: application deleted'],
 	['apps.environments.setMcp', 'Approved request: tools for AI agents'],
+	['namespaces.create', 'Approved request: deployment namespace created'],
+	['namespaces.adopt', 'Approved request: deployment namespace taken over'],
+	['namespaces.update', 'Approved request: deployment namespace changed'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

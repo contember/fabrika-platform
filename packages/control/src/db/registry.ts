@@ -509,29 +509,39 @@ export class ControlRegistryRepository {
 	async createDeploymentNamespaceWithResourceClaims(
 		input: DeploymentNamespaceInput,
 		resourceKeys: readonly string[],
+		/** The lease over who holds a provider resource; with it a namespace is recorded only while it is held, and this throws otherwise. */
+		held?: { readonly key: string; readonly fence: LeaseFence },
 	): Promise<DeploymentNamespaceRow> {
 		const results = await this.d1.batch<DeploymentNamespaceRow | NamespaceResourceClaimRow>([
-			this.deploymentNamespaceInsertStatement(input),
+			...(held === undefined ? [] : [this.leaseLockStatement(held.key, held.fence)]),
+			this.deploymentNamespaceInsertStatement(input, held),
 			...this.namespaceResourceClaimStatements({
 				namespaceId: input.id,
 				ownerAppId: null,
 				ownerEnv: null,
 				resourceKeys,
-			}),
+			}, held),
 		])
-		const namespace = results[0]?.results[0]
-		if (namespace === undefined || !('state' in namespace) || results[0]?.results.length !== 1) {
+		const inserted = results[held === undefined ? 0 : 1]?.results ?? []
+		const namespace = inserted[0]
+		if (held !== undefined && namespace === undefined) throw new Error('the lease over the resource was lost, so no namespace was recorded')
+		if (namespace === undefined || !('state' in namespace) || inserted.length !== 1) {
 			throw new Error('expected one row from a deployment namespace insert')
 		}
 		return namespace
 	}
 
-	private deploymentNamespaceInsertStatement(input: DeploymentNamespaceInput): SqlStatement {
+	private deploymentNamespaceInsertStatement(
+		input: DeploymentNamespaceInput,
+		held?: { readonly key: string; readonly fence: LeaseFence },
+	): SqlStatement {
 		return this.d1
 			.prepare(`INSERT INTO deployment_namespaces (
 					id, env, provider, exclusive_app_id, provider_target_json, state, last_error
 				)
-				VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+				SELECT ?, ?, ?, ?, ?, ?, ?
+				${held === undefined ? '' : 'WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'}
+				RETURNING *`)
 			.bind(
 				input.id,
 				input.env,
@@ -540,6 +550,7 @@ export class ControlRegistryRepository {
 				input.providerTargetJson,
 				input.state ?? 'pending',
 				input.lastError ?? null,
+				...(held === undefined ? [] : [held.key, held.fence.holder, held.fence.nowMs]),
 			)
 	}
 
@@ -552,9 +563,9 @@ export class ControlRegistryRepository {
 	}
 
 	/** Lock the holder's lease row for the batch it leads: an EXISTS alone races takeover on Postgres. */
-	private namespaceLeaseLockStatement(id: string, fence: LeaseFence): SqlStatement {
+	private leaseLockStatement(key: string, fence: LeaseFence): SqlStatement {
 		return this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?')
-			.bind(namespaceLeaseKey(id), fence.holder, fence.nowMs)
+			.bind(key, fence.holder, fence.nowMs)
 	}
 
 	/**
@@ -566,6 +577,8 @@ export class ControlRegistryRepository {
 		id: string
 		createdAt: number
 		fence: LeaseFence
+		/** A second lease the write holds only under: the one over who holds a provider resource. */
+		alsoHeld?: { readonly key: string; readonly fence: LeaseFence }
 		providerTargetJson: string
 		state: DeploymentNamespaceState
 		lastError: string | null
@@ -574,12 +587,16 @@ export class ControlRegistryRepository {
 		resourceKeys: readonly string[]
 	}): Promise<boolean> {
 		const key = namespaceLeaseKey(input.id)
+		// Without a second lease the namespace's own is checked twice.
+		const also = input.alsoHeld ?? { key, fence: input.fence }
 		const owner: NamespaceResourceClaimOwner = { namespaceId: input.id, ownerAppId: null, ownerEnv: null, resourceKeys: input.resourceKeys }
 		const statements = [
-			this.namespaceLeaseLockStatement(input.id, input.fence),
+			this.leaseLockStatement(key, input.fence),
+			...(input.alsoHeld === undefined ? [] : [this.leaseLockStatement(also.key, also.fence)]),
 			this.d1.prepare(`UPDATE deployment_namespaces
 				SET provider_target_json = ?, state = CASE WHEN state = 'pending' AND ? = 0 THEN 'pending' ELSE ? END, last_error = ?
 				WHERE id = ? AND created_at = ?
+					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING id`)
 				.bind(
@@ -592,11 +609,18 @@ export class ControlRegistryRepository {
 					key,
 					input.fence.holder,
 					input.fence.nowMs,
+					also.key,
+					also.fence.holder,
+					also.fence.nowMs,
 				),
-			...this.namespaceResourceClaimStatements(owner, { createdAt: input.createdAt, providerTargetJson: input.providerTargetJson, fence: input.fence }),
+			...this.namespaceResourceClaimStatements(owner, {
+				key,
+				fence: input.fence,
+				row: { createdAt: input.createdAt, providerTargetJson: input.providerTargetJson },
+			}),
 		]
 		const results = await this.withNamespaceResourceClaimConflict(owner, () => this.d1.batch<{ id: string } | NamespaceResourceClaimRow>(statements))
-		return (results[1]?.results.length ?? 0) > 0
+		return (results[input.alsoHeld === undefined ? 1 : 2]?.results.length ?? 0) > 0
 	}
 
 	/**
@@ -617,7 +641,7 @@ export class ControlRegistryRepository {
 		const clearing = input.to.state === 'ready' ? 1 : 0
 		const owner: NamespaceResourceClaimOwner = { namespaceId: input.id, ownerAppId: null, ownerEnv: null, resourceKeys: input.resourceKeys }
 		const statements = [
-			this.namespaceLeaseLockStatement(input.id, input.fence),
+			this.leaseLockStatement(namespaceLeaseKey(input.id), input.fence),
 			this.d1.prepare(`UPDATE deployment_namespaces
 				SET state = CASE WHEN ? = 1 AND repair_requested = 1 THEN 'pending' ELSE ? END,
 					provider_target_json = ?, last_error = ?, update_target_json = ?,
@@ -641,9 +665,9 @@ export class ControlRegistryRepository {
 					input.fence.nowMs,
 				),
 			...this.namespaceResourceClaimStatements(owner, {
-				createdAt: input.createdAt,
-				providerTargetJson: input.to.providerTargetJson,
+				key: namespaceLeaseKey(input.id),
 				fence: input.fence,
+				row: { createdAt: input.createdAt, providerTargetJson: input.to.providerTargetJson },
 			}),
 		]
 		const results = await this.withNamespaceResourceClaimConflict(
@@ -1191,24 +1215,28 @@ export class ControlRegistryRepository {
 	}
 
 	/**
-	 * With `fenced`, each claim lands only while the row of that identity stores the target the claims belong to and its
-	 * lease holder still holds it: placed after the row's write, a write the fence or its guard refused acquires nothing.
+	 * With `fenced`, each claim lands only while the lease is held and, for a row that is changed, the `row` of that identity
+	 * stores the target the claims belong to: placed after the row's write, a write the fence or its guard refused acquires nothing.
 	 */
 	private namespaceResourceClaimStatements(
 		input: NamespaceResourceClaimOwner,
-		fenced?: { createdAt: number; providerTargetJson: string; fence: LeaseFence },
+		fenced?: { readonly key: string; readonly fence: LeaseFence; readonly row?: { readonly createdAt: number; readonly providerTargetJson: string } },
 	): SqlStatement[] {
 		if ((input.ownerAppId === null) !== (input.ownerEnv === null)) {
 			throw new Error('namespace resource claim owner app and environment must both be set or both be null')
 		}
+		const row = fenced?.row
 		const source = fenced === undefined
 			? 'VALUES (?, ?, ?, ?)'
 			: `SELECT ?, ?, ?, ?
-				WHERE EXISTS (SELECT 1 FROM deployment_namespaces WHERE id = ? AND created_at = ? AND provider_target_json = ?)
-					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)`
-		const guard = fenced === undefined
-			? []
-			: [input.namespaceId, fenced.createdAt, fenced.providerTargetJson, namespaceLeaseKey(input.namespaceId), fenced.fence.holder, fenced.fence.nowMs]
+				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
+					${row === undefined ? '' : 'AND EXISTS (SELECT 1 FROM deployment_namespaces WHERE id = ? AND created_at = ? AND provider_target_json = ?)'}`
+		const guard = fenced === undefined ? [] : [
+			fenced.key,
+			fenced.fence.holder,
+			fenced.fence.nowMs,
+			...(row === undefined ? [] : [input.namespaceId, row.createdAt, row.providerTargetJson]),
+		]
 		return [...new Set(input.resourceKeys)].sort().map((resourceKey) =>
 			this.d1
 				.prepare(`INSERT INTO namespace_resource_claims (

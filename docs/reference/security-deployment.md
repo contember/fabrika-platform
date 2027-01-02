@@ -399,6 +399,14 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   seen and decided by an installation administrator only; its write, like a replaced policy's, is an IAM procedure of its
   own (`policies.deleteRequested`, `policies.updateRequested`), which refuses it when the policy changed since (409) and
   which an IAM that does not know it refuses whole.
+- **A deployment namespace** (`namespaces.create`, `namespaces.adopt`, `namespaces.update`; `fabrika control access
+  request-namespace` and `request-namespace-update`,
+  [`kinds/namespaces.ts`](../../packages/control/src/approval/requests/kinds/namespaces.ts)) is asked with `access.request`
+  at one application and decided by a person who holds `access.approve` there and a global `namespace.manage`. The input is a plan's options; a raw target
+  or another proxy source is 400. A new one is judged by the environment it is for, at its starting protection while it does
+  not exist. An update is judged by every environment in the namespace: one of another application that refuses registry
+  changes is 403 without its name. Whoever may only ask reads the request and its state, never the other applications; the number of approvers and the deadline it reads are the strictest of theirs. An
+  interrupted creation is settled by whether the namespace exists as asked, an update by whether the change holds.
 - **A key an agent asks for** (`iam.apiKeys.provision`, `fabrika control access request-key`,
   [`kinds/keys.ts`](../../packages/control/src/approval/requests/kinds/keys.ts)) is a key for someone else holding exact
   Control actions at one application (`app:<app>` at Control's IAM application, no wildcard), expiring at most 30 days

@@ -28,6 +28,7 @@ import {
 	type ProviderDeploymentNamespace,
 	type ProviderEnvelope,
 	type ProviderNamespaceCapabilities,
+	type ProviderNamespaceChange,
 	type ProviderNamespaceDevSandbox,
 	ProviderNamespaceError,
 	type ProviderNamespaceHost,
@@ -57,7 +58,7 @@ import {
 } from '../db'
 import { devSandboxHost, openDevSandboxProxySecret, requireVault, sandboxHostKey, workspacePublication } from '../dev/sandbox-keys'
 import type { InstallationBrandSource } from '../installation-brand'
-import { acquireEachLease, acquireLease, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
+import { acquireEachLease, acquireLease, exclusively, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
 import { ingestOrigin } from '../operations-catalog'
 import type { ProxySecrets } from '../proxy-secret'
 import type { ControlJobMessage, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
@@ -410,7 +411,7 @@ async function writeNamespace(
 	row: DeploymentNamespaceRow,
 	namespace: ProviderDeploymentNamespace,
 	state: DeploymentNamespaceState,
-	options: { lastError?: string; claim?: true; acquire?: ProviderNamespaceCapabilities } = {},
+	options: { lastError?: string; claim?: true; acquire?: ProviderNamespaceCapabilities; alsoHeld?: Lease } = {},
 ): Promise<void> {
 	const resourceKeys = options.acquire?.namespaceResourceClaims(namespace) ?? []
 	let written: boolean
@@ -419,6 +420,7 @@ async function writeNamespace(
 			id: row.id,
 			createdAt: row.created_at,
 			fence: lease.fence(),
+			...(options.alsoHeld === undefined ? {} : { alsoHeld: { key: options.alsoHeld.key, fence: options.alsoHeld.fence() } }),
 			providerTargetJson: JSON.stringify(namespace.target),
 			state,
 			lastError: options.lastError ?? null,
@@ -613,6 +615,84 @@ export async function runNamespaceJob(deps: NamespaceJobDeps, message: Namespace
 	}
 }
 
+/**
+ * Whether a stored namespace or environment of this provider lives in the resource. One broken record must not stop every
+ * other namespace, so a target that cannot be read holds only what its text names.
+ */
+export function holdsResource(
+	provider: ControlProvider,
+	row: { readonly provider: string; readonly provider_target_json: string },
+	resource: string,
+): boolean {
+	if (row.provider !== provider.id) return false
+	let target: ProviderEnvelope
+	try {
+		target = parseStoredEnvelope(row.provider_target_json, 'a stored provider target')
+	} catch {
+		return row.provider_target_json.includes(JSON.stringify(resource))
+	}
+	return provider.namespaces?.operator?.adoption?.resourceOf(target) === resource
+}
+
+/**
+ * Two namespaces over one provider resource would rebuild one proxy in turn. A creation learns its resource only in its
+ * job: the provider finds again what a removed namespace of the same id left, which another one may hold since. So a
+ * resource found now (`stored` does not name it) must have no other holder, and of two that both name it already, the
+ * later one stops.
+ */
+async function assertResourceNotHeld(
+	deps: NamespaceJobDeps,
+	row: DeploymentNamespaceRow,
+	stored: ProviderDeploymentNamespace,
+	next: ProviderDeploymentNamespace,
+): Promise<void> {
+	const adoption = deps.provider.namespaces?.operator?.adoption
+	const resource = adoption?.resourceOf(next.target)
+	if (adoption === undefined || resource === undefined) return
+	const found = adoption.resourceOf(stored.target) !== resource
+	const holder = (await deps.repositories.registry.listDeploymentNamespaces()).find((other) =>
+		other.id !== row.id
+		&& (found || other.created_at < row.created_at || (other.created_at === row.created_at && other.id < row.id))
+		&& holdsResource(deps.provider, other, resource)
+	)
+	if (holder === undefined) return
+	throw new ProviderNamespaceError(
+		`deployment namespace ${holder.id} holds ${resource} already; move the applications of this one to a namespace under another id, then remove it`,
+		'resourceClaimConflict',
+		false,
+	)
+}
+
+/**
+ * Runs `claim`, from the check of who holds a provider resource to the write that records it, as the only one of every
+ * namespace. A holder that died frees it after `LEASE_TTL_MS`, so the refusal is retryable.
+ */
+const claimingResource = <T>(locks: DeployLocks, signal: AbortSignal, claim: (lease: Lease) => Promise<T>): Promise<T> =>
+	exclusively(
+		locks,
+		'namespace-resource',
+		signal,
+		() => new ProviderNamespaceError('another deployment namespace is recording its resource', RESOURCE_CLAIM_BUSY, true),
+		claim,
+	)
+const RESOURCE_CLAIM_BUSY = 'resourceClaimBusy'
+
+/** Checks that no other namespace holds the resource `next` names, and runs `write` before another one can record it. */
+async function recordResource(
+	deps: NamespaceJobDeps,
+	row: DeploymentNamespaceRow,
+	stored: ProviderDeploymentNamespace,
+	next: ProviderDeploymentNamespace,
+	signal: AbortSignal,
+	write: (claim?: Lease) => Promise<void>,
+): Promise<void> {
+	if (deps.provider.namespaces?.operator?.adoption?.resourceOf(next.target) === undefined) return write()
+	await claimingResource(deps.repositories.registry.namespaceLocks(), signal, async (lease) => {
+		await assertResourceNotHeld(deps, row, stored, next)
+		await write(lease)
+	})
+}
+
 type NamespaceMutationStatus = 'ready' | 'failed' | 'skipped'
 
 /**
@@ -643,17 +723,40 @@ async function mutateNamespace(
 					throw namespaceCheckpointInvariant('provider checkpoint changed namespace coordinates')
 				}
 				// `current` is always the stored target: the failure write below records it again.
-				await writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities })
+				await recordResource(
+					deps,
+					row,
+					current,
+					namespace,
+					lease.signal,
+					(alsoHeld) =>
+						writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', {
+							acquire: capabilities,
+							...(alsoHeld === undefined ? {} : { alsoHeld }),
+						}),
+				)
 				current = namespace
 			},
 			boundary: async () => lease.assertHeld(),
 		},
 	}
 	try {
+		await recordResource(deps, row, current, current, lease.signal, async () => {})
 		const input = { ...providerInput, brand: await installationBrand(deps, row.id) }
 		const result = mutation === 'provision' ? await capabilities.provision(input) : await capabilities.reconcile(input)
 		if (!sameCoordinates(result, current, deps.provider.id)) throw new Error('provider result changed namespace coordinates')
-		await writeNamespace(deps.repositories, lease, row, result, 'ready', { acquire: capabilities })
+		await recordResource(
+			deps,
+			row,
+			current,
+			result,
+			lease.signal,
+			(alsoHeld) =>
+				writeNamespace(deps.repositories, lease, row, result, 'ready', {
+					acquire: capabilities,
+					...(alsoHeld === undefined ? {} : { alsoHeld }),
+				}),
+		)
 		current = result
 		return 'ready'
 	} catch (cause) {
@@ -911,16 +1014,20 @@ async function environmentClaims(c: NamespaceUseCaseContext, namespaceId: string
 	return [...byOwner.values()].sort((a, b) => a.appId.localeCompare(b.appId) || a.env.localeCompare(b.env))
 }
 
+/** `adopt` plans the takeover of that existing provider resource instead of a new one. */
 export async function planNamespaceUseCase(
-	c: NamespaceUseCaseContext,
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider'>,
 	input: PlanDeploymentNamespaceRequest,
+	adopt?: string,
 ): Promise<PlanDeploymentNamespaceResponse> {
 	const capabilities = c.provider.namespaces
 	const operator = capabilities?.operator
 	if (capabilities === undefined || operator === undefined) fail(409, `provider ${c.provider.id} does not support namespace planning`)
+	const { adoption } = operator
+	if (adopt !== undefined && adoption === undefined) fail(409, `provider ${c.provider.id} takes over no existing resource as a namespace`)
 	if (input.exclusiveAppId !== undefined && await c.repositories.registry.getApp(input.exclusiveAppId) === null) fail(404, 'exclusive app not found')
 	try {
-		const planned = operator.plan(input)
+		const planned = adopt === undefined || adoption === undefined ? operator.plan(input) : adoption.plan(input, adopt)
 		if (
 			planned.namespace.id !== input.id
 			|| planned.namespace.env !== input.env
@@ -966,13 +1073,31 @@ export async function adoptNamespaceUseCase(
 	if (await c.repositories.registry.getDeploymentNamespace(id) !== null) fail(409, 'deployment namespace already exists')
 	const capabilities = c.provider.namespaces
 	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
-	const created = await c.repositories.registry.createDeploymentNamespaceWithResourceClaims({
-		id,
-		env: candidate.env,
-		exclusiveAppId: candidate.exclusiveAppId ?? null,
-		provider: c.provider.id,
-		providerTargetJson: JSON.stringify(candidate.target),
-	}, namespaceResourceClaims(capabilities, candidate))
+	const record = (held?: Lease) =>
+		c.repositories.registry.createDeploymentNamespaceWithResourceClaims(
+			{
+				id,
+				env: candidate.env,
+				exclusiveAppId: candidate.exclusiveAppId ?? null,
+				provider: c.provider.id,
+				providerTargetJson: JSON.stringify(candidate.target),
+			},
+			namespaceResourceClaims(capabilities, candidate),
+			held === undefined ? undefined : { key: held.key, fence: held.fence() },
+		)
+	const resource = capabilities.operator?.adoption?.resourceOf(candidate.target)
+	const created = resource === undefined
+		? await record()
+		: await claimingResource(c.repositories.registry.namespaceLocks(), c.signal, async (lease) => {
+			const holder = (await c.repositories.registry.listDeploymentNamespaces()).find((other) => holdsResource(c.provider, other, resource))
+			if (holder !== undefined) fail(409, 'the resource is in use here already, so it was not taken over')
+			return record(lease)
+		}).catch((cause: unknown) => {
+			if (cause instanceof ProviderNamespaceError && cause.code === RESOURCE_CLAIM_BUSY) {
+				fail(409, `${cause.message}, so nothing was taken over; try again`)
+			}
+			throw cause
+		})
 	await enqueueNamespaceJob(c, created, 'reconcile')
 	await auditMutation(c, 'namespace.adopt', created)
 	return toNamespaceDetail(c, created)
@@ -1084,7 +1209,7 @@ const IMMUTABLE_CHANGE_PATH = 'namespaces.remove keeps the provider project and 
 	+ 'application environment and its data to it, then namespaces.remove this one'
 
 function planNamespaceUpdate(
-	c: NamespaceUseCaseContext,
+	c: Pick<NamespaceUseCaseContext, 'provider'>,
 	updates: ProviderNamespaceUpdates,
 	current: ProviderDeploymentNamespace,
 	input: UpdateDeploymentNamespaceRequest,
@@ -1117,7 +1242,53 @@ export async function updateNamespaceUseCase(
 	c: NamespaceUseCaseContext,
 	id: string,
 	input: UpdateDeploymentNamespaceRequest,
+	approved?: ApprovedNamespaceUpdate,
 ): Promise<DeploymentNamespaceDetailDto> {
+	const { row, capabilities, updates, plan } = await plannedNamespaceUpdate(c, id, input)
+	if (
+		approved !== undefined
+		&& (row.created_at !== approved.createdAt || isUnconfirmedNamespaceUpdate(row) || JSON.stringify(plan.change) !== JSON.stringify(approved.change))
+	) {
+		fail(409, `deployment namespace ${id} changed after the request was approved; ask again`)
+	}
+	if (plan.change === null && row.state === 'ready') return toNamespaceDetail(c, row)
+
+	const lease = await acquireLease(c.repositories.registry.namespaceLocks(), namespaceLeaseKey(row.id))
+	if (lease === null) fail(409, `deployment namespace ${row.id} is being changed by another operation; retry when it finishes`)
+	try {
+		return await updateUnderLease(c, capabilities, updates, lease, row, plan, approved)
+	} catch (cause) {
+		if (isLeaseLoss(cause)) fail(409, `deployment namespace ${row.id} lost its lease during the update — read it, then ${RETRY_UPDATE_ADVICE}`)
+		throw cause
+	} finally {
+		await lease.release()
+	}
+}
+
+/** The namespace and the one change a person saw when they approved a request: nothing else is applied. */
+export interface ApprovedNamespaceUpdate {
+	readonly createdAt: number
+	readonly change: ProviderNamespaceChange
+	/** The applications in it, by id. */
+	readonly members: readonly string[]
+}
+
+/** The applications whose environments a namespace holds, by id. */
+export async function namespaceAppIds(registry: ControlRepositories['registry'], namespaceId: string): Promise<string[]> {
+	return [...new Set((await registry.listAppEnvsByNamespace(namespaceId)).map((member) => member.app_id))].sort()
+}
+
+/** What an update would change now, or its refusal; it writes nothing. */
+export async function plannedNamespaceUpdate(
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider'>,
+	id: string,
+	input: UpdateDeploymentNamespaceRequest,
+): Promise<{
+	readonly row: DeploymentNamespaceRow
+	readonly capabilities: ProviderNamespaceCapabilities
+	readonly updates: ProviderNamespaceUpdates
+	readonly plan: ProviderNamespaceUpdatePlan
+}> {
 	const row = await c.repositories.registry.getDeploymentNamespace(id)
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
@@ -1130,18 +1301,7 @@ export async function updateNamespaceUseCase(
 	if (!isUpdatable(row) && row.state !== 'failed') fail(409, refusal)
 	const plan = planNamespaceUpdate(c, updates, toProviderNamespace(row), input)
 	if (!mayUpdate(row, plan)) fail(409, refusal)
-	if (plan.change === null && row.state === 'ready') return toNamespaceDetail(c, row)
-
-	const lease = await acquireLease(c.repositories.registry.namespaceLocks(), namespaceLeaseKey(row.id))
-	if (lease === null) fail(409, `deployment namespace ${row.id} is being changed by another operation; retry when it finishes`)
-	try {
-		return await updateUnderLease(c, capabilities, updates, lease, row, plan)
-	} catch (cause) {
-		if (isLeaseLoss(cause)) fail(409, `deployment namespace ${row.id} lost its lease during the update — read it, then ${RETRY_UPDATE_ADVICE}`)
-		throw cause
-	} finally {
-		await lease.release()
-	}
+	return { row, capabilities, updates, plan }
 }
 
 async function updateUnderLease(
@@ -1151,13 +1311,22 @@ async function updateUnderLease(
 	lease: Lease,
 	read: DeploymentNamespaceRow,
 	plan: ProviderNamespaceUpdatePlan,
+	approved: ApprovedNamespaceUpdate | undefined,
 ): Promise<DeploymentNamespaceDetailDto> {
 	const registry = c.repositories.registry
 	// Re-read UNDER the lease: the plan was made from a read that raced whoever held it.
 	const before = await registry.getDeploymentNamespace(read.id)
 	lease.assertHeld()
-	if (before === null || !mayUpdate(before, plan) || before.provider_target_json !== read.provider_target_json) {
+	if (
+		before === null || before.created_at !== read.created_at || !mayUpdate(before, plan) || before.provider_target_json !== read.provider_target_json
+	) {
 		fail(409, `deployment namespace ${read.id} changed while it was being updated; read it and retry`)
+	}
+	if (
+		approved !== undefined
+		&& (isUnconfirmedNamespaceUpdate(before) || JSON.stringify(await namespaceAppIds(registry, before.id)) !== JSON.stringify(approved.members))
+	) {
+		fail(409, `deployment namespace ${read.id} changed after the request was approved; ask again`)
 	}
 	const transition = (
 		from: DeploymentNamespaceRow,

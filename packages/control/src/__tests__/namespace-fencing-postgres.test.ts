@@ -59,79 +59,92 @@ describe.skipIf(!hasPostgres)('namespace fencing on Postgres', () => {
 		expect((await registry.getDeploymentNamespace('claims'))?.provider_target_json).toBe('{"held":true}')
 	})
 
-	test('lease takeover waits for the production namespace mutation transaction', async () => {
-		if (postgresUrl === null) throw new Error('Postgres not configured')
-		const mutationName = `${fixture.schema}_mutation`
-		const takeoverName = `${fixture.schema}_takeover`
-		const mutationPool = PostgresDatabase.connect(postgresUrl, { connection: { search_path: fixture.schema, application_name: mutationName }, max: 1 })
-		const takeoverPool = PostgresDatabase.connect(postgresUrl, { connection: { search_path: fixture.schema, application_name: takeoverName }, max: 1 })
-		const gate = new Bun.SQL({ url: postgresUrl, adapter: 'postgres', max: 1 })
-		const locked = Promise.withResolvers<void>()
-		const release = Promise.withResolvers<void>()
-		let holding: Promise<unknown> | undefined
-		let mutation: Promise<boolean> | undefined
-		let takeover: Promise<boolean> | undefined
-		try {
-			const { registry } = createControlRepositories(mutationPool)
-			const created = await registry.createDeploymentNamespace({
-				id: 'takeover',
-				env: 'prod',
-				provider: 'test',
-				exclusiveAppId: null,
-				providerTargetJson: '{}',
-				state: 'ready',
-			})
-			await new SqlDeployLocks(mutationPool, { now: () => 100 }).acquire('namespace:takeover', 'owner', 100)
-			await fixture.db.prepare(`CREATE FUNCTION pause_namespace() RETURNS trigger LANGUAGE plpgsql AS $$
+	for (const [id, key] of [['own', 'namespace:own'], ['shared', 'namespace-resource'], ['adopted', 'namespace-resource']] as const) {
+		test(`a takeover of ${key} waits for the transaction that writes ${id} under it`, async () => {
+			if (postgresUrl === null) throw new Error('Postgres not configured')
+			const mutationName = `${fixture.schema}_mutation`
+			const takeoverName = `${fixture.schema}_takeover`
+			const mutationPool = PostgresDatabase.connect(postgresUrl, { connection: { search_path: fixture.schema, application_name: mutationName }, max: 1 })
+			const takeoverPool = PostgresDatabase.connect(postgresUrl, { connection: { search_path: fixture.schema, application_name: takeoverName }, max: 1 })
+			const gate = new Bun.SQL({ url: postgresUrl, adapter: 'postgres', max: 1 })
+			const locked = Promise.withResolvers<void>()
+			const release = Promise.withResolvers<void>()
+			let holding: Promise<unknown> | undefined
+			let mutation: Promise<boolean> | undefined
+			let takeover: Promise<boolean> | undefined
+			try {
+				const { registry } = createControlRepositories(mutationPool)
+				const created = await registry.createDeploymentNamespace({
+					id: id === 'adopted' ? 'unrelated' : id,
+					env: 'prod',
+					provider: 'test',
+					exclusiveAppId: null,
+					providerTargetJson: '{}',
+					state: 'ready',
+				})
+				await fixture.db.prepare('DELETE FROM deploy_locks').run()
+				const locks = new SqlDeployLocks(mutationPool, { now: () => 100 })
+				// The namespace's own lease outlives the shared one, which is the one taken over.
+				await locks.acquire(`namespace:${id}`, 'owner', key === 'namespace-resource' ? 1000 : 100)
+				if (key === 'namespace-resource') expect(await locks.acquire(key, 'owner', 100)).toBe(true)
+				await fixture.db.prepare(`CREATE OR REPLACE FUNCTION pause_namespace() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN
-					IF NEW.id = 'takeover' THEN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); END IF;
+					IF NEW.provider_target_json LIKE '%reserved%' THEN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); END IF;
 					RETURN NEW;
 				END $$`).run()
-			await fixture.db.prepare('CREATE TRIGGER pause_namespace BEFORE UPDATE ON deployment_namespaces FOR EACH ROW EXECUTE FUNCTION pause_namespace()')
-				.run()
-			holding = gate.begin(async tx => {
-				await tx.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [fixture.schema])
-				locked.resolve()
-				await release.promise
-			})
-			await Promise.race([locked.promise, holding])
-			mutation = registry.writeDeploymentNamespace({
-				id: 'takeover',
-				createdAt: created.created_at,
-				fence: { holder: 'owner', nowMs: 100 },
-				providerTargetJson: '{"reserved":"v1"}',
-				state: 'provisioning',
-				lastError: null,
-				claim: true,
-				resourceKeys: [],
-			})
-			await waitForLock(mutationName)
-			takeover = new SqlDeployLocks(takeoverPool, { now: () => 200 }).acquire('namespace:takeover', 'next', 100)
-			await waitForLock(takeoverName)
-			release.resolve()
-			expect(await mutation).toBe(true)
-			expect(await takeover).toBe(true)
-			expect(
-				await registry.writeDeploymentNamespace({
-					id: 'takeover',
-					createdAt: created.created_at,
-					fence: { holder: 'owner', nowMs: 200 },
-					providerTargetJson: '{"stale":true}',
-					state: 'ready',
-					lastError: null,
-					claim: true,
-					resourceKeys: [],
-				}),
-			).toBe(false)
-			expect((await registry.getDeploymentNamespace('takeover'))?.provider_target_json).toBe('{"reserved":"v1"}')
-		} finally {
-			release.resolve()
-			await Promise.allSettled([holding, mutation, takeover])
-			await gate.close()
-			await mutationPool.close()
-			await takeoverPool.close()
-		}
-	})
+				await fixture.db.prepare(
+					'CREATE OR REPLACE TRIGGER pause_namespace BEFORE INSERT OR UPDATE ON deployment_namespaces FOR EACH ROW EXECUTE FUNCTION pause_namespace()',
+				)
+					.run()
+				holding = gate.begin(async tx => {
+					await tx.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [fixture.schema])
+					locked.resolve()
+					await release.promise
+				})
+				await Promise.race([locked.promise, holding])
+				const write = async (nowMs: number, providerTargetJson: string): Promise<boolean> => {
+					const held = { key, fence: { holder: 'owner', nowMs } }
+					if (id === 'adopted') {
+						const input = { id, env: 'prod', provider: 'test', exclusiveAppId: null, providerTargetJson }
+						await registry.createDeploymentNamespaceWithResourceClaims(input, ['service:proxy'], held)
+						return true
+					}
+					return registry.writeDeploymentNamespace({
+						id,
+						createdAt: created.created_at,
+						fence: { holder: 'owner', nowMs },
+						...(id === 'shared' ? { alsoHeld: held } : {}),
+						providerTargetJson,
+						state: 'provisioning',
+						lastError: null,
+						claim: true,
+						resourceKeys: [],
+					})
+				}
+				mutation = write(100, '{"reserved":"v1"}')
+				await waitForLock(mutationName)
+				takeover = new SqlDeployLocks(takeoverPool, { now: () => 200 }).acquire(key, 'next', 100)
+				await waitForLock(takeoverName)
+				release.resolve()
+				expect(await mutation).toBe(true)
+				expect(await takeover).toBe(true)
+				if (id === 'adopted') {
+					expect(await registry.deleteDeploymentNamespaceWithResourceClaims(id)).not.toBeNull()
+					await expect(write(200, '{"stale":true}')).rejects.toThrow('the lease over the resource was lost')
+					expect(await registry.getDeploymentNamespace(id)).toBeNull()
+				} else {
+					expect(await write(200, '{"stale":true}')).toBe(false)
+					expect((await registry.getDeploymentNamespace(id))?.provider_target_json).toBe('{"reserved":"v1"}')
+				}
+			} finally {
+				release.resolve()
+				await Promise.allSettled([holding, mutation, takeover])
+				await gate.close()
+				await mutationPool.close()
+				await takeoverPool.close()
+			}
+		})
+	}
 })
 
 async function waitForLock(applicationName: string): Promise<void> {

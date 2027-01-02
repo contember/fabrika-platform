@@ -149,6 +149,10 @@ Usage:
                            --action=<action> [--action=<action>…] [--wait]
   fabrika control access request-policy-deletion --app=<id> --env=<name> --key=<key> [--wait]
   fabrika control access request-tools --app=<id> --env=<name> --serve=<off|cli> [--wait]
+  fabrika control access request-namespace --app=<id> --env=<name> --namespace=<id> --preset=<cheap|mid|full>
+                           [placement] [--resource=<provider id>] [--wait]
+  fabrika control access request-namespace-update --app=<id> --env=<name> --namespace=<id>
+                           (--proxy-source=current | --postgres-type=<type> --postgres-profile=<profile>) [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -318,11 +322,19 @@ allows, and the person confirms it with a passkey.
 \`access request-tools\` asks that an environment serve its application's MCP tools to the agents people sign in
 (\`--serve=cli\`), or to nobody (\`--serve=off\`). It needs \`access.request\` at the app, or \`access.approve\`
 for the whole installation, and only a person in the console who holds the latter approves it.
+\`access request-namespace\` asks for a deployment namespace for an environment of an application, neither of which need
+exist yet, with the placement options below (\`--exclusive-app\` only as the same \`--app\`, which then must exist); \`--resource\` takes over what
+exists at the provider under that id (on Zerops a project, whose name \`--project\` gives) instead of creating it. \`access request-namespace-update\`
+asks for a change of the one the environment is in: its proxy source, or the profile of its shared PostgreSQL. Both need
+\`access.request\` at the app, or a global \`namespace.manage\`, and a person who holds the latter beside \`access.approve\` approves. Every application
+in the namespace counts: the strictest approval settings among them decide. A request that is done means the provider
+started; creating takes minutes.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
   --project=<name>                  the provider project the namespace owns; on Zerops the default is
-                                    fabrika-<env>-<namespace id>, beside the installation's fabrika-<env>
+                                    fabrika-<env>-<namespace id>, beside the installation's fabrika-<env>; with
+                                    \`--resource\`, the project's own name, by default the namespace id
   --core-package=<LIGHT|SERIOUS>    defaults to LIGHT on every environment, \`prod\` included (ADR-0038).
                                     SERIOUS is a deliberate choice: a project cannot be downgraded again
   --public-access=<custom-domain|zerops-subdomain>
@@ -378,7 +390,7 @@ actions at one application, never more than that person may:
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
   request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\`,
-            \`request-tools\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
+            \`request-tools\`, \`request-namespace\`, \`request-namespace-update\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
             \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
@@ -1449,18 +1461,7 @@ const warnNamespaceFailure = (namespace: DeploymentNamespaceDto): void => {
 /** Placement flags are the preset's overrides, so only the ones actually given are sent. */
 const namespacePlan = (flags: Flags): PlanDeploymentNamespaceRequest => {
 	const exclusiveAppId = optional(flags, 'exclusive-app')
-	const options: Record<string, JsonValue> = {}
-	const project = optional(flags, 'project')
-	const corePackage = optional(flags, 'core-package')
-	const publicAccess = optional(flags, 'public-access')
-	if (project !== undefined) options['projectName'] = project
-	if (corePackage !== undefined) options['corePackage'] = corePackage
-	if (publicAccess !== undefined) options['publicAccess'] = publicAccess
-	const postgresType = optional(flags, 'postgres-type')
-	const postgresProfile = optional(flags, 'postgres-profile')
-	// Together or not at all: a type without a profile gets the platform's default, which for HA is the dedicated ~$72 one.
-	if ((postgresType === undefined) !== (postgresProfile === undefined)) throw new Error('--postgres-type and --postgres-profile go together')
-	if (postgresType !== undefined && postgresProfile !== undefined) options['postgres'] = { type: postgresType, profile: postgresProfile }
+	const options = placementOptions(flags)
 	return {
 		id: required(flags, 'namespace'),
 		env: required(flags, 'env'),
@@ -1468,6 +1469,27 @@ const namespacePlan = (flags: Flags): PlanDeploymentNamespaceRequest => {
 		...(exclusiveAppId === undefined ? {} : { exclusiveAppId }),
 		...(Object.keys(options).length === 0 ? {} : { options }),
 	}
+}
+
+const placementOptions = (flags: Flags): Record<string, JsonValue> => {
+	const options: Record<string, JsonValue> = {}
+	const project = optional(flags, 'project')
+	const corePackage = optional(flags, 'core-package')
+	const publicAccess = optional(flags, 'public-access')
+	if (project !== undefined) options['projectName'] = project
+	if (corePackage !== undefined) options['corePackage'] = corePackage
+	if (publicAccess !== undefined) options['publicAccess'] = publicAccess
+	const postgres = postgresOption(flags)
+	if (postgres !== undefined) options['postgres'] = postgres
+	return options
+}
+
+const postgresOption = (flags: Flags): JsonValue | undefined => {
+	const postgresType = optional(flags, 'postgres-type')
+	const postgresProfile = optional(flags, 'postgres-profile')
+	// Together or not at all: a type without a profile gets the platform's default, which for HA is the dedicated ~$72 one.
+	if ((postgresType === undefined) !== (postgresProfile === undefined)) throw new Error('--postgres-type and --postgres-profile go together')
+	return postgresType === undefined || postgresProfile === undefined ? undefined : { type: postgresType, profile: postgresProfile }
 }
 
 const runNamespaces = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
@@ -1995,7 +2017,8 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
  * `access request-grant`: ask a person to give a principal one role of an application environment; `access request-key`:
  * ask a person for a key; `access request-people`: ask for a change of the people of one environment;
  * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion;
- * `access request-tools`: ask whether it serves its MCP tools (ADR-0083 §8).
+ * `access request-tools`: ask whether it serves its MCP tools; `access request-namespace` and `request-namespace-update`:
+ * ask for its deployment namespace, or for a change of it (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
@@ -2009,6 +2032,8 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		const input = { appId: required(flags, 'app'), env: required(flags, 'env'), mcp: required(flags, 'serve') }
 		return requestChange(controlClient(flags, env), flags, 'apps.environments.setMcp', input)
 	}
+	if (verb === 'request-namespace') return requestNamespace(flags, env)
+	if (verb === 'request-namespace-update') return requestNamespaceUpdate(flags, env)
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
 	const expiresIn = Number(required(flags, 'expires-in'))
 	if (!Number.isSafeInteger(expiresIn) || expiresIn <= 0) throw new Error('--expires-in must be a positive whole number of seconds')
@@ -2026,6 +2051,40 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
 	}
 	await requestChange(controlClient(flags, env), flags, 'iam.grants.create', input)
+}
+
+const requestNamespace = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const { id, exclusiveAppId, ...plan } = namespacePlan(flags)
+	const appId = required(flags, 'app')
+	if (exclusiveAppId !== undefined && exclusiveAppId !== appId) throw new Error('--exclusive-app can only be the --app the namespace is asked for')
+	const resource = flags.values.has('resource') ? required(flags, 'resource') : undefined
+	const input = {
+		appId,
+		env: plan.env,
+		namespaceId: id,
+		preset: plan.preset,
+		...(exclusiveAppId === undefined ? {} : { exclusive: true }),
+		...(plan.options === undefined ? {} : { options: plan.options }),
+		...(resource === undefined ? {} : { resource }),
+	}
+	await requestChange(controlClient(flags, env), flags, resource === undefined ? 'namespaces.create' : 'namespaces.adopt', input)
+}
+
+const requestNamespaceUpdate = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const source = optional(flags, 'proxy-source')
+	const postgres = postgresOption(flags)
+	if (source !== undefined && source !== 'current') {
+		throw new Error('--proxy-source takes only `current`: the source this control plane deploys new placements from')
+	}
+	if ((source === undefined) === (postgres === undefined)) {
+		throw new Error('name one change: --proxy-source=current, or --postgres-type with --postgres-profile')
+	}
+	await requestChange(controlClient(flags, env), flags, 'namespaces.update', {
+		appId: required(flags, 'app'),
+		env: required(flags, 'env'),
+		namespaceId: required(flags, 'namespace'),
+		change: postgres === undefined ? { proxySource: 'current' } : { postgres },
+	})
 }
 
 /** The file holds only the lists of changes: the application and the environment come from the flags, so one cannot hide in it. */

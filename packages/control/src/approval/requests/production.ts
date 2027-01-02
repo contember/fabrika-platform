@@ -7,6 +7,7 @@ import { recoverDataOperationKind, resumeAppEnvKind, setBackupScheduleKind, star
 import { deleteAppEnvKind, deleteAppKind } from './kinds/deletions'
 import { createGrantKind } from './kinds/grants'
 import { provisionKeyKind } from './kinds/keys'
+import { adoptNamespaceKind, createNamespaceKind, updateNamespaceKind } from './kinds/namespaces'
 import { peopleKind } from './kinds/people'
 import { policyKind } from './kinds/policies'
 import { deletePolicyKind } from './kinds/policy-deletion'
@@ -50,6 +51,9 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		deleteAppEnvKind,
 		deleteAppKind,
 		setToolsKind,
+		createNamespaceKind,
+		adoptNamespaceKind,
+		updateNamespaceKind,
 		provisionKeyKind,
 	].map((kind) => [kind.kind, kind]),
 )
