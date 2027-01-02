@@ -102,6 +102,8 @@ async function writeAsSeen(
 	const { transport: _, ...seen } = before
 	await changingMailRules(c.repositories.registry.namespaceLocks(), signal, async (held) => {
 		const same = canonicalJson(await rulesAround(c, input)) === canonicalJson(seen)
+		// The environment's lease, under which the request still is this execution's.
+		signal.throwIfAborted()
 		if (!same || !(await write(held()))) fail(409, 'a mail rule changed while the request was executed, so nothing was done; ask again')
 	})
 }

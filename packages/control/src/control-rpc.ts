@@ -758,7 +758,10 @@ export function createControlRpcRouter(
 					controlCall(async () => {
 						const { mailRules, registry } = mailContext(ctx).repositories
 						const removed = await changingMailRules(registry.namespaceLocks(), new AbortController().signal, (held) => mailRules.remove(input.id, held()))
-						if (!removed) fail(404, 'mail rule not found')
+						if (!removed) {
+							const there = (await mailRules.list()).some((rule) => rule.id === input.id)
+							fail(there ? 409 : 404, there ? 'another mail rule is being changed; try again' : 'mail rule not found')
+						}
 						return { ok: true }
 					})
 				),
