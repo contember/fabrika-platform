@@ -644,6 +644,11 @@ this one import.
   `refusal` answers `too_large` above R2's single-upload limit, since `CopyObject`'s own is undocumented and
   `files-relocation.live.test.ts` (`FABRIKA_LIVE_CF_R2_*`, run 2026-12-02) did not reach it, and `unaddressable` for a
   key the signer refuses.
+- **`eraseOutside` is the only code that deletes a files bucket** (ADR-0113 §5), one bounded step a call: unfinished
+  uploads, which R2 refuses to delete a bucket over, then objects, then the bucket. It takes only a name
+  `filesBucketRemote` gives the environment outside every jurisdiction, reads what the Worker binds before each step and
+  refuses that bucket, and signs for the plain R2 host alone, which serves no bucket of a jurisdiction. Never let it
+  follow `bucketJurisdictions`.
 - **An import's dump reaches the files bucket through `dumpUploads`** (`src/dump-uploads.ts`, ADR-0099): a presigned
   `PUT` of one key (`R2S3Client.presignPut`, `@fabrika/aws-signing`'s `presignPut`, with the credentials derived from
   the account token, valid as long as Control asks) and a read of it bounded in bytes (`ProviderDumpUploads.read`), no

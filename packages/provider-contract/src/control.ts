@@ -968,6 +968,16 @@ export interface ProviderFilesRelocation {
 	}): 'framework_without_jurisdiction' | 'no_way_back' | null
 	/** The bucket the environment's application binds as its files bucket now; null when it binds none. */
 	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
+	/**
+	 * One bounded step of deleting for good `bucket`, which a move into the jurisdiction left outside it: some of its
+	 * unfinished uploads and objects, or the empty bucket itself. It reaches only buckets outside every jurisdiction, and
+	 * throws `ProviderFilesRefusedError` for one that is not the environment's own or that its application binds.
+	 */
+	eraseOutside?(
+		target: { readonly appId: string; readonly env: string },
+		bucket: string,
+		signal: AbortSignal,
+	): Promise<{ readonly deleted: number; readonly gone: boolean }>
 }
 
 /**
