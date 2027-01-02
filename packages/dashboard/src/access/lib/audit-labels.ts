@@ -153,6 +153,7 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['policy.delete', 'Approved request: deletion of a named policy'],
 	['apps.environments.delete', 'Approved request: environment deleted'],
 	['apps.delete', 'Approved request: application deleted'],
+	['apps.environments.setMcp', 'Approved request: tools for AI agents'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

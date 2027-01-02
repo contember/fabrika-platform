@@ -184,6 +184,7 @@ export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind'
 	if (kind === 'policy.delete') return 'Deletion of a named policy'
 	if (kind === 'apps.environments.delete') return 'Deletion of an environment'
 	if (kind === 'apps.delete') return 'Deletion of an application'
+	if (kind === 'apps.environments.setMcp') return 'Tools for AI agents'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }

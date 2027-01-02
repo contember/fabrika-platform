@@ -21,6 +21,7 @@ import {
 	setVaultSecretKind,
 } from './kinds/secrets'
 import { setupAppKind } from './kinds/setup'
+import { setToolsKind } from './kinds/tools'
 import { deleteAppVariableKind, putAppVariableKind } from './kinds/variables'
 
 export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
@@ -48,6 +49,7 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		deletePolicyKind,
 		deleteAppEnvKind,
 		deleteAppKind,
+		setToolsKind,
 		provisionKeyKind,
 	].map((kind) => [kind.kind, kind]),
 )

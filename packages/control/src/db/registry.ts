@@ -1587,16 +1587,30 @@ export class ControlRegistryRepository {
 	/**
 	 * Set which clients the environment serves its MCP tools to (ADR-0109), under its coordinate lock. It changes no
 	 * `generation`: nothing a publication or a protection change compares depends on it. Null when the environment is not
-	 * the one `read` was any more: gone, another under its name, or set by somebody else meanwhile.
+	 * the one `read` was any more: gone, another under its name, or set by somebody else meanwhile; or when the caller's
+	 * `fence` no longer holds the environment's run lease.
 	 */
-	async setAppEnvMcp(read: Pick<AppEnvRow, 'app_id' | 'env' | 'generation' | 'mcp'>, mcp: EnvironmentMcpMode): Promise<AppEnvRow | null> {
-		const lock = coordinateLockStatements(this.d1, read.app_id, read.env)
+	async setAppEnvMcp(
+		read: Pick<AppEnvRow, 'app_id' | 'env' | 'generation' | 'mcp'>,
+		mcp: EnvironmentMcpMode,
+		fence?: LeaseFence,
+	): Promise<AppEnvRow | null> {
+		const held = fence === undefined ? [] : [runLeaseKey(read.app_id, read.env), fence.holder, fence.nowMs]
+		const leading = [
+			...(fence === undefined
+				? []
+				: [this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(...held)]),
+			...coordinateLockStatements(this.d1, read.app_id, read.env),
+		]
 		const results = await this.d1.batch<AppEnvRow>([
-			...lock,
-			this.d1.prepare('UPDATE app_envs SET mcp = ? WHERE app_id = ? AND env = ? AND generation = ? AND mcp = ? RETURNING *')
-				.bind(mcp, read.app_id, read.env, read.generation, read.mcp),
+			...leading,
+			this.d1.prepare(
+				`UPDATE app_envs SET mcp = ? WHERE app_id = ? AND env = ? AND generation = ? AND mcp = ?
+					${fence === undefined ? '' : 'AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'}
+				RETURNING *`,
+			).bind(mcp, read.app_id, read.env, read.generation, read.mcp, ...held),
 		])
-		return results[lock.length]?.results[0] ?? null
+		return results[leading.length]?.results[0] ?? null
 	}
 
 	/** The contract digest IAM accepted for the environment's schema; written under the environment's coordinate lock. */

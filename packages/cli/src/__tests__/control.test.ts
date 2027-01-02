@@ -1015,6 +1015,10 @@ describe('control apps environments', () => {
 				input: { appId: 'notes', env: 'prod' },
 			}],
 			['apps', ['delete', '--app=notes', '--request'], { kind: 'apps.delete', input: { appId: 'notes' } }],
+			['access', ['request-tools', '--app=notes', '--env=prod', '--serve=cli'], {
+				kind: 'apps.environments.setMcp',
+				input: { appId: 'notes', env: 'prod', mcp: 'cli' },
+			}],
 			['access', ['request-policy-deletion', '--app=notes', '--env=prod', '--key=ops'], {
 				kind: 'policy.delete',
 				input: { appId: 'notes', env: 'prod', key: 'ops' },
