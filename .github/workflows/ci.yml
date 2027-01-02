@@ -151,7 +151,7 @@ jobs:
     needs: [nightly-gate, tree-gate]
     if: ${{ !cancelled() && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -230,7 +230,7 @@ jobs:
         run: bun run test:unit --shard=${{ matrix.shard }}/4 --timings=test-timings.json
 
       # The isolated suites, spread over the shards by their measured time (36, 25, 17 and 21 s; shard 3 also takes the
-      # PgBouncer run, about 20 s, and shard 4, whose part of the main suite is the shortest, the postgres.js run, about 190 s).
+      # PgBouncer run, about 20 s, and shard 4 the postgres.js run, about 230 s, which makes it the longest).
       - name: Run the builder suite
         if: matrix.shard == 1
         run: bun run test:builder
