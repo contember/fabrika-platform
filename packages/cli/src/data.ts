@@ -129,9 +129,9 @@ environment, protected or not, and a plan that changed meanwhile deletes nothing
 checks all of it again before each; an interrupted one goes on by itself, and one whose check fails waits and says why.
 \`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
 needs \`data.read\`, the other two \`data.manage\`. It prints one row per fact:
-object <name> <rows> <tables> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·
-bucket <name> <location> <files> <bytes> <files the new bucket lacks> · kept <object> <bucket> <jurisdiction> ·
-backup <id> <created at> · digest <digest> · refused <code> ·
+object <name> <rows> <tables> <other entries> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·
+bucket <name> <location> <files> <bytes> <files the new bucket lacks> · missing <one such file, the first 50> · kept <object> <bucket> <jurisdiction> ·
+backup <id> <created at> <rows> · digest <digest> · refused <code> ·
 erasure <id> <state> <step> <files deleted> <error code> <waiting code> <created at> <finished at>.
 
 \`import\` replaces the environment's data with the rows of a SQLite file, such as the database a local run of the
@@ -677,6 +677,7 @@ const originalsSchema: z.ZodType<DataOriginalsDto, z.ZodTypeDef, unknown> = z.ob
 			files: z.number().int().nonnegative(),
 			bytes: z.number().int().nonnegative(),
 			missing: z.number().int().nonnegative(),
+			missingKeys: z.array(z.string()),
 		}).nullable(),
 		serving: z.object({
 			object: z.string(),
@@ -715,7 +716,10 @@ const originalsLines = ({ plan, refusal, erasure }: DataOriginalsDto): string =>
 			]),
 			...(plan.bucket === null
 				? []
-				: [`bucket\t${plan.bucket.name}\t${plan.bucket.location}\t${plan.bucket.files}\t${plan.bucket.bytes}\t${plan.bucket.missing}`]),
+				: [
+					`bucket\t${plan.bucket.name}\t${plan.bucket.location}\t${plan.bucket.files}\t${plan.bucket.bytes}\t${plan.bucket.missing}`,
+					...plan.bucket.missingKeys.map((key) => `missing\t${field(key)}`),
+				]),
 			`kept\t${plan.serving.object}\t${plan.serving.bucket}\t${plan.jurisdiction}`,
 			`backup\t${plan.serving.backupId}\t${isoSeconds(plan.serving.backupAt)}\t${plan.serving.rows ?? '-'}`,
 			`digest\t${plan.digest}`,

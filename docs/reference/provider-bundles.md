@@ -1080,11 +1080,12 @@ framework that serves the operation, `data.read` for the dry run and `data.manag
    is wanted for anything.
 3. The maintenance pass deletes, the objects first. The dry run now prints `erasure <id> running …` with the files deleted
    and, when a check does not hold, the code it waits for: it deletes nothing meanwhile and goes on by itself once the
-   check passes. `files_missing` is the one to act on: the new bucket lost files since the approval. Find out why and put
-   them back from the old bucket, or stop the erasure. `pass_failed` means that Control's log says what went wrong.
+   check passes. `pass_failed` means that Control's log says what went wrong.
    `--stop` ends it before the next step; an object or up to 100 files under way still go. `contents_changed` and
    `bucket_changed` end it: somebody changed the old copy after the approval. Look at why, then start again from the dry
-   run.
+   run. `files_missing` ends it too: the new bucket lacks a file that it held at the approval. Usually the application
+   deleted it meanwhile; run the dry run again, which names such files, and ask anew. If the application did not, put
+   those files back from the old bucket first.
 4. Once `succeeded`, check by hand with Cloudflare's own tools: the bucket is gone from the list of buckets in no
    jurisdiction, and the old object holds no stored data. Cloudflare keeps an object's history for 30 days, and whether
    emptying the object ends that is not documented, so count the data as gone 30 days later.

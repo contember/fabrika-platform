@@ -1018,34 +1018,64 @@ for (const backend of backends) {
 			const lost = await moved()
 			const first = await lost.begin()
 			lost.f.files.held.get(INSIDE)?.delete('b.txt')
-			expect(await lost.advance(first)).toBe('waiting')
-			expect(await lost.row(first)).toMatchObject({ state: 'running', waiting_code: 'files_missing' })
+			expect(await lost.advance(first)).toBe('failed')
+			expect(await lost.row(first)).toMatchObject({ error_code: 'files_missing' })
 			expect(lost.deletions()).toEqual([])
-			lost.f.files.held.get(INSIDE)?.add('b.txt')
-			expect(await lost.advance(first)).toBe('succeeded')
 
-			// One file was missing and approved so. It goes last, so its deletion never hides the loss of another.
+			// The approved one is back and another is gone: as many are missing as approved, and not the same.
+			const swapped = await moved()
+			swapped.f.files.held.get(INSIDE)?.delete('b.txt')
+			expect(await swapped.plan()).toMatchObject({ kind: 'planned', plan: { bucket: { missing: 1, missingKeys: ['b.txt'] } } })
+			const other = await swapped.begin()
+			swapped.f.files.held.get(INSIDE)?.add('b.txt')
+			swapped.f.files.held.get(INSIDE)?.delete('a.txt')
+			expect(await swapped.advance(other)).toBe('failed')
+			expect(await swapped.row(other)).toMatchObject({ error_code: 'files_missing' })
+			expect(swapped.deletions()).toEqual([])
+
 			const begun = await moved()
 			const names = begun.manyFiles()
 			begun.f.files.held.get(INSIDE)?.delete(names[0] ?? '')
 			const second = await begun.begin()
 			expect(await begun.advance(second, { files: begun.erasingFiles(1) })).toBe('waiting')
 			expect(await begun.row(second)).toMatchObject({ step: 'bucket', files_deleted: ERASURE_STEP_FILES })
-			expect(begun.f.files.held.get(OUTSIDE)?.has(names[0] ?? '')).toBe(true)
 			begun.f.files.held.get(INSIDE)?.delete(names.at(-1) ?? '')
 			const left = begun.f.files.held.get(OUTSIDE)?.size
-			expect(await begun.advance(second)).toBe('waiting')
-			expect(await begun.row(second)).toMatchObject({ waiting_code: 'files_missing' })
+			expect(await begun.advance(second)).toBe('failed')
+			expect(await begun.row(second)).toMatchObject({ error_code: 'files_missing' })
 			expect(begun.f.files.held.get(OUTSIDE)?.size).toBe(left)
-			begun.f.files.held.get(INSIDE)?.add(names.at(-1) ?? '')
-			expect(await begun.advance(second)).toBe('succeeded')
+			// A new plan names what is left without another copy, and takes its own approval.
+			expect(await begun.plan()).toMatchObject({ kind: 'planned', plan: { bucket: { missing: 1, missingKeys: [names.at(-1)] } } })
+			expect(await begun.advance(await begun.begin())).toBe('succeeded')
 
 			// A new bucket that is gone holds no copy at all.
 			const gone = await moved()
 			const third = await gone.begin()
 			gone.f.files.held.set(INSIDE, new Set())
-			expect(await gone.advance(third)).toBe('waiting')
+			expect(await gone.advance(third)).toBe('failed')
 			expect(gone.deletions()).toEqual([])
+		})
+
+		test('the files without another copy are approved by name, up to what a record holds', async () => {
+			const m = await moved()
+			for (let index = 0; index < 320; index++) m.f.files.held.get(OUTSIDE)?.add(`${index}/${'k'.repeat(5_000)}`)
+			expect(await m.plan()).toEqual(refusal('too_many_missing'))
+		})
+
+		test('a waiting reason goes once the checks hold, and a busy environment is one', async () => {
+			const m = await moved()
+			const erasure = await m.begin()
+			const bound = m.f.files.bound_
+			m.f.files.bound_ = OUTSIDE
+			expect(await m.advance(erasure)).toBe('waiting')
+			expect(await m.row(erasure)).toMatchObject({ waiting_code: 'bucket_not_bound' })
+			m.f.files.bound_ = bound
+			expect(await m.advance(erasure, { passSpent: () => true })).toBe('paused')
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', waiting_code: null })
+			expect(await m.f.locks.acquire(runLeaseKey(APP, ENV), 'deploy', 90_000)).toBe(true)
+			await runOriginalErasures({ ...m.deps(), clock: Date.now })
+			expect(await m.row(erasure)).toMatchObject({ state: 'running', waiting_code: 'environment_busy' })
+			expect(m.deletions()).toEqual([])
 		})
 
 		test('a file put into the old bucket after the approval is never deleted, whichever step runs', async () => {
@@ -1222,7 +1252,7 @@ for (const backend of backends) {
 			expect(description.warnings?.map(({ text }) => text)).toEqual([
 				'nothing in Fabrika brings back what this deletes, and no later step undoes the move',
 				expect.stringContaining('the move did not copy rehearsal'),
-				expect.stringContaining('1 files of the old bucket are not in the new one'),
+				expect.stringMatching(/^1 files of the old bucket are not in the new one.*\(b\.txt\)$/),
 			])
 			expect(description.facts[0]?.value).toMatchObject({ text: expect.stringContaining('9 rows in 3 tables (t1 3, t2 3, t3 3)') })
 			expect(m.deletions()).toEqual([])
@@ -1241,7 +1271,7 @@ for (const backend of backends) {
 			const m = await approvals()
 			const { id } = await m.ask(await m.digest())
 			m.f.files.held.get(OUTSIDE)?.add('late.txt')
-			expect((await m.approve(id)).state).toBe('failed')
+			expect(await m.approve(id)).toMatchObject({ state: 'stale', error: expect.stringContaining('changed since it was asked for') })
 			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
 			expect(m.deletions()).toEqual([])
 		})

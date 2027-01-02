@@ -895,11 +895,11 @@ other environment, before the provider prepares anything, and the write maps a r
   operation** (`app_env_original_erasures`, `data.originals.*`): the environment serves, deploys and backs up meanwhile. `prove`
   runs before the plan and before every pass, under the `<app>:<env>` lease; a new way for an environment to serve
   something else than the moved copy belongs into it. Any refusal that leaves everything as it was makes a running
-  erasure wait (`waiting_code`); only `contents_changed`, `bucket_changed` and a person's `stopped` end it. `halted` comes
-  before each step. The plan's digest covers all that is deleted and how many files have no other copy, and nothing else,
+  erasure wait (`waiting_code`); only `contents_changed`, `bucket_changed`, `files_missing` and a person's `stopped` end it. `halted` comes
+  before each step. The plan's digest covers all that is deleted and which files have no other copy, and nothing else,
   so a new backup closes no request; `Pass.run` computes it again from the record. Every pass compares both buckets before
-  it deletes anything and hands the provider exactly the keys it compared, those without another copy last, which keeps
-  the approved count a bound after an interruption.
+  it deletes anything and hands the provider exactly the keys it compared. The files without another copy are recorded by
+  key, never as a count: as many others may be missing later.
   `data.originals.erase` always waits for a person; `data.originals.stop` never does, as it only keeps data.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims

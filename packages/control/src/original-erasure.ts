@@ -11,7 +11,7 @@ import {
 	type OpsMigration,
 	sha256Hex,
 } from '@fabrika/auth-core'
-import type { DataOriginalObject, DataOriginalsErasureDto, DataOriginalsPlan } from '@fabrika/control-contract'
+import { type DataOriginalObject, type DataOriginalsErasureDto, type DataOriginalsPlan, LISTED_MISSING_FILES } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import { isLeaseLoss, type ProviderFilesObject, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -38,6 +38,8 @@ export const ERASURE_LIST_PAGES = 200
 /** One pass deletes at most this long in an environment, counted from its first deletion, so a long check never starves it. */
 export const ERASURE_PASS_MS = 60 * 1000
 export const ERASURE_PASS_ENVIRONMENTS = 4
+/** The keys of the files without another copy are approved by name and recorded, in JSON of at most this size: a D1 value holds 2 MB. */
+export const ERASURE_MISSING_BYTES = 1_500_000
 /** Files handed to the provider between two looks at whether a person stopped the erasure. */
 export const ERASURE_STEP_FILES = 100
 
@@ -75,6 +77,7 @@ export type OriginalErasureRefusal =
 	/** The original does not hold the rows the move's dump recorded. */
 	| 'copy_unproven'
 	| 'too_many_files'
+	| 'too_many_missing'
 	| 'files_unavailable'
 	| 'files_refused'
 	| 'nothing_left'
@@ -82,13 +85,14 @@ export type OriginalErasureRefusal =
 /** The codes an erasure fails with. Nothing else ends one early; a new one goes on from what is left. */
 export const CONTENTS_CHANGED_CODE = 'contents_changed'
 export const BUCKET_CHANGED_CODE = 'bucket_changed'
+/** The new bucket lacks a file no person saw missing: the old one may be its last copy. */
+export const FILES_MISSING_CODE = 'files_missing'
 export const ERASURE_STOPPED_CODE = 'stopped'
 
-/** More of the old files are missing in the new bucket than a person approved: the old ones may be the last copy. */
-export const FILES_MISSING_CODE = 'files_missing'
 /** The pass threw; the log says what. */
 export const PASS_FAILED_CODE = 'pass_failed'
-type WaitingCode = OriginalErasureRefusal | typeof FILES_MISSING_CODE
+/** A deploy or another operation held the environment, or took it over. */
+export const ENVIRONMENT_BUSY_CODE = 'environment_busy'
 
 type Refused = { readonly kind: 'refused'; readonly reason: OriginalErasureRefusal }
 type Held<T> = { readonly kind: 'ok'; readonly value: T } | Refused
@@ -98,11 +102,11 @@ const refused = (reason: OriginalErasureRefusal): Refused => ({ kind: 'refused',
 /** What an erasure deletes, as its record keeps it: `contents` is the object's `opsEraseDigest`, `null` for an empty one. */
 const erasurePlan = z.object({
 	objects: z.array(z.object({ name: z.string().min(1), contents: z.string().nullable() }).strict()),
-	bucket: z.object({ name: z.string().min(1), listing: z.string(), missing: z.number().int().nonnegative() }).strict().nullable(),
+	bucket: z.object({ name: z.string().min(1), listing: z.string(), missing: z.array(z.string()).readonly() }).strict().nullable(),
 }).strict()
 type ErasurePlan = z.infer<typeof erasurePlan>
 
-/** What a person approves: the move, everything the erasure deletes, and how many of the files nothing else holds. */
+/** What a person approves: the move, everything the erasure deletes, and which of the files nothing else holds. */
 const planDigest = (moveId: string, { objects, bucket }: ErasurePlan): string =>
 	sha256Hex(JSON.stringify([
 		moveId,
@@ -200,6 +204,7 @@ export async function runOriginalErasures(deps: OriginalErasureDeps & { readonly
 			// Before the attempt: one that is busy or throws goes behind the others too.
 			await deps.repositories.originalErasures.attempted(row.id)
 			const advance = await advanceOriginalErasure({ ...deps, passSpent: deps.passSpent ?? passSpent }, row.id)
+			if (advance === 'busy') await deps.repositories.originalErasures.attempted(row.id, ENVIRONMENT_BUSY_CODE)
 			console.info(`original erasure: ${name} ${advance}`)
 		} catch (error) {
 			// The message only: an error object may carry a request, and so a key.
@@ -386,9 +391,7 @@ const PLATFORM_PREFIX = '__fabrika/'
 
 interface Compared {
 	readonly source: Listing
-	/** Keys the bucket in the jurisdiction holds in the same size, and the platform's own. */
-	readonly covered: readonly string[]
-	/** The application's keys it does not hold so: the old bucket may have the last copy. */
+	/** The application's keys the bucket in the jurisdiction does not hold in the same size: the old one may have the last copy. */
 	readonly missing: readonly string[]
 }
 
@@ -398,13 +401,8 @@ async function compareBuckets(access: Access, { files, relocation }: Pick<Proof,
 	const target = await list(access, files, relocation.target_bucket)
 	if (target.kind !== 'ok') return target
 	const sizes = new Map(target.value.objects.map(({ key, size }) => [key, size]))
-	const covered: string[] = []
-	const missing: string[] = []
-	for (const { key, size } of source.value.objects) {
-		if (key.startsWith(PLATFORM_PREFIX) || sizes.get(key) === size) covered.push(key)
-		else missing.push(key)
-	}
-	return { kind: 'ok', value: { source: source.value, covered, missing } }
+	const missing = source.value.objects.filter(({ key, size }) => !key.startsWith(PLATFORM_PREFIX) && sizes.get(key) !== size)
+	return { kind: 'ok', value: { source: source.value, missing: missing.map(({ key }) => key) } }
 }
 
 async function plan(access: Access): Promise<Held<Planned>> {
@@ -441,14 +439,16 @@ async function plan(access: Access): Promise<Held<Planned>> {
 		const compared = await compareBuckets(access, proved.value)
 		if (compared.kind !== 'ok') return compared
 		const { source, missing } = compared.value
+		if (new TextEncoder().encode(JSON.stringify(missing)).byteLength > ERASURE_MISSING_BYTES) return refused('too_many_missing')
 		bucket = {
 			name: relocation.source_bucket,
 			location: sourceAt,
 			files: source.files,
 			bytes: source.bytes,
 			missing: missing.length,
+			missingKeys: missing.slice(0, LISTED_MISSING_FILES),
 		}
-		erasedBucket = { name: relocation.source_bucket, listing: source.digest, missing: missing.length }
+		erasedBucket = { name: relocation.source_bucket, listing: source.digest, missing }
 	}
 	if (bucket === null && objects.every(({ empty }) => empty)) return refused('nothing_left')
 
@@ -514,12 +514,13 @@ class Pass {
 			if (bucket === null) return await this.fails(BUCKET_CHANGED_CODE)
 			const compared = await compareBuckets(this.access, proved.value)
 			if (compared.kind !== 'ok') return await this.waits(compared.reason)
-			const { source, covered, missing } = compared.value
+			const { source, missing } = compared.value
+			const approved = new Set(bucket.missing)
 			if (!this.approved(source, bucket.listing)) return await this.fails(BUCKET_CHANGED_CODE)
-			if (missing.length > bucket.missing) return await this.waits(FILES_MISSING_CODE)
-			// The files without another copy go last, so until only they are left none of them is gone and their count compares.
-			keys = [...covered, ...missing]
+			if (!missing.every((key) => approved.has(key))) return await this.fails(FILES_MISSING_CODE)
+			keys = source.objects.map(({ key }) => key)
 		}
+		if (this.row.waiting_code !== null && !(await this.written((fence) => this.erasures.waits(this.row, null, fence)))) return 'ended'
 		const stopped = await this.objects()
 		if (stopped !== null) return stopped
 		if (sourceAt === null || bucket === null) return await this.ends()
@@ -577,7 +578,7 @@ class Pass {
 		return state === 'running' ? null : 'ended'
 	}
 
-	private async waits(code: WaitingCode): Promise<OriginalErasureAdvance> {
+	private async waits(code: OriginalErasureRefusal): Promise<OriginalErasureAdvance> {
 		return (await this.written((fence) => this.erasures.waits(this.row, code, fence))) ? 'waiting' : 'ended'
 	}
 

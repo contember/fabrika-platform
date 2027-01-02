@@ -110,8 +110,9 @@ export class OriginalErasureRepository {
 		return await this.mutate(row, 'files_deleted = files_deleted + ?, waiting_code = NULL', [count], fence)
 	}
 
-	async waits(row: OriginalErasureRow, code: string, fence: LeaseFence): Promise<boolean> {
-		return await this.mutate(row, 'waiting_code = ?', [checked(code)], fence)
+	/** Why this pass deletes nothing; `null` once its checks hold again. */
+	async waits(row: OriginalErasureRow, code: string | null, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(row, 'waiting_code = ?', [code === null ? null : checked(code)], fence)
 	}
 
 	async succeed(row: OriginalErasureRow, fence: LeaseFence): Promise<boolean> {
@@ -136,7 +137,7 @@ export class OriginalErasureRepository {
 	}
 
 	/** One fenced update of a running erasure; `false` when the lease is gone or the erasure ended. */
-	private async mutate(row: OriginalErasureRow, set: string, values: readonly (string | number)[], fence: LeaseFence): Promise<boolean> {
+	private async mutate(row: OriginalErasureRow, set: string, values: readonly (string | number | null)[], fence: LeaseFence): Promise<boolean> {
 		const key = runLeaseKey(row.app_id, row.env)
 		const results = await this.d1.batch<{ id: string }>([
 			this.holdLease(key, fence),

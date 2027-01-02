@@ -33,6 +33,7 @@ export const ERASURE_REFUSALS: Readonly<Record<ErasureRefusal, string>> = {
 	ledger_mismatch: 'the original object applied a migration the serving copy did not, so the copy is not proven to come from it',
 	copy_unproven: "the original object does not hold the rows the move's backup recorded, so the copy is not proven complete",
 	too_many_files: `a files bucket holds more than ${ERASURE_LIST_PAGES} pages of objects, which Control does not compare`,
+	too_many_missing: 'the new files bucket lacks more of the old files than one approval can name',
 	files_unavailable: 'the provider gave no usable answer about the files buckets',
 	files_refused: "the provider refused to read the files buckets: check the platform token's access to them",
 	nothing_left: 'nothing of this environment is left outside the data jurisdiction',

@@ -284,7 +284,7 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
 - **A person approves it, always.** A key, an agent and the command-line client get an approval request on every
   environment, protected or not (`alwaysWaits`, as an import does). A person signed in to the console with `data.manage`
   applies it directly. The digest covers the move, each object's ledger, tables, row counts and number of entries beside
-  them, the key, size and etag of every object in the bucket, and how many files the new bucket does not hold; anything
+  them, the key, size and etag of every object in the bucket, and which files the new bucket does not hold; anything
   that changed since starts nothing. An object's size in bytes is shown and not covered, since SQLite changes it alone.
 - **Not built yet: it has to take a passkey, always.** Nothing brings the deleted data back, so a session alone must not
   be enough, for a person in the console and for the approver of a request, whatever the environment's `data` category
@@ -296,10 +296,12 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
   object's, and each table holds the count of rows the move's dump recorded. It compares counts and no content: the move
   compared every table's hash when it loaded that dump, and the old object is in `inspect` since. A check that fails
   deletes nothing: the erasure waits, says why, and goes on once it holds.
-- **Both buckets are compared before every pass**, before the rows are touched too. More files missing in the new bucket
-  than the person approved stop the pass (`files_missing`), because the old ones may then be the last copy; it goes on
-  once they are back. The pass deletes exactly the files it just compared, those the new bucket holds first. A file put
-  into the old bucket after the approval ends the erasure (`bucket_changed`) and stays.
+- **Both buckets are compared before every pass**, before the rows are touched too: each file by key and size, not by
+  content, which the move compared by hash. The person approved which files the new bucket lacks, by name. Any other one
+  that it lacks later ends the erasure (`files_missing`), because the old file may be the last copy. The application
+  deleting a file of its own ends it the same way, since Control cannot tell the two apart; a new plan then asks again.
+  The platform's own objects (`__fabrika/`, the backups among them) are not compared. The pass deletes exactly the files
+  it just listed. A file put into the old bucket after the approval ends the erasure (`bucket_changed`) and stays.
 - **The current store cannot be reached.** The object step is answered only by an object whose own id lies outside the
   environment's jurisdiction; the ops channel of ordinary traffic refuses it. The bucket step takes only a name this
   environment's files bucket can have outside, never the one the application binds, and speaks only to the host of
@@ -314,7 +316,8 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
   later environment of the same name.
 - **Not covered:** the clone and the bucket of a move that failed, a bucket an earlier relocation to a location hint left,
   an environment that is no longer registered or was registered again since the move, a bucket of more than 200,000
-  files (`too_many_files`), and the old objects of the platform's own classes: the live hub's may hold
+  files (`too_many_files`), one with more files missing in the new bucket than a record can name, 1.5 MB of keys
+  (`too_many_missing`), and the old objects of the platform's own classes: the live hub's may hold
   fingerprints of topics and ids of people, the private service's a time; neither holds a row of the application.
 - It needs the application's framework to serve the operation `erase`: an older one answers the channel's uniform
   refusal, and the plan says to raise the pin. On a real account nothing of it has been tried yet.
