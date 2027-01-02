@@ -10,7 +10,7 @@ import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { consoleRpc, PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
-import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import { APP, CREATE_ENDPOINT, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
 import { acceptInvitation } from '../../../iam/src/membership'
 import { generateToken, hashToken } from '../../../iam/src/secret'
 import { ControlApiError } from '../api/domain'
@@ -342,6 +342,23 @@ for (const backend of iamAndControl) {
 				expect(await accept()).toBe(true)
 				await closing?.()
 				closing = null
+			}
+		})
+
+		test('creating a place names no role there that nothing gives, and says what an old invitation still does', async () => {
+			const w = await world()
+			const { delegations = {}, ...rest } = PEOPLE_SCHEMA
+			const create = delegations[CREATE_ENDPOINT]
+			if (create === undefined) throw new Error('no endpoint creates a workspace')
+			await w.provisioning.policies.create({ app: APP, policy: { ...OPS, permissions: ['notes.read'] } })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'ops' })
+			for (const [given, schema] of [[true, PEOPLE_SCHEMA], [false, { ...rest, delegations: { [CREATE_ENDPOINT]: create } }]] as const) {
+				expect((await w.fixture.putSchema(schema)).status).toBe(200)
+				const facts = await w.factsOf((await w.ask({ ...OPS, permissions: ['notes.read', 'workspaces.create'] })).id)
+				const gives = facts.filter((fact) => fact.includes('give others'))
+				expect(gives).toHaveLength(2)
+				for (const fact of gives) expect([fact.includes('owner'), fact.includes('manager')]).toEqual([true, given])
+				expect(facts.some((fact) => fact.startsWith('Roles in a workspace: no endpoint gives them now'))).toBe(!given)
 			}
 		})
 

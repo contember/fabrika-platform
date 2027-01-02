@@ -1534,8 +1534,12 @@ for (const backend of iamAndControl) {
 			const request = new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': 'token' } })
 			const full = { delivery: 'email', email: 'cy@example.test', expiresAt: 1 }
 			const { email: _, ...nobody } = full
+			const { expiresAt: _end, ...endless } = full
 			for (
-				const [result, told] of [[full, 'sent'], [{}, 'unconfirmed'], [nobody, 'unconfirmed'], [{ ...full, email: 'eve@example.test' }, 'unconfirmed']]
+				const [result, told] of [[full, 'sent'], [{}, 'unconfirmed'], [nobody, 'unconfirmed'], [endless, 'unconfirmed'], [{
+					...full,
+					email: 'eve@example.test',
+				}, 'unconfirmed']]
 			) {
 				const answering = consoleIamApprover({ fetch: () => Promise.resolve(Response.json({ result })) }, request)
 				for (const send of [answering?.sendSignInLink, answering?.sendPasswordLink]) {
@@ -1697,6 +1701,41 @@ for (const backend of iamAndControl) {
 			await w.sweep()
 			expect((await getApprovalRequestUseCase(w.agent, last.id)).state).toBe('executed')
 			expect(w.email.messages).toHaveLength(3)
+		})
+
+		test('a mail interrupted after the steps before it is settled with those done, and is not sent again', async () => {
+			const w = await mailing()
+			const request = await w.ask({
+				invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+				give: [{ email: 'new@example.test', role: 'staff' }],
+				mail: [{ email: 'new@example.test', link: 'password' }],
+			})
+			const ada = await w.person(w.ada)
+			let recorded = 0
+			const stopping: ApprovalRequestContext = {
+				...ada,
+				repositories: {
+					...ada.repositories,
+					approvalRequests: new Proxy(ada.repositories.approvalRequests, {
+						get: (target, key) => {
+							if (key === 'recordProgress') {
+								return (...input: Parameters<typeof target.recordProgress>) =>
+									recorded++ < 2 ? target.recordProgress(...input) : Promise.reject(new Error('Control stopped'))
+							}
+							const value: unknown = Reflect.get(target, key)
+							return typeof value === 'function' ? value.bind(target) : value
+						},
+					}),
+				},
+			}
+			expect((await w.decide(request.id, w.ada, stopping)).state).toBe('unknown')
+			expect(w.email.messages).toHaveLength(1)
+			await w.sweep()
+			const settled = await getApprovalRequestUseCase(w.agent, request.id)
+			expect([settled.state, settled.result]).toEqual(['failed', {
+				steps: [{ step: 'invite', outcome: 'done' }, { step: 'give', outcome: 'done' }, { step: 'mail', outcome: 'failed', set: [] }],
+			}])
+			expect(w.email.messages).toHaveLength(1)
 		})
 
 		test('a request that mails a person twice, or ends the way the link needs, is refused when it is asked', async () => {

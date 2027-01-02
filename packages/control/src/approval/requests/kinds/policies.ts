@@ -11,7 +11,7 @@ import { type RequestApprover, requestKind, type RequestKindContext, type Reques
 import { ADMIN_ROLE, counts, givesByGrants, givesFacts, heldGives, nowSeconds, refusedByIam } from './access'
 import { heldText } from './grants'
 import { agentText, appIdField, approvalRequestOf, envField, newName, outcomeOf, ownText } from './shared'
-import { type CountedGrant, type GivenRole, givenRole, newlyGivable } from './unlocked'
+import { type CountedGrant, type GivenRole, givenRole, isGiven, newlyGivable } from './unlocked'
 
 const MAX_ACTIONS = 200
 
@@ -39,6 +39,8 @@ const policyBefore = z.object({
 	gives: z.array(heldGives).optional(),
 	/** What each holder may newly give others, judged with everything else they hold there. */
 	unlocks: z.array(z.object({ principalId: z.string(), label: z.string(), gives: z.array(givenRole) })),
+	/** The dimensions whose roles no endpoint gives, set where somebody may give others something. */
+	ungiven: z.array(z.string()).optional(),
 	/** The share links an action gained counts towards: whoever makes one lets anybody who has it do what it gives. */
 	links: z.array(z.object({ mount: z.string(), dimension: z.string(), grants: z.array(z.string()) })),
 	/** Set when IAM does not know the application, so it takes no policy. */
@@ -133,17 +135,24 @@ async function beforeOf(c: RequestKindContext, input: PolicyInput): Promise<Poli
 	const holders = granted.items.filter(({ roleKey }) => roleKey === input.key).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 	// Nobody may hold it yet: what it would let a holder give counts as held application-wide.
 	const held = [{ roleKey: input.key, scopeType: null, expiresAt: null, permissions: input.permissions }]
-	const gives = access === null ? [] : givesByGrants(access, held)
+	const gives = access === null ? [] : givesByGrants(access, held).map(({ mayGive, ...given }) => {
+		const roles = (mayGive ?? []).filter(({ role }) => isGiven(access, role))
+		return { ...given, ...(roles.length === 0 ? {} : { mayGive: roles }) }
+	})
 	const policy = policies?.find(({ key }) => key === input.key) ?? null
 	const gained = without(input.permissions, policy?.permissions ?? [])
 	const taken = roles.some(({ key, origin }) => key === input.key && origin !== 'custom')
+	const unlocks = access === null || taken ? [] : unlocksOf(input, policy, access, { grants: granted.items, roles })
+	const memberships = [...access?.roles.values() ?? []].flatMap(({ member }) => (member === undefined ? [] : [member.scope]))
+	const ungiven = gives.length + unlocks.length === 0 ? [] : [...new Set(memberships)].filter((type) => access?.givenIn.has(type) === false).sort()
 	return {
 		policy,
 		...(taken ? { taken: true } : {}),
 		holders,
 		more: granted.more,
 		...(gives.length === 0 ? {} : { gives }),
-		unlocks: access === null || taken ? [] : unlocksOf(input, policy, access, { grants: granted.items, roles }),
+		unlocks,
+		...(ungiven.length === 0 ? {} : { ungiven }),
 		links: [...access?.links ?? []].filter(([, { issuedBy, grants }]) => [issuedBy, ...grants].some((action) => gained.includes(action)))
 			.map(([mount, { dimension, grants }]) => ({ mount, dimension, grants })),
 		...(policies === null ? { unknownApp: true } : {}),
@@ -220,6 +229,13 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 					: [{ label: 'Open invitations', value: ownText(`one that ${label} sent can be accepted: ${invited.map(givenText).join('; ')}`) }]),
 			]
 		}),
+		...(before.ungiven ?? []).map((type) => ({
+			label: `Roles in a ${type}`,
+			value: ownText(
+				`no endpoint gives them now, but an invitation sent while one did can still be accepted; `
+					+ 'whoever accepts one may make the invitations they sent themselves count again',
+			),
+		})),
 		...before.links.map(({ mount, dimension, grants }) => ({
 			label: `Share link ${mount}`,
 			value: ownText(

@@ -47,6 +47,12 @@ interface Given {
 	readonly everywhere: string | null
 }
 
+/** Whether anything in the application gives `role`: an application-wide one IAM gives, a membership one an endpoint alone. */
+export function isGiven(access: IamAppAccess, role: string): boolean {
+	const member = access.roles.get(role)?.member
+	return member === undefined || access.givenIn.has(member.scope)
+}
+
 /** Every role that whoever holds `grants` may give, each place under a key of its own. */
 function givable(access: IamAppAccess, grants: readonly CountedGrant[]): Map<string, Given> {
 	const held = (of: readonly CountedGrant[], action: string): End =>
@@ -131,10 +137,7 @@ export function newlyGivable(access: IamAppAccess, before: readonly CountedGrant
 				until,
 				...(was === undefined ? {} : { longer: true as const }),
 				may: [...permissions, ...through].sort(),
-				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role).filter((next) => {
-					const member = access.roles.get(next)?.member
-					return member === undefined || access.givenIn.has(member.scope)
-				}),
+				further: (roleGives(access, role).mayGive ?? []).map((next) => next.role).filter((next) => isGiven(access, next)),
 			},
 		}]
 	}).sort((a, b) => (a.key < b.key ? -1 : 1)).map(({ given }) => given)
