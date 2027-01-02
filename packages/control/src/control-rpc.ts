@@ -1015,6 +1015,7 @@ export function controlApprovalRequestContext(
 		...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
 		...(deps.commits === undefined ? {} : { commits: deps.commits }),
 		queue: deps.queue,
+		...(deps.mailRelay === undefined ? {} : { mailRelay: deps.mailRelay }),
 		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		...passkeyStepUp(ctx),
 		...iamGrantsDeps(ctx.env),

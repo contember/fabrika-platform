@@ -153,6 +153,9 @@ Usage:
                            [placement] [--resource=<provider id>] [--wait]
   fabrika control access request-namespace-update --app=<id> --env=<name> --namespace=<id>
                            (--proxy-source=current | --postgres-type=<type> --postgres-profile=<profile>) [--wait]
+  fabrika control access request-mail-rule --app=<id> --env=<name> --domain=<domain|*> --action=<pass|hold|drop|remove>
+                           [--scope=*] [--wait]
+  fabrika control access request-mail --app=<id> --env=<name> --message=<id> --action=<release|requeue> [--wait]
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
   fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
@@ -329,6 +332,10 @@ asks for a change of the one the environment is in: its proxy source, or the pro
 \`access.request\` at the app, or a global \`namespace.manage\`, and a person who holds the latter beside \`access.approve\` approves. Every application
 in the namespace counts: the strictest approval settings among them decide. A request that is done means the provider
 started; creating takes minutes.
+\`access request-mail-rule\` asks for a rule of what happens to an environment's mail to one recipient domain, or to any
+(\`*\`): \`pass\`, \`hold\`, \`drop\`, or \`remove\` of the rule. \`--scope=*\` asks for the rule of every application
+of the installation and takes a global \`access.request\`. \`access request-mail\` asks that one held message of the environment
+be sent, or one that failed be sent again. A person with \`access.approve\` and a global \`mail.manage\` approves.
 
 Namespace placement options, each defaulting to what the preset would choose:
 
@@ -390,7 +397,7 @@ actions at one application, never more than that person may:
             relocate-files, move-into-jurisdiction, import, backups schedule); a protected environment's
             \`data\` category may still wait for a person
   request   access.request: \`access request-grant\`, \`request-people\`, \`request-policy\`, \`request-policy-deletion\`,
-            \`request-tools\`, \`request-namespace\`, \`request-namespace-update\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
+            \`request-tools\`, \`request-namespace\`, \`request-namespace-update\`, \`request-mail-rule\`, \`request-mail\` and \`request-key\` ask a person, as do \`apps delete\` and \`apps environments delete\` with \`--request\` and
             \`register\` stored as a request; nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
@@ -2018,7 +2025,8 @@ const runRequests = async (verb: string | undefined, flags: Flags, env: Readonly
  * ask a person for a key; `access request-people`: ask for a change of the people of one environment;
  * `access request-policy` and `request-policy-deletion`: ask for a named policy there, or for its deletion;
  * `access request-tools`: ask whether it serves its MCP tools; `access request-namespace` and `request-namespace-update`:
- * ask for its deployment namespace, or for a change of it (ADR-0083 §8).
+ * ask for its deployment namespace, or for a change of it; `access request-mail-rule` and `request-mail`: ask for a rule of
+ * its outgoing mail, or for one of its messages to be sent (ADR-0083 §8).
  */
 const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	if (verb === 'request-key') return requestKey(flags, env)
@@ -2032,6 +2040,8 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		const input = { appId: required(flags, 'app'), env: required(flags, 'env'), mcp: required(flags, 'serve') }
 		return requestChange(controlClient(flags, env), flags, 'apps.environments.setMcp', input)
 	}
+	if (verb === 'request-mail-rule') return requestMailRule(flags, env)
+	if (verb === 'request-mail') return requestMail(flags, env)
 	if (verb === 'request-namespace') return requestNamespace(flags, env)
 	if (verb === 'request-namespace-update') return requestNamespaceUpdate(flags, env)
 	if (verb !== 'request-grant') throw new Error(`Unknown \`control access\` verb: ${verb ?? '(missing)'}`)
@@ -2051,6 +2061,33 @@ const runAccess = async (verb: string | undefined, flags: Flags, env: Readonly<R
 		expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
 	}
 	await requestChange(controlClient(flags, env), flags, 'iam.grants.create', input)
+}
+
+const requestMailRule = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const action = oneOf(flags, 'action', ['pass', 'hold', 'drop', 'remove'])
+	const scope = optional(flags, 'scope')
+	if (scope !== undefined && scope !== '*') throw new Error('--scope takes only `*`, every application; without it the rule is of --app and --env')
+	const target = {
+		appId: required(flags, 'app'),
+		env: required(flags, 'env'),
+		domain: required(flags, 'domain'),
+		...(scope === undefined ? {} : { everyApplication: true }),
+	}
+	const control = controlClient(flags, env)
+	if (action === 'remove') return requestChange(control, flags, 'mail.rules.remove', target)
+	return requestChange(control, flags, 'mail.rules.set', { ...target, action })
+}
+
+const requestMail = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const action = oneOf(flags, 'action', ['release', 'requeue'])
+	const input = { appId: required(flags, 'app'), env: required(flags, 'env'), messageId: required(flags, 'message') }
+	await requestChange(controlClient(flags, env), flags, `mail.messages.${action}`, input)
+}
+
+const oneOf = (flags: Flags, name: string, values: readonly string[]): string => {
+	const value = required(flags, name)
+	if (!values.includes(value)) throw new Error(`--${name} must be one of: ${values.join(', ')}`)
+	return value
 }
 
 const requestNamespace = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {

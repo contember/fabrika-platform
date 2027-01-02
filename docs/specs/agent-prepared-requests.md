@@ -43,6 +43,7 @@ deploy (an approval plan).
 | `apps.environments.delete`, `apps.delete` with a protected environment           | a person, or the requests `apps.environments.delete` and `apps.delete`                                                               | a request of its own, never a step, always with a passkey  |
 | `apps.environments.setMcp`                                                       | a person with global `access.approve`, or the request `apps.environments.setMcp` they confirm                                        | a request of its own, approved by the same person as today |
 | `namespaces.create`, `adopt`, `update`                                           | global `namespace.manage`, in no preset; or the request of the same name, which one who holds it confirms                            | a request ("Deployment namespaces")                        |
+| `mail.rules.set` and `remove`, `mail.messages.release` and `requeue`             | global `mail.manage`, in no preset; or the request of the same name, which one who holds it confirms                                 | a request ("The mail gate")                                |
 
 ### Administration without a request
 
@@ -54,7 +55,6 @@ applies at once. Nobody can prepare them for a confirmation.
 | A grant to another person, edit or removal of a grant, `appPeople.*`                             | console session, or `iam.admin`                    | a request; for a grant without an expiry the page says so |
 | Invite, enable or promote a person, links by mail                                                | `iam.admin`; partly a user administrator's session | a request, later                                          |
 | Named policies, return origins, external applications, terminal profiles, brand, password policy | `iam.admin`                                        | a request, later                                          |
-| Mail rules, release and requeue                                                                  | global `mail.manage`, in no preset                 | a request, later                                          |
 | Operations: health checks, alert rules and channels                                              | `operations.manage`, in no preset                  | a request, later                                          |
 
 ### Stays a person's direct act
@@ -274,6 +274,17 @@ already lives in is refused.
 `namespaces.update` carries only the fields that change, and is asked by an application that has its environment in the
 namespace. Everyone there is reached, so the page names every application and the strictest settings among them decide.
 An unconfirmed earlier update is finished by a person first.
+
+### The mail gate
+
+A rule is asked for one environment and one recipient domain, or any. The rule of every application reaches them all, so
+asking for it takes a global `access.request`, and the strictest settings of every environment decide. The page lists the
+narrower rules, which decide first, and the wider ones, which decide where this one is not. The write holds only over the
+action the person saw, since no lease guards a rule.
+
+Releasing a held message and sending a failed one again name one message the environment itself sent; another's answers as
+an absent one. The page shows its domain, time and state and never the recipient, the subject or the text, which
+`mail.content.read` guards. Dropping a message and the mail of an installation service stay a person's direct act.
 
 ### Execution and its outcome
 

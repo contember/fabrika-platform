@@ -43,6 +43,27 @@ export class MailRuleRepository {
 		)
 	}
 
+	/** As `upsert`, only while the rule still says `expected` (`null`: there is none). `false`: it says something else. */
+	async replace(input: MailRuleInput, expected: MailRuleAction | null, now: number): Promise<boolean> {
+		const statement = expected === null
+			? this.d1
+				.prepare(
+					`INSERT INTO mail_rules (id, scope, domain, action, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+					ON CONFLICT (scope, domain) DO NOTHING`,
+				)
+				.bind(input.id, input.scope, input.domain, input.action, now, now)
+			: this.d1
+				.prepare('UPDATE mail_rules SET action = ?, updated_at = ? WHERE scope = ? AND domain = ? AND action = ?')
+				.bind(input.action, now, input.scope, input.domain, expected)
+		return (await statement.run()).meta.changes > 0
+	}
+
+	/** As `remove`, only while the rule still says `expected`. */
+	async removeAs(id: string, expected: MailRuleAction): Promise<boolean> {
+		const result = await this.d1.prepare('DELETE FROM mail_rules WHERE id = ? AND action = ?').bind(id, expected).run()
+		return result.meta.changes > 0
+	}
+
 	/** Whether a rule was removed. */
 	async remove(id: string): Promise<boolean> {
 		const result = await this.d1.prepare('DELETE FROM mail_rules WHERE id = ?').bind(id).run()

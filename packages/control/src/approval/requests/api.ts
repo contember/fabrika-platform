@@ -479,6 +479,7 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
 		...(c.commits === undefined ? {} : { commits: c.commits }),
 		...(c.queue === undefined ? {} : { queue: c.queue }),
+		...(c.mailRelay === undefined ? {} : { mailRelay: c.mailRelay }),
 	}
 }
 

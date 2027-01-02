@@ -188,6 +188,10 @@ export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind'
 	if (kind === 'namespaces.create') return 'A new deployment namespace'
 	if (kind === 'namespaces.adopt') return 'Takeover of a deployment namespace'
 	if (kind === 'namespaces.update') return 'Change of a deployment namespace'
+	if (kind === 'mail.rules.set') return 'Rule for outgoing mail'
+	if (kind === 'mail.rules.remove') return 'Removal of a rule for outgoing mail'
+	if (kind === 'mail.messages.release') return 'Held message to send'
+	if (kind === 'mail.messages.requeue') return 'Message to send again'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }

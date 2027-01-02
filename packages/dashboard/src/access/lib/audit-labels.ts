@@ -157,6 +157,10 @@ const APPROVED_REQUEST_LABELS = new Map<string, string>([
 	['namespaces.create', 'Approved request: deployment namespace created'],
 	['namespaces.adopt', 'Approved request: deployment namespace taken over'],
 	['namespaces.update', 'Approved request: deployment namespace changed'],
+	['mail.rules.set', 'Approved request: mail rule set'],
+	['mail.rules.remove', 'Approved request: mail rule removed'],
+	['mail.messages.release', 'Approved request: held message released'],
+	['mail.messages.requeue', 'Approved request: message sent again'],
 	['iam.apiKeys.provision', 'Approved request: API key'],
 ])
 

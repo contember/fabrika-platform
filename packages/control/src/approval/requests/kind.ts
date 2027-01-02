@@ -16,6 +16,7 @@ import type { AppEnvRow, ApprovalRequestRow, ControlRepositories } from '../../d
 import type { CommitSource } from '../../github/source/commit-files'
 import type { IamSchemaPort } from '../../iam-schema'
 import type { Lease } from '../../lease'
+import type { MailRelay } from '../../mail-relay/queue'
 import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
 import type { ConsoleAdmission } from '../human'
@@ -53,6 +54,8 @@ export interface RequestActionContext extends RequestKindContext {
 	readonly iamSchema?: IamSchemaPort
 	/** Where a run is queued; absent, a request that deploys is refused. */
 	readonly queue?: DeployQueue
+	/** The mail relay's dispatcher and transport; absent, a request about a message is refused. */
+	readonly mailRelay?: Pick<MailRelay, 'queue' | 'sender'>
 }
 
 /** An execution acts as the approver, a person in the console, under the environment's lease (`RequestExecution.signal`). */
