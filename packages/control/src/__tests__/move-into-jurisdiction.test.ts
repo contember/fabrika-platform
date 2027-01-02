@@ -1295,15 +1295,16 @@ for (const backend of backends) {
 			expect(m.f.outside.heldOutside('rehearsal').tables).toEqual([])
 		})
 
-		test('a person in the console gets a request too, whatever the protection, and only a passkey starts the erasure', async () => {
-			for (
-				const protection of [
-					{ on: true, policy: STRICT_POLICY },
-					{ on: true, policy: { ...STRICT_POLICY, data: 'off' as const } },
-					{ on: true, policy: { ...STRICT_POLICY, data: 'refuse' as const } },
-					{ on: false, policy: STRICT_POLICY },
-				]
-			) {
+		// A case each: a moved environment takes a database of its own.
+		for (
+			const protection of [
+				{ name: 'protected, `data: person`', on: true, policy: STRICT_POLICY },
+				{ name: 'protected, `data: off`', on: true, policy: { ...STRICT_POLICY, data: 'off' as const } },
+				{ name: 'protected, `data: refuse`', on: true, policy: { ...STRICT_POLICY, data: 'refuse' as const } },
+				{ name: 'not protected', on: false, policy: STRICT_POLICY },
+			]
+		) {
+			test(`a person in the console gets a request too, and only a passkey starts the erasure: ${protection.name}`, async () => {
 				const m = await approvals()
 				await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, protection.on, Date.now, storedPolicy(protection.policy))
 				const nothing = async () => {
@@ -1330,14 +1331,14 @@ for (const backend of backends) {
 				const decided = await m.approve(id)
 				expect(decided.state).toBe('executed')
 				expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toMatchObject({ id: decided.operationId, actor: 'user:p-person' })
-			}
-		})
+			})
+		}
 
-		test('where the requester may not approve, one administrator alone erases nothing: a second person decides, or the setting changes', async () => {
-			const settings = { ...STRICT_SETTINGS, requesterMayApprove: { ...STRICT_SETTINGS.requesterMayApprove, data: false } }
-			const protect = async (m: Awaited<ReturnType<typeof approvals>>, held: typeof STRICT_SETTINGS) =>
-				await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY), storedSettings(held))
-			for (const way of ['second person', 'setting'] as const) {
+		for (const way of ['second person', 'setting'] as const) {
+			test(`where the requester may not approve, one administrator alone erases nothing, until the way out: ${way}`, async () => {
+				const settings = { ...STRICT_SETTINGS, requesterMayApprove: { ...STRICT_SETTINGS.requesterMayApprove, data: false } }
+				const protect = async (m: Awaited<ReturnType<typeof approvals>>, held: typeof STRICT_SETTINGS) =>
+					await fixtureProtect(m.f.b.repositories.registry, m.f.locks, TARGET, true, Date.now, storedPolicy(STRICT_POLICY), storedSettings(held))
 				const m = await approvals()
 				await protect(m, settings)
 				const id = await m.askInConsole(await m.digest())
@@ -1347,8 +1348,8 @@ for (const backend of backends) {
 				// The settings are read at the decision, so the waiting request need not be asked for again.
 				if (way === 'setting') await protect(m, STRICT_SETTINGS)
 				expect((await m.approve(id, way === 'setting' ? m.people.person : m.people.second)).state).toBe('executed')
-			}
-		})
+			})
+		}
 
 		test('a request whose plan changed before its approval starts nothing', async () => {
 			const m = await approvals()
